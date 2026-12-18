@@ -516,6 +516,123 @@ void main() {
     );
   });
 
+  test('after a restart, a replaced list is still not asked about on replica '
+      'reads, and a writer check asks again', () async {
+    await start(
+      () => [
+        list(nostr.Keys.generate(), 400, [teammates[0]]),
+        list(owner, 200, [teammates[0]], authority: authorityA.public),
+        list(
+          authorityA,
+          100,
+          [teammates[0]],
+          withMe: false,
+          authority: authorityA.public,
+        ),
+      ],
+    );
+    expect((await listed())?.isMember ?? false, isFalse);
+    expect(listReadsByChannel(), isNotEmpty, reason: 'found replaced once');
+    await pumpEventQueue();
+
+    container.dispose();
+    final next = FakeRelay(keys: relay.keys, membershipAuthority: true)
+      ..seed(relay.stored);
+    final restarted = ProviderContainer(
+      overrides: [
+        ...next.overrides,
+        savedPrefsProvider.overrideWithValue(
+          await SharedPreferences.getInstance(),
+        ),
+        savedMessageScopeProvider.overrideWithValue(_scope),
+        savedMessageStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(restarted.dispose);
+    restarted.listen(channelsProvider, (_, _) {});
+    await restarted.read(channelsProvider.future);
+    await restarted.read(channelsProvider.notifier).refresh();
+    await pumpEventQueue();
+    List<Map<String, dynamic>> newestReads() => [
+      for (final filters in next.queries)
+        for (final filter in filters)
+          if (((filter['kinds'] as List?)?.contains(39002) ?? false) &&
+              filter.containsKey('#d'))
+            filter,
+    ];
+    expect(newestReads(), isEmpty, reason: 'remembered across the restart');
+
+    try {
+      await restarted.read(channelActionsProvider).recheckJoin(_channel);
+    } on ChannelJoinUnconfirmed {
+      // Removed, as the list says.
+    }
+    expect(
+      newestReads().where((f) => f['consistency'] == 'strong'),
+      isNotEmpty,
+      reason: 'a writer check never relies on the memory',
+    );
+  });
+
+  test('a writer pass that answers a channel the replica pass left unchecked '
+      'leaves nothing to retry', () async {
+    const other = '22222222-2222-4222-8222-222222222222';
+    await start(
+      () => [
+        list(authorityA, 300, [teammates[0]], authority: 'b' * 64),
+        relay.sign(
+          kind: 39000,
+          author: nostr.Keys.generate(),
+          tags: [
+            ['d', other],
+            ['name', 'other'],
+            ['t', 'stream'],
+            ['public'],
+          ],
+        ),
+        relay.sign(
+          kind: 39002,
+          author: nostr.Keys.generate(),
+          tags: [
+            ['d', other],
+            ['p', relay.pubkey, '', 'member'],
+          ],
+        ),
+      ],
+    );
+    final notifier = container.read(channelsProvider.notifier);
+    final before = await container.read(channelsProvider.future);
+    expect(before.where((c) => c.isMember).map((c) => c.id).toSet(), {
+      _channel,
+      other,
+    });
+
+    // The viewer leaves `other` elsewhere, so the replica pass misses a known
+    // membership and the writer pass runs. The replica's check of the
+    // managed channel times out; the writer's answers it.
+    relay
+      ..stored.removeWhere(
+        (event) => event.kind == 39002 && event.getTagValue('d') == other,
+      )
+      ..failQuery(
+        (filter) =>
+            filter['consistency'] != 'strong' &&
+            filter.containsKey('#d') &&
+            !filter.containsKey('#p') &&
+            ((filter['kinds'] as List?)?.contains(39002) ?? false),
+      );
+    relay.queries.clear();
+    await notifier.refresh();
+
+    expect(
+      listReadsByChannel().where((f) => f['consistency'] == 'strong'),
+      isNotEmpty,
+      reason: 'the writer pass checked it',
+    );
+    expect((await listed())?.isMember, isTrue);
+    expect(notifier.isMembershipUnchecked(_channel), isFalse);
+  });
+
   test('a writer check that fails after a replica found the list replaced '
       'keeps the channel and its saved messages', () async {
     await start(

@@ -155,14 +155,15 @@ bool isNewerMemberList(NostrEvent a, NostrEvent b) => _newer(a, b);
 /// newest is the candidate. A handoff to `none` is [Membership.removed] as it
 /// stands. A list in [lost] (one an earlier check found replaced) is removed
 /// without asking again. A list that [mayBeSuperseded] is checked against the
-/// channel's newest list, which [fetchNewest] reads by `d`: joined when that is
+/// channel's newest list, which [fetchNewest] reads by `d` (given each asked
+/// channel's candidate `created_at`, since nothing older can win): joined when that is
 /// the candidate or names [pubkey] (scanned with [listNames], drawing on
 /// [budget]), removed when it leaves [pubkey] out or hands back to `none`, and
 /// unconfirmed when the read failed. Any other list is joined.
 Future<Map<String, MembershipCheck>> checkMembership(
   Iterable<NostrEvent> named,
   String pubkey, {
-  required Future<NewestMemberLists> Function(Set<String> channelIds)
+  required Future<NewestMemberLists> Function(Map<String, int> candidateTimes)
   fetchNewest,
   required TagBudget budget,
   Set<String> lost = const {},
@@ -190,7 +191,9 @@ Future<Map<String, MembershipCheck>> checkMembership(
     }
   }
   if (ask.isEmpty) return checks;
-  final newest = await fetchNewest(ask);
+  final newest = await fetchNewest({
+    for (final channelId in ask) channelId: newestNamed[channelId]!.createdAt,
+  });
   // The reply's newest list per channel, in one pass.
   final newestById = <String, NostrEvent>{};
   for (final list in newest.lists) {
@@ -230,9 +233,16 @@ Future<Map<String, MembershipCheck>> checkMembership(
 ///
 /// One query per [perRequest] channels; the relay answers newest first, so a
 /// channel that appears at all appears with its newest list. A single channel
-/// asks for one list; a batch for two per channel, and only when its answer
+/// asks for one list; a batch for one per channel, and only when its answer
 /// comes back full are the channels it left out asked again, one list each,
-/// ten to a request. Every request goes through [query], which may check that
+/// ten to a request.
+///
+/// [since] gives a channel's candidate `created_at`: a request asks only for
+/// lists from the earliest of its channels' on, since nothing older can win.
+/// It stays inclusive, so the candidate itself comes back once more: NIP-01
+/// orders lists of the same second by id, so a successor dated the same
+/// second can win, and missing one that names the reader again could purge
+/// their saved messages. Every request goes through [query], which may check that
 /// the read is still current before sending. At most [maxFiltersInFlight]
 /// filters are out at once across batches and retries, since each takes a
 /// relay permit on a strong read. A request that fails leaves its channels in
@@ -241,16 +251,28 @@ Future<NewestMemberLists> readNewestMemberLists(
   Iterable<String> channelIds,
   MemberListQuery query, {
   bool strong = false,
+  Map<String, int> since = const {},
   int perRequest = 100,
   int maxFiltersInFlight = 10,
 }) async {
   final extensions = strong
       ? const <String, Object?>{'consistency': 'strong'}
       : const <String, Object?>{};
+  int? earliest(List<String> ids) {
+    int? from;
+    for (final id in ids) {
+      final at = since[id];
+      if (at == null) return null;
+      if (from == null || at < from) from = at;
+    }
+    return from;
+  }
+
   NostrFilter filter(List<String> ids, int limit) => NostrFilter(
     kinds: const [39002],
     tags: {'#d': ids},
     limit: limit,
+    since: earliest(ids),
     extensions: extensions,
   );
   List<List<T>> chunks<T>(List<T> items, int size) => [
@@ -271,7 +293,7 @@ Future<NewestMemberLists> readNewestMemberLists(
       });
 
   Future<List<NostrEvent>> batch(List<String> ids) async {
-    final limit = ids.length == 1 ? 1 : ids.length * 2;
+    final limit = ids.length;
     final events = await ask(ids, [filter(ids, limit)]);
     if (ids.length == 1 || events.length < limit) return events;
     final seen = {for (final event in events) event.getTagValue('d')};

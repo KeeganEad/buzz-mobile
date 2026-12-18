@@ -30,6 +30,7 @@ extension _ChannelSnapshots on ChannelsNotifier {
     if (snapshot == null) return null;
     try {
       _verifiedHuddleIds.addAll(snapshot.verifiedHuddleIds);
+      _replacedMemberLists.addAll(snapshot.replacedMemberLists);
       final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
       final channels = snapshot.channels
           .map(
@@ -86,6 +87,7 @@ extension _ChannelSnapshots on ChannelsNotifier {
         ],
         hiddenDmIds: hiddenDmIds,
         verifiedHuddleIds: Set.of(_verifiedHuddleIds),
+        replacedMemberLists: Map.of(_replacedMemberLists),
       );
       unawaited(
         storage

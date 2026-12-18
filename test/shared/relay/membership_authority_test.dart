@@ -206,19 +206,22 @@ void main() {
         ['c0', 'c1'],
         query,
         strong: true,
+        since: {'c0': 300, 'c1': 200},
       );
       expect(requests.first, [
         {
           'kinds': [39002],
-          'limit': 4,
+          'since': 200,
+          'limit': 2,
           '#d': ['c0', 'c1'],
           'consistency': 'strong',
         },
-      ]);
+      ], reason: 'one list per channel, from the earliest candidate on');
       expect(requests, hasLength(2), reason: 'c1 alone, asked again');
       expect(requests.last, [
         {
           'kinds': [39002],
+          'since': 200,
           'limit': 1,
           '#d': ['c1'],
           'consistency': 'strong',
@@ -329,14 +332,32 @@ void main() {
     }) => checkMembership(
       named,
       'me',
-      fetchNewest: (ids) async {
-        asked?.call(ids);
+      fetchNewest: (since) async {
+        asked?.call(since.keys.toSet());
         return answer;
       },
       budget: budget,
       lost: lost,
     );
     const nothing = (lists: <NostrEvent>[], failed: <String>{});
+
+    test('a check asks for each channel from its candidate on', () async {
+      Map<String, int>? since;
+      await checkMembership(
+        [
+          list('c0', 'a0', at: 300, by: 'a', authority: 'b'),
+          list('c0', 'a-old', at: 100, by: 'a', authority: 'b'),
+          list('c1', 'a1', at: 200, by: 'a', authority: 'b'),
+        ],
+        'me',
+        fetchNewest: (times) async {
+          since = times;
+          return nothing;
+        },
+        budget: budget,
+      );
+      expect(since, {'c0': 300, 'c1': 200});
+    });
 
     test('ordinary lists are joined without a second look', () async {
       final asked = <String>{};

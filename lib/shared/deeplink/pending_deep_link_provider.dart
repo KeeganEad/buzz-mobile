@@ -104,6 +104,8 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
       state = link;
     } else {
       _waiting.addLast(link);
+      // Tell listeners a link is waiting: one held back for a retry yields.
+      ref.notifyListeners();
     }
   }
 }

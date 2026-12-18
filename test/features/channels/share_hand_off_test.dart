@@ -28,7 +28,10 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('buzz/app_group'), (
           call,
         ) async {
-          expect(call.method, 'pendingSharesDirectory');
+          // Not `expect`: a share can be deleted during a pump.
+          if (call.method != 'pendingSharesDirectory') {
+            throw StateError('unexpected ${call.method}');
+          }
           return shares.path;
         });
   });
@@ -55,6 +58,9 @@ void main() {
   Future<ProviderContainer> pumpDispatcher(
     WidgetTester tester, {
     void Function(NavigatorState navigator)? openPages,
+    ChannelsNotifier Function()? channels,
+    bool Function(ProviderContainer container)? until,
+    bool signedIn = false,
   }) async {
     final storage = CommunityStorage(secure: FakeSecureStorage());
     await tester.runAsync(() async {
@@ -69,9 +75,11 @@ void main() {
           () => _FakePendingDeepLinkNotifier(const ShareDeepLink(_shareId)),
         ),
         channelsProvider.overrideWith(
-          () => _FakeChannelsNotifier(Future.value([_channel])),
+          channels ?? () => _FakeChannelsNotifier(Future.value([_channel])),
         ),
         relaySessionProvider.overrideWith(_ConnectedSession.new),
+        if (signedIn)
+          myPubkeyProvider.overrideWith((ref) => ref.watch(_signedIn)),
       ],
     );
     addTearDown(container.dispose);
@@ -100,7 +108,10 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
       await tester.pumpAndSettle();
-      if (container.read(pendingDeepLinkProvider) == null) break;
+      if (until?.call(container) ??
+          container.read(pendingDeepLinkProvider) == null) {
+        break;
+      }
     }
     return container;
   }
@@ -229,6 +240,95 @@ void main() {
     });
   }
 
+  group('a share to a channel whose membership check failed', () {
+    late _UncheckedChannelsNotifier channels;
+    Directory staged() => Directory('${shares.path}/$_shareId');
+
+    Future<ProviderContainer> pumpParked(WidgetTester tester) async {
+      writeShare({
+        'version': 1,
+        'target': shareConversationIdentifier(
+          communityId: _community.id,
+          channelId: _private.id,
+        ),
+        'text': ['hello'],
+        'files': <String>[],
+      });
+      final container = await pumpDispatcher(
+        tester,
+        channels: () => channels = _UncheckedChannelsNotifier({_private.id}),
+        until: (_) => find.text('Opening conversation…').evaluate().isNotEmpty,
+        signedIn: true,
+      );
+      expect(find.text('Opening conversation…'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), isNotNull);
+      expect(container.read(composerShareInboxProvider), isEmpty);
+      expect(find.text('Conversation not found here'), findsNothing);
+      expect(staged().existsSync(), isTrue);
+      return container;
+    }
+
+    Future<void> settleFiles(WidgetTester tester, bool Function() done) async {
+      for (var i = 0; i < 100 && !done(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pumpAndSettle();
+      }
+    }
+
+    testWidgets('waits under a notice, then reaches the composer once the '
+        'retried list lists it', (tester) async {
+      final container = await pumpParked(tester);
+
+      channels.answer([_channel, _private]);
+      await tester.pumpAndSettle();
+
+      expect(find.text('opened ${_private.id}'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      expect(
+        container
+            .read(composerShareInboxProvider)[_private.id]!
+            .single
+            .composerText,
+        'hello',
+      );
+      expect(find.text('Opening conversation…'), findsNothing);
+    });
+
+    testWidgets('reports a removed membership when the retry answers, and '
+        'keeps the items until the report is dismissed', (tester) async {
+      final container = await pumpParked(tester);
+
+      channels.answer([_channel]);
+      await settleFiles(
+        tester,
+        () => find.text('Conversation not found here').evaluate().isNotEmpty,
+      );
+
+      expect(find.text('Conversation not found here'), findsOneWidget);
+      expect(find.text('Opening conversation…'), findsNothing);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      await settleFiles(tester, () => false);
+      expect(staged().existsSync(), isTrue, reason: 'kept until dismissed');
+
+      await tester.tap(find.text('Dismiss'));
+      await settleFiles(tester, () => !staged().existsSync());
+      expect(staged().existsSync(), isFalse);
+    });
+
+    testWidgets('sign-out drops it, its notice and its items', (tester) async {
+      final container = await pumpParked(tester);
+
+      container.read(_signedIn.notifier).signOut();
+      await settleFiles(tester, () => !staged().existsSync());
+
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      expect(find.text('Opening conversation…'), findsNothing);
+      expect(staged().existsSync(), isFalse);
+    });
+  });
+
   test('share links accept only the extension’s share ids', () {
     for (final (uri, expected) in [
       ('com.example.buzz://share?id=$_shareId', const ShareDeepLink(_shareId)),
@@ -304,3 +404,55 @@ final _community = Community(
   relayUrl: 'wss://first.example',
   addedAt: DateTime(2026),
 );
+
+final _private = Channel(
+  id: 'channel-2',
+  name: 'secret',
+  channelType: 'stream',
+  visibility: 'private',
+  description: '',
+  createdBy: 'creator',
+  createdAt: DateTime(2026),
+  memberCount: 2,
+  isMember: true,
+);
+
+/// A channel list whose published read left some memberships unchecked, until
+/// [answer] publishes the retried read.
+class _UncheckedChannelsNotifier extends ChannelsNotifier {
+  _UncheckedChannelsNotifier(this.unchecked);
+
+  Set<String> unchecked;
+
+  @override
+  Future<List<Channel>> build() async => [_channel];
+
+  @override
+  bool isMembershipUnchecked(String channelId) => unchecked.contains(channelId);
+
+  @override
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async => state.value!;
+
+  @override
+  Future<Channel?> fetchOpenChannel(
+    String channelId, {
+    bool strong = false,
+  }) async => null;
+
+  void answer(List<Channel> channels) {
+    unchecked = {};
+    state = AsyncData(channels);
+  }
+}
+
+final _signedIn = NotifierProvider<_SignedIn, String?>(_SignedIn.new);
+
+class _SignedIn extends Notifier<String?> {
+  @override
+  String? build() => 'a' * 64;
+
+  void signOut() => state = null;
+}

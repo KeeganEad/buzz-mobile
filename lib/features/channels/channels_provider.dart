@@ -105,6 +105,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final Set<String> _uncheckedMemberships = {};
   Set<String> _publishedUnchecked = const {};
 
+  /// Whether the published list left [channelId]'s membership unchecked (it
+  /// may be joined; the read is retried), so its absence isn't an answer.
+  bool isMembershipUnchecked(String channelId) =>
+      _publishedUnchecked.contains(channelId);
+
   /// Channels the last membership read kept joined without confirming.
   final Set<String> _unconfirmedMemberships = {};
   // Refused for good, so left alone until the next connection.
@@ -438,10 +443,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
     // Step 1: find the channels I'm a member of via kind:39002.
     final memberships = await _readMemberships(fence, session, myPk);
-    final memberChannelIds = memberships
-        .map((e) => e.getTagValue('d'))
-        .whereType<String>()
-        .toSet();
+    final memberChannelIds =
+        memberships.map((e) => e.getTagValue('d')).whereType<String>().toSet()
+          ..addAll(_unconfirmedMemberships);
 
     // Step 2: everything below the membership list depends only on it, so
     // send those reads together instead of one round trip after another. A

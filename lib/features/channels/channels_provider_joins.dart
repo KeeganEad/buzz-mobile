@@ -40,12 +40,6 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     _confirmedRemovals.add(channelId);
   }
 
-  /// Whether the published list left [channelId]'s membership unchecked: it
-  /// may be joined, and the list read is retried. Until then, its absence
-  /// from the list doesn't mean it is gone.
-  bool isMembershipUnchecked(String channelId) =>
-      _publishedUnchecked.contains(channelId);
-
   void _forgetConfirmedMemberships() {
     _publishedUnchecked = const {};
     _confirmedJoins.clear();
@@ -83,6 +77,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
   /// read brought no metadata for it, so it is neither dropped nor forgotten
   /// by the saved list.
   void _keepUnconfirmedRows(List<Channel> channels) {
+    if (_unconfirmedMemberships.isEmpty) return;
     final listed = {for (final channel in channels) channel.id};
     for (final channel in _listState.value ?? const <Channel>[]) {
       if (_unconfirmedMemberships.contains(channel.id) &&
@@ -124,10 +119,12 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     // A successful check that finds a `#p` list replaced remembers it for
     // this account, relay and channel, so replica reads don't ask again and
     // hold up the others; the writer read asks again before any purge. An
-    // unconfirmed channel keeps what this list knew before (listed if it was
-    // joined or its join was just confirmed), nothing is purged on its
-    // account, and the read is incomplete, so it is retried.
-    _uncheckedMemberships.clear();
+    // unconfirmed channel keeps what this list knew before (retained in
+    // [_unconfirmedMemberships] if it was joined or its join was just
+    // confirmed), nothing is purged on its account, and the read is
+    // incomplete, so it is retried. Each pass decides its own unchecked set.
+    // A retained channel's candidate list is never returned: it may be
+    // replaced, so neither its roster nor its Huddle owner is read from it.
     Future<List<NostrEvent>> read(bool strong) async {
       _unconfirmedMemberships.clear();
       _uncheckedMemberships.clear();
@@ -137,8 +134,8 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
           _fetchChannelMemberships(session, pubkey, strong: strong),
         ),
         pubkey,
-        fetchNewest: (ids) =>
-            _fetchNewestMemberLists(session, fence, ids, strong: strong),
+        fetchNewest: (since) =>
+            _fetchNewestMemberLists(session, fence, since, strong: strong),
         budget: TagBudget(
           slice: debugRosterSlice,
           pause: () => _fenced(fence, debugRosterPause()),
@@ -152,7 +149,14 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
             _replacedMemberLists.remove(channelId);
             memberships.add(check.winner);
           case Membership.removed:
-            _replacedMemberLists[channelId] = check.candidate.id;
+            // Newest last, so the saved list keeps the most recent.
+            _replacedMemberLists
+              ..remove(channelId)
+              ..[channelId] = check.candidate.id;
+            if (_replacedMemberLists.length >
+                maxChannelListSnapshotReplacedLists) {
+              _replacedMemberLists.remove(_replacedMemberLists.keys.first);
+            }
           case Membership.unconfirmed:
             _uncheckedMemberships.add(channelId);
             if (previouslyJoined.contains(channelId) ||
@@ -160,23 +164,27 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
               // Listed so its metadata is read, but published with the roster
               // and row it had ([_keepUnconfirmedRosters], [_keepUnconfirmedRows]).
               _unconfirmedMemberships.add(channelId);
-              memberships.add(check.candidate);
             }
         }
       }
       return memberships;
     }
 
-    Set<String> ids(List<NostrEvent> rosters) => rosters
-        .map((event) => event.getTagValue('d'))
-        .whereType<String>()
-        .toSet();
+    // A pass's listed channels: those it answered joined, and those it
+    // retained unchecked.
+    Set<String> ids(List<NostrEvent> rosters) =>
+        rosters
+            .map((event) => event.getTagValue('d'))
+            .whereType<String>()
+            .toSet()
+          ..addAll(_unconfirmedMemberships);
 
     final memberships = await read(false);
     final listed = ids(memberships);
     if (listed.containsAll(_confirmedJoins) &&
         listed.containsAll(previouslyJoined)) {
-      _confirmedJoins.clear();
+      // A join still unchecked stays recorded until an answer settles it.
+      _confirmedJoins.retainAll(_uncheckedMemberships);
       return memberships;
     }
     // A stale replica can omit a recent join or recovery. Only a writer read
@@ -205,8 +213,8 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
   }
 }
 
-/// Each of [channelIds]' newest kind:39002, whoever signed it, read by `d`
-/// ([readNewestMemberLists]).
+/// The newest kind:39002 of each channel in [since], whoever signed it, read
+/// by `d` from its candidate's `created_at` on ([readNewestMemberLists]).
 ///
 /// Each request checks [fence] before it is sent and its answer after, so a
 /// retired refresh sends nothing more.
@@ -216,9 +224,9 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
 Future<NewestMemberLists> _fetchNewestMemberLists(
   RelaySessionNotifier session,
   _ChannelRefreshFence fence,
-  Set<String> channelIds, {
+  Map<String, int> since, {
   required bool strong,
-}) => readNewestMemberLists(channelIds, (filters) async {
+}) => readNewestMemberLists(since.keys, since: since, (filters) async {
   fence.ensureCurrent();
   try {
     return await _fenced(fence, session.queryRelay(filters));

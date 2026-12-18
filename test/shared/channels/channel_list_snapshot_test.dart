@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/shared/relay/relay_provider.dart' show RelayConfig;
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
@@ -61,6 +63,57 @@ void main() {
     expect(channel.isEphemeral, isTrue);
     expect(restored.hiddenDmIds, {'dm-2'});
     expect(restored.verifiedHuddleIds, {'huddle-room'});
+  });
+
+  test('keeps the newest replaced member lists, bounded, as an optional '
+      'field that never displaces rows', () async {
+    final key = ChannelListSnapshotStorage.key(_pubkey, _relay);
+    final replaced = {
+      for (var i = 0; i < maxChannelListSnapshotReplacedLists + 5; i++)
+        'c$i': 'list$i',
+    };
+    final token = storage.capture(_pubkey, _relay);
+    expect(
+      await storage.write(
+        token,
+        ChannelListSnapshot(
+          channels: [_channel.toJson()],
+          hiddenDmIds: const {},
+          replacedMemberLists: replaced,
+        ),
+      ),
+      isTrue,
+    );
+    final restored = storage.read(_pubkey, _relay)!;
+    expect(restored.replacedMemberLists, hasLength(256));
+    expect(restored.replacedMemberLists.keys.first, 'c5', reason: 'newest');
+    expect(restored.replacedMemberLists['c260'], 'list260');
+
+    // A snapshot without the field, as an older version wrote it, reads as
+    // having none; the rest is unchanged.
+    final older = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>
+      ..remove('replaced_member_lists');
+    await prefs.setString(key, jsonEncode(older));
+    final fromOlder = storage.read(_pubkey, _relay)!;
+    expect(fromOlder.replacedMemberLists, isEmpty);
+    expect(fromOlder.channels, hasLength(1));
+
+    // Rows that fill the byte bound keep their place: the field is dropped.
+    final big = 'x' * (maxChannelListSnapshotBytes - 3000);
+    final roomy = ChannelListSnapshot(
+      channels: [
+        {..._channel.toJson(), 'description': big},
+      ],
+      hiddenDmIds: const {},
+      replacedMemberLists: replaced,
+    );
+    expect(
+      await storage.write(storage.capture(_pubkey, _relay), roomy),
+      isTrue,
+    );
+    final kept = storage.read(_pubkey, _relay)!;
+    expect(kept.channels, hasLength(1));
+    expect(kept.replacedMemberLists, isEmpty);
   });
 
   test('scopes by identity and relay, folding websocket origins', () async {

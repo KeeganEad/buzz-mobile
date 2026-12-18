@@ -568,10 +568,15 @@ class ChannelActions {
         final checks = await checkMembership(
           named,
           pubkey,
-          fetchNewest: (ids) => readNewestMemberLists(ids, (filters) {
-            _ensureCommunityValid();
-            return _session.queryRelay(filters);
-          }, strong: true),
+          fetchNewest: (since) => readNewestMemberLists(
+            since.keys,
+            (filters) {
+              _ensureCommunityValid();
+              return _session.queryRelay(filters);
+            },
+            strong: true,
+            since: since,
+          ),
           budget: budget,
         );
         final check = checks[channelId];

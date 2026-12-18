@@ -15,18 +15,27 @@ const _version = 1;
 const maxChannelListSnapshotChannels = 2000;
 const maxChannelListSnapshotBytes = 2 * 1024 * 1024;
 
+/// At most this many replaced member lists are kept, the newest.
+const maxChannelListSnapshotReplacedLists = 256;
+
 /// A disposable, relay-derived channel list for one relay and identity.
 class ChannelListSnapshot {
   const ChannelListSnapshot({
     required this.channels,
     required this.hiddenDmIds,
     this.verifiedHuddleIds = const {},
+    this.replacedMemberLists = const {},
   });
 
   /// Member channel JSON in the shape of `Channel.toJson`.
   final List<Map<String, dynamic>> channels;
   final Set<String> hiddenDmIds;
   final Set<String> verifiedHuddleIds;
+
+  /// Per channel, the exact id of a member list naming the user that a
+  /// membership check found replaced, oldest first. Optional: a snapshot
+  /// without it reads as empty, and older readers ignore it.
+  final Map<String, String> replacedMemberLists;
 }
 
 /// Permission to write one scope's snapshot, captured before a network fetch.
@@ -96,6 +105,7 @@ class ChannelListSnapshotStorage {
         hiddenDmIds: {
           for (final id in json['hidden_dm_ids'] as List<dynamic>) id as String,
         },
+        replacedMemberLists: _replacedLists(json['replaced_member_lists']),
       );
     } catch (_) {
       // Unusable cache: drop it without retiring in-flight writers.
@@ -118,15 +128,33 @@ class ChannelListSnapshotStorage {
     ChannelListSnapshot snapshot,
   ) async {
     if ((_epochs[token._key] ?? 0) != token._epoch) return false;
-    final raw = snapshot.channels.length > maxChannelListSnapshotChannels
+    String encode({required bool withReplaced}) {
+      final replaced = snapshot.replacedMemberLists.entries.toList();
+      final kept = replaced.length > maxChannelListSnapshotReplacedLists
+          ? replaced.sublist(
+              replaced.length - maxChannelListSnapshotReplacedLists,
+            )
+          : replaced;
+      return jsonEncode({
+        'v': _version,
+        'channels': snapshot.channels,
+        'hidden_dm_ids': snapshot.hiddenDmIds.toList()..sort(),
+        'verified_huddle_ids': snapshot.verifiedHuddleIds.toList()..sort(),
+        if (withReplaced && kept.isNotEmpty)
+          'replaced_member_lists': [
+            for (final entry in kept) [entry.key, entry.value],
+          ],
+      });
+    }
+
+    bool fits(String raw) =>
+        utf8.encode(raw).length <= maxChannelListSnapshotBytes;
+    var raw = snapshot.channels.length > maxChannelListSnapshotChannels
         ? null
-        : jsonEncode({
-            'v': _version,
-            'channels': snapshot.channels,
-            'hidden_dm_ids': snapshot.hiddenDmIds.toList()..sort(),
-            'verified_huddle_ids': snapshot.verifiedHuddleIds.toList()..sort(),
-          });
-    if (raw == null || utf8.encode(raw).length > maxChannelListSnapshotBytes) {
+        : encode(withReplaced: true);
+    // The replaced lists only save checks: rows come first.
+    if (raw != null && !fits(raw)) raw = encode(withReplaced: false);
+    if (raw == null || !fits(raw)) {
       // An older, smaller snapshot no longer describes this list.
       _savedValues.remove(token._key);
       await _prefs.remove(token._key);
@@ -193,3 +221,20 @@ final channelListSnapshotStorageProvider =
       }
       return ChannelListSnapshotStorage(prefs);
     });
+
+/// Decodes the optional replaced member lists, oldest first: `[channel, id]`
+/// pairs. Anything unreadable reads as none, like a snapshot without them.
+Map<String, String> _replacedLists(Object? json) {
+  if (json is! List) return const {};
+  final lists = <String, String>{};
+  for (final pair in json) {
+    if (pair is List && pair.length == 2) {
+      final [channel, id] = pair;
+      if (channel is String && id is String) {
+        lists.remove(channel);
+        lists[channel] = id;
+      }
+    }
+  }
+  return lists;
+}

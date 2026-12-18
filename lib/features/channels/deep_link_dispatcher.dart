@@ -64,6 +64,15 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   bool _lookupInterrupted = false;
   ProviderSubscription<SessionState>? _session;
 
+  // A link whose channel's membership the list couldn't check waits for the
+  // list read's retry to answer, under a notice, rather than being reported
+  // gone. The notice's Cancel, a community switch, sign-out, a later link, or
+  // leaving the screen it was opened from drops it.
+  BuzzDeepLink? _parked;
+  bool _parkedOnTop = false;
+  ScaffoldFeatureController<MaterialBanner, MaterialBannerClosedReason>?
+  _waitingNotice;
+
   @override
   void initState() {
     super.initState();
@@ -88,9 +97,17 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   @override
   Widget build(BuildContext context) {
     // Re-evaluate dispatch when either a new link arrives or channels load.
-    ref.listen<BuzzDeepLink?>(pendingDeepLinkProvider, (_, link) {
+    ref.listen<BuzzDeepLink?>(pendingDeepLinkProvider, (previous, link) {
+      if (identical(previous, link)) {
+        // Another link is queued behind this one.
+        if (link != null && identical(_parked, link)) _dropParked(link);
+        return;
+      }
+      if (_parked != null && !identical(_parked, link)) _unpark();
       _maybeDispatch(link);
     });
+    ref.listen(relayConfigProvider, (_, _) => _dropParked());
+    ref.listen(myPubkeyProvider, (_, _) => _dropParked());
     if (widget.dispatchMessageLinks) {
       ref.listen<AsyncValue<List<Channel>>>(channelsProvider, (_, _) {
         _maybeDispatch(ref.read(pendingDeepLinkProvider));
@@ -322,6 +339,13 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       ShareDeepLink() => _shares[link]!.target!.channelId,
       _ => throw StateError('unsupported navigable deep link: $link'),
     };
+    if (identical(_parked, link) &&
+        _parkedOnTop &&
+        !(ModalRoute.of(context)?.isCurrent ?? true)) {
+      // The user went elsewhere while it waited.
+      _dropParked(link);
+      return;
+    }
     if (_reuseShownChannel(channelId, link)) {
       ref.read(pendingDeepLinkProvider.notifier).consume();
       return;
@@ -343,6 +367,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     // A membership the list couldn't check stays parked too: the list read is
     // retried, and its next list re-attempts the link.
     if (ref.read(channelsProvider.notifier).isMembershipUnchecked(channelId)) {
+      _park(link);
       return;
     }
     unawaited(_fetchAndPush(link, channelId));
@@ -398,7 +423,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
     // The list couldn't check this membership. Keep the link: the list read
     // is retried, and its next list re-attempts it.
-    if (unchecked) return;
+    if (unchecked) {
+      _park(link);
+      return;
+    }
+    final wasParked = identical(_parked, link);
     if (failure is StaleChannelRefresh) {
       // A newer list request, such as the one a cold start makes on connect,
       // owns the refresh. Retry against its list instead of dropping the link.
@@ -420,6 +449,29 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       return;
     }
     ref.read(pendingDeepLinkProvider.notifier).consume();
+    if (link is ShareDeepLink && wasParked && failure == null) {
+      // It waited, and the answer is that the user isn't a member. Its items
+      // are kept until the user has seen why.
+      debugPrint('share: channel $channelId not joined after its check');
+      final share = _shares.remove(link);
+      final notice = ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+        SnackBar(
+          content: const Text('Conversation not found here'),
+          duration: const Duration(days: 1),
+          action: SnackBarAction(label: 'Dismiss', onPressed: () {}),
+        ),
+        kind: ToastKind.error,
+      );
+      final drop = share == null
+          ? null
+          : () => unawaited(deletePendingShare(link.shareId));
+      if (notice == null) {
+        drop?.call();
+      } else if (drop != null) {
+        unawaited(notice.closed.then((_) => drop()));
+      }
+      return;
+    }
     if (link is ShareDeepLink) {
       debugPrint('share: channel $channelId unavailable: $failure');
       _rejectShare(link);
@@ -440,6 +492,61 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         kind: ToastKind.error,
       );
     }
+  }
+
+  void _park(BuzzDeepLink link) {
+    if (identical(_parked, link)) return;
+    _unpark();
+    _parked = link;
+    _parkedOnTop = ModalRoute.of(context)?.isCurrent ?? true;
+    final notice = ScaffoldMessenger.maybeOf(context)?.showMaterialBanner(
+      MaterialBanner(
+        content: const Text('Opening conversation…'),
+        actions: [
+          TextButton(
+            onPressed: () => _dropParked(link),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    _waitingNotice = notice;
+    unawaited(
+      notice?.closed.then((_) {
+        if (identical(_waitingNotice, notice)) _waitingNotice = null;
+      }),
+    );
+  }
+
+  void _unpark() {
+    _parked = null;
+    final notice = _waitingNotice;
+    _waitingNotice = null;
+    notice?.close();
+  }
+
+  /// Drops the parked link ([link] only, when given): consumes it, and a
+  /// share's staged items, then dispatches the next link.
+  void _dropParked([BuzzDeepLink? link]) {
+    final parked = _parked;
+    if (parked == null || (link != null && !identical(parked, link))) return;
+    _unpark();
+    if (!mounted || !identical(ref.read(pendingDeepLinkProvider), parked)) {
+      return;
+    }
+    if (parked is ShareDeepLink) {
+      _shares.remove(parked);
+      unawaited(deletePendingShare(parked.shareId));
+    }
+    ref.read(pendingDeepLinkProvider.notifier).consume();
+  }
+
+  @override
+  void dispose() {
+    final notice = _waitingNotice;
+    _waitingNotice = null;
+    notice?.close();
+    super.dispose();
   }
 
   bool _reuseShownChannel(String channelId, BuzzDeepLink link) {
