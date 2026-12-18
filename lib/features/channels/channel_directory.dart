@@ -175,6 +175,7 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   ]);
   final bool Function()? stopped;
   bool historyComplete = false;
+  bool historyFailed = false;
   final _abort = Completer<void>();
   void abort() {
     if (!_abort.isCompleted) _abort.complete();
@@ -603,13 +604,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       if (loadSender) {
         _loadUnknownSender(event, channel, classifier);
       } else {
-        _deferredQuietSenders.addAll(
-          classifier.unknownSenders(
-            event,
-            channelType: channel.channelType,
-            channelId: channel.id,
-          ),
-        );
+        _checkQuietOnResume = true;
       }
     }
     // A counted quiet event is only a backlog marker: it never earns attention
@@ -912,7 +907,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     _sortChannels(channels);
     _invalidateChangedDetails(channels, previous);
     _listState = AsyncData(channels);
-    _saveSnapshot?.call(channels, _hiddenDmIds);
+    unawaited(_saveSnapshot?.call(channels, _hiddenDmIds));
   }
 
   /// Checks a held directory for changes in the background now, or on the

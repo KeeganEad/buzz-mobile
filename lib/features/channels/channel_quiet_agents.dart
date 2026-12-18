@@ -82,6 +82,9 @@ extension _ChannelQuietAgents on ChannelsNotifier {
           channelType: channelType,
           channelId: channelId,
         )) {
+          // A classification change can arrive while a grant is suspended.
+          // Keep the resume pass responsible for those profile requests.
+          if (_checkQuietOnResume) return false;
           unknown.addAll(
             quiet.unknownSenders(
               event,

@@ -158,11 +158,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
   int _ordinaryListReads = 0;
-  final _deferredQuietSenders = <String>{};
+  bool _checkQuietOnResume = false;
   bool _backgroundRefreshInFlight = false;
   bool _backgroundRefreshQueued = false;
   int _buildGeneration = 0;
-  void Function(List<Channel>, Set<String>)? _saveSnapshot;
+  Future<void> Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
@@ -295,11 +295,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     });
     _listenQuietAgentMessages();
     ref.listen(appLifecycleProvider, (_, next) {
-      if (next != AppLifecycleState.resumed || _deferredQuietSenders.isEmpty) {
+      if (next != AppLifecycleState.resumed || !_checkQuietOnResume) {
         return;
       }
-      _requestProfiles(_deferredQuietSenders.toList());
-      _deferredQuietSenders.clear();
+      _checkQuietOnResume = false;
+      // Only surviving unread messages can still need a sender check.
+      _requiet(_quietAgents);
     });
     _saveSnapshot = pubkey == null
         ? null
@@ -376,7 +377,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _completeWindows.clear();
       _fullUnreadWindows.clear();
       _homeRoots.clear();
-      _deferredQuietSenders.clear();
+      _checkQuietOnResume = false;
       _unreadDeletedIdsByChannel.clear();
       _unscopedUnreadDeletedIds.clear();
       _cancelListRead();
@@ -745,7 +746,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     );
     // Grants persist once catch-up has updated the displayed timestamps.
     if (background != null) return channels;
-    saveSnapshot?.call(channels, _hiddenDmIds);
+    unawaited(saveSnapshot?.call(channels, _hiddenDmIds));
     final generation = _buildGeneration;
     unawaited(
       Future(
@@ -1145,7 +1146,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       final channels = await _loadDirectoryOnly(() => state.value);
       if (channels == null) return;
       state = AsyncData(channels);
-      saveSnapshot?.call(channels, _hiddenDmIds);
+      unawaited(saveSnapshot?.call(channels, _hiddenDmIds));
       return;
     }
     try {

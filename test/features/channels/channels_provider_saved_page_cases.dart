@@ -110,7 +110,232 @@ Future<void> _waitForPageLength(
   fail('$channelId never reached $length saved events');
 }
 
+class _GrantRelay extends _FakeRelaySession {
+  _GrantRelay()
+    : super(
+        memberships: [_membership(_channelA, _activityPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        enforceHistoryLimits: true,
+      );
+
+  final lookups = <List<String>>[];
+  final history = <int>[];
+  final started = Completer<void>();
+  Completer<void>? hold;
+  final failedLookups = <int>{};
+
+  @override
+  Future<List<NostrEvent>> queryInBackground(
+    List<NostrFilter> filters,
+    bool Function() canSend, {
+    Future<void>? cancel,
+  }) async {
+    if (!canSend()) throw StateError('retired read');
+    if (filters.length == 1 && filters.single.tags.containsKey('#d')) {
+      return fetchHistory(filters.single);
+    }
+    if (filters.first.ids case final ids?
+        when filters.first.authors?.contains(_activityPk) == true) {
+      lookups.add(ids);
+      if (!started.isCompleted) started.complete();
+      await hold?.future;
+      if (failedLookups.contains(lookups.length)) {
+        throw RelayException(503, 'unavailable');
+      }
+      return const [];
+    }
+    if (filters.first.limit == 1000 &&
+        filters.first.tags.containsKey('#h') &&
+        filters.first.since != null) {
+      history.add(filters.first.since!);
+    }
+    return queryRelay(filters);
+  }
+}
+
 void _savedPageCatchUpCases() {
+  test(
+    'expiry during a root lookup keeps the badge, activity and saved page',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('buzz-expiry');
+      addTearDown(() => directory.delete(recursive: true));
+      final session = _GrantRelay();
+      final container = _containerWithSavedPages(session, directory);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final saved = _othersPost(_channelA, now - 60, 'saved');
+      final post = _othersPost(
+        _channelA,
+        now - 2,
+        'new post',
+        tags: [
+          ['p', _activityPk],
+        ],
+      );
+      final reply = _othersPost(
+        _channelA,
+        now - 1,
+        'reply',
+        tags: [
+          ['e', 'a' * 64, '', 'reply'],
+        ],
+      );
+      await _savePage(container, _channelA, [saved]);
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      final run = BackgroundRefresh(
+        prepare: () async => true,
+        refresh: notifier.refreshForBackgroundRun,
+      );
+      final lifecycle =
+          container.read(appLifecycleProvider.notifier)
+              as _FakeAppLifecycleNotifier;
+      lifecycle.pause();
+      session.recentMessages = [
+        for (var i = 0; i < 598; i++) _fillerPost(_channelA, i, now - 3),
+        post,
+        reply,
+      ];
+      session.hold = Completer<void>();
+      final result = run.run();
+      await Future.any([
+        session.started.future,
+        result.then((r) => fail('ended before lookup: $r')),
+      ]);
+      run.expire();
+      expect(await result, BackgroundRefreshOutcome.expired);
+      session.hold!.complete();
+      session.setStatus(SessionStatus.disconnected);
+      lifecycle.resume();
+      expect(
+        notifier
+            .observedUnreadEventsByChannel[_channelA]?[post.id]
+            ?.countsTowardBadge,
+        isTrue,
+      );
+      expect(
+        notifier.activityFor(_channelA).at,
+        greaterThanOrEqualTo(post.createdAt),
+      );
+      expect(await _pageIds(container, _channelA), contains(post.id));
+      // Only the second window is returned, as after the skew overlap.
+      lifecycle.pause();
+      final newer = _othersPost(_channelA, now, 'second window');
+      session.recentMessages = [
+        for (var i = 600; i < 1199; i++) _fillerPost(_channelA, i, now - 1),
+        newer,
+      ];
+      expect(await run.run(), BackgroundRefreshOutcome.completed);
+      lifecycle.resume();
+      expect(await _pageIds(container, _channelA), contains(newer.id));
+      expect(session.lookups, [
+        ['a' * 64],
+        ['a' * 64],
+      ]);
+    },
+  );
+
+  test(
+    '500 unresolved replies plus 600 pause history until lookup succeeds',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('buzz-roots');
+      addTearDown(() => directory.delete(recursive: true));
+      final session = _GrantRelay();
+      final container = _containerWithSavedPages(session, directory);
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      final run = BackgroundRefresh(
+        prepare: () async => true,
+        refresh: notifier.refreshForBackgroundRun,
+      );
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      NostrEvent reply(int n) => NostrEvent(
+        id: (n + 10000).toRadixString(16).padLeft(64, '0'),
+        pubkey: 'another',
+        createdAt: now,
+        kind: 9,
+        tags: [
+          ['h', _channelA],
+          ['e', n.toRadixString(16).padLeft(64, '0'), '', 'reply'],
+        ],
+        content: 'reply',
+        sig: '',
+      );
+      session.failedLookups.addAll([1, 2, 4]);
+      session.recentMessages = [for (var i = 0; i < 500; i++) reply(i)];
+      expect(await run.run(), BackgroundRefreshOutcome.incomplete);
+      session.recentMessages = [for (var i = 500; i < 1100; i++) reply(i)];
+      expect(await run.run(), BackgroundRefreshOutcome.incomplete);
+      expect(session.history, hasLength(2));
+
+      expect(await run.run(), BackgroundRefreshOutcome.incomplete);
+      expect(session.history, hasLength(2));
+      expect(session.lookups.map((ids) => ids.length), [500, 1000, 1000, 100]);
+      expect(
+        session.lookups.skip(2).expand((ids) => ids).toSet(),
+        hasLength(1100),
+      );
+      session.recentMessages = [];
+      expect(await run.run(), BackgroundRefreshOutcome.completed);
+      expect(session.history, hasLength(3));
+      expect(session.lookups, hasLength(5));
+      expect(
+        session.lookups.last,
+        session.lookups[3],
+        reason: 'retry only the failed batch',
+      );
+    },
+  );
+
+  test('resume checks senders only for retained unread messages', () async {
+    final session = _GrantRelay();
+    final container = _buildContainer(
+      session: session,
+      overrides: [
+        _testPubkeyProvider.overrideWith(_ActivityPubkey.new),
+        quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+        knownAgentPubkeysProvider.overrideWithValue({}),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    await notifier.waitForUnreadCatchUp();
+    final lifecycle =
+        container.read(appLifecycleProvider.notifier)
+            as _FakeAppLifecycleNotifier;
+    lifecycle.pause();
+    final run = BackgroundRefresh(
+      prepare: () async => true,
+      refresh: notifier.refreshForBackgroundRun,
+    );
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    NostrEvent message(int i) => NostrEvent(
+      id: i.toRadixString(16).padLeft(64, '0'),
+      pubkey: (i + 5000).toRadixString(16).padLeft(64, '0'),
+      createdAt: now - 3 + i ~/ 400,
+      kind: 9,
+      tags: [
+        ['h', _channelA],
+      ],
+      content: 'post',
+      sig: '',
+    );
+    for (var start = 0; start < 1200; start += 400) {
+      session.recentMessages = [
+        for (var i = start; i < start + 400; i++) message(i),
+      ];
+      expect(await run.run(), BackgroundRefreshOutcome.completed);
+    }
+    lifecycle.resume();
+    final quiet = container.read(quietAgentMessagesProvider);
+    expect(quiet.unknownSenders(message(0), channelType: 'stream'), [
+      message(0).pubkey,
+    ]);
+    expect(quiet.unknownSenders(message(1199), channelType: 'stream'), isEmpty);
+  });
+
   test('a catch-up extends the saved pages its window connects to', () async {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final directory = await Directory.systemTemp.createTemp('buzz-page-merge');

@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
+import 'package:buzz/shared/background_refresh/background_refresh.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
@@ -6435,6 +6436,7 @@ class _ActivityReadState extends ReadStateNotifier {
 
 class _FakeAppLifecycleNotifier extends AppLifecycleNotifier {
   void pause() => state = AppLifecycleState.paused;
+  void resume() => state = AppLifecycleState.resumed;
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
 }

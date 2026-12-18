@@ -58,7 +58,7 @@ extension _HuddleCreationReceipts on ChannelsNotifier {
               .toList();
           if (visible.length != listed.length) {
             _listState = AsyncData(visible);
-            _saveSnapshot?.call(visible, _hiddenDmIds);
+            unawaited(_saveSnapshot?.call(visible, _hiddenDmIds));
           }
         } catch (_) {
           // Keep verified classifications; retry missing receipts on refresh.

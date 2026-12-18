@@ -640,7 +640,8 @@ extension BackgroundChannelRead on ChannelsNotifier {
       _listState = AsyncData(channels);
       await _catchUpUnreadEvents(channels, fence, _subscriptionVersion);
       fence.ensureCurrent();
-      save?.call(_listState.requireValue, _hiddenDmIds);
+      await save?.call(_listState.requireValue, _hiddenDmIds);
+      fence.ensureCurrent();
       return _channelListChangesRead >= _channelListChanges &&
           !_needsSnapshotRevalidation &&
           fence.historyComplete;

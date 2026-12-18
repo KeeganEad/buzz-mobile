@@ -255,8 +255,7 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
     'thread root lookup',
     'thread root lookup deadline',
   ]) {
-    test('failed background runs leave the retry of the $read to '
-        'the app', () async {
+    test('failed grants preserve foreground retry timing for $read', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       fakeAsync((async) {
@@ -373,17 +372,12 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
         ]);
 
         for (var run = 0; run < 3; run++) {
-          final deferred = read.startsWith('thread root');
-          if (!deferred) failRead();
+          failRead();
           final readsBefore = reads();
           unawaited(background.run());
           settle();
           async.elapse(const Duration(seconds: 2));
-          expect(
-            reads(),
-            deferred ? equals(readsBefore) : greaterThan(readsBefore),
-            reason: 'run $run',
-          );
+          expect(reads(), greaterThan(readsBefore), reason: 'run $run');
           async.elapse(const Duration(minutes: 15));
           now = now.add(const Duration(minutes: 15));
         }

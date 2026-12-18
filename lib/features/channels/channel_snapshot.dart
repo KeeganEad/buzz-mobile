@@ -69,7 +69,7 @@ extension _ChannelSnapshots on ChannelsNotifier {
     }
   }
 
-  void Function(List<Channel>, Set<String>)? _captureSnapshotWriter(
+  Future<void> Function(List<Channel>, Set<String>)? _captureSnapshotWriter(
     String pubkey,
     String relay,
   ) {
@@ -87,20 +87,18 @@ extension _ChannelSnapshots on ChannelsNotifier {
         hiddenDmIds: hiddenDmIds,
         verifiedHuddleIds: Set.of(_verifiedHuddleIds),
       );
-      unawaited(
-        storage
-            .write(token, snapshot)
-            .then(
-              (saved) {
-                if (!saved) {
-                  debugPrint('[ChannelsNotifier] snapshot was not saved');
-                }
-              },
-              onError: (Object error, StackTrace stack) {
-                debugPrint('[ChannelsNotifier] snapshot write failed: $error');
-              },
-            ),
-      );
+      return storage
+          .write(token, snapshot)
+          .then<void>(
+            (saved) {
+              if (!saved) {
+                debugPrint('[ChannelsNotifier] snapshot was not saved');
+              }
+            },
+            onError: (Object error, StackTrace stack) {
+              debugPrint('[ChannelsNotifier] snapshot write failed: $error');
+            },
+          );
     };
   }
 }
