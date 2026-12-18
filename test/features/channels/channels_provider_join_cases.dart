@@ -680,9 +680,30 @@ void _confirmedJoinCases() {
       late _WriterReplicaRelaySession session;
       late ProviderContainer container;
       late ChannelActions actions;
-      setUp(() {
+      setUp(() async {
+        SharedPreferences.setMockInitialValues({});
         session = _WriterReplicaRelaySession(memberships: const []);
-        container = _buildContainer(session: session);
+        container = _buildContainer(
+          session: session,
+          overrides: [
+            savedPrefsProvider.overrideWithValue(
+              await SharedPreferences.getInstance(),
+            ),
+            verifiedProfilesProvider.overrideWith(
+              () => FixedVerifiedProfiles({
+                me: const VerifiedProfile(
+                  displayName: 'alex',
+                  username: 'alex',
+                  fullName: 'Alex Example',
+                  issuerLabel: 'Example',
+                  verifiedAt: 1000,
+                  checked: true,
+                  multipleIssuers: false,
+                ),
+              }),
+            ),
+          ],
+        );
         container.read(_testPubkeyProvider.notifier).set(me);
         actions = container.read(
           Provider<ChannelActions>(
@@ -717,10 +738,8 @@ void _confirmedJoinCases() {
       });
       tearDown(() => container.dispose());
 
-      Future<void> add() {
-        session.dmAddRefusals.add(
-          'forbidden: policy:owner_only — no (agent $scout)',
-        );
+      Future<void> add({String policy = 'owner_only'}) {
+        session.dmAddRefusals.add('forbidden: policy:$policy (agent $scout)');
         return actions.addToDm(
           channelId: dmId,
           pubkeys: [scout],
@@ -758,28 +777,61 @@ void _confirmedJoinCases() {
         );
       });
 
-      test('loads every agent owner in one read', () async {
-        container.read(userCacheProvider.notifier)
-          ..put(UserProfile(pubkey: me, displayName: 'Me'))
-          ..put(
-            UserProfile(
-              pubkey: scout,
-              displayName: 'Scout',
-              ownerPubkey: morgan,
-            ),
-          )
-          ..put(
-            UserProfile(
-              pubkey: otherScout,
-              displayName: 'Scout',
-              ownerPubkey: alice,
-            ),
-          );
-        await expectLater(add(), throwsA(isA<DmAgentRefused>()));
-        expect(session.profileReads, [
-          unorderedEquals([morgan, alice]),
-        ]);
-      });
+      test(
+        'loads only the owners needed for the refusal in one read',
+        () async {
+          container.read(userCacheProvider.notifier)
+            ..put(UserProfile(pubkey: me, displayName: 'Me'))
+            ..put(
+              UserProfile(
+                pubkey: scout,
+                displayName: 'Scout',
+                ownerPubkey: morgan,
+              ),
+            )
+            ..put(
+              UserProfile(
+                pubkey: otherScout,
+                displayName: 'Scout',
+                ownerPubkey: alice,
+              ),
+            );
+          await expectLater(add(), throwsA(isA<DmAgentRefused>()));
+          expect(session.profileReads, [
+            unorderedEquals([morgan, alice]),
+          ]);
+
+          // A case-only match with the viewer cannot change the agent label.
+          container.read(userCacheProvider.notifier)
+            ..put(UserProfile(pubkey: otherScout, displayName: 'Pat'))
+            ..put(
+              UserProfile(
+                pubkey: scout,
+                displayName: 'alex example',
+                ownerPubkey: '8' * 64,
+              ),
+            );
+          session.profileReads.clear();
+          for (final full in [false, true]) {
+            await container.read(showFullNamesProvider.notifier).select(full);
+            expect(
+              container.read(identityNameSourcesProvider).factFor(me)?.name,
+              full ? 'Alex Example' : 'alex',
+            );
+            await expectLater(
+              add(policy: 'nobody'),
+              throwsA(
+                isA<DmAgentRefused>().having(
+                  (e) => e.toString(),
+                  'message',
+                  'Couldn’t add them. alex example can’t be added to a DM.',
+                ),
+              ),
+            );
+            expect(session.profileReads, isEmpty);
+          }
+        },
+      );
 
       test('tells two owners named Morgan apart', () async {
         container.read(userCacheProvider.notifier)

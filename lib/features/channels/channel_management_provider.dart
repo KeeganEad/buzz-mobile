@@ -9,6 +9,8 @@ import '../../shared/auth/auth.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
+import '../../shared/identity_names/identity_name_policy.dart'
+    show trimIdentityName;
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/me/me_groups.dart';

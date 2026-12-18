@@ -445,8 +445,12 @@ class ChannelActions {
     await load([refusal.agent]);
     var sources = _ref.read(identityNameSourcesProvider);
     final owner = sources.factFor(refusal.agent)?.ownerPubkey;
-    String? nameOf(String? key) =>
-        key == null ? null : sources.factFor(key)?.name.trim().toLowerCase();
+    // Only exact matches after trimming collide in the label resolver.
+    String? nameOf(String? key) {
+      final name = key == null ? null : sources.factFor(key)?.name;
+      return name == null ? null : trimIdentityName(name);
+    }
+
     final clashing = {nameOf(refusal.agent), ?nameOf(owner)};
     final namesakes = [
       for (final key in keys)

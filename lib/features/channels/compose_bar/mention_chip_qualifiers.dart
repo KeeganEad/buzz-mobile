@@ -395,6 +395,9 @@ class _ChipNaming {
   List<Object?> get signature => [
     sources.viewer,
     for (final chip in chips) ...[chip.pubkey.toLowerCase(), chip.label],
+    // Verification can change the displayed chip even when its fact stays
+    // the same (a draft may still carry an older picked name).
+    for (final key in _picked.keys) sources.verifiedNames.containsKey(key),
     ..._taken.values,
     for (final owner in _outsideOwners) ...[
       owner,
@@ -404,10 +407,9 @@ class _ChipNaming {
   ];
 }
 
-/// Display labels for chips whose name another candidate shares, by
-/// lowercase key: the picked name with the chooser's short key suffix
-/// (`Sam · a1b2`), from the same identity-name policy. [context] is the
-/// comparison context from [_chipNamingContext], which names the chips as
+/// Verified chips follow the chooser's resolved label. Other chips keep
+/// the picked name plus the chooser's short key suffix when needed
+/// (`Sam · a1b2`). The comparison context [context] names the chips as
 /// the channel's members and the chips together would, so a single picked
 /// namesake is qualified, and so is a person picked from the directory who
 /// shares a member's name. The key never enters the text.
@@ -420,7 +422,9 @@ Map<String, String> _namedChipQualifiers(
   final names = mentionPickerNames(sources, context);
   return {
     for (final chip in chips)
-      if (names.resolve(chip.pubkey)?.qualifier case final suffix?)
+      if (sources.verifiedNames.containsKey(chip.pubkey.toLowerCase()))
+        chip.pubkey.toLowerCase(): names.labelFor(chip.pubkey)
+      else if (names.resolve(chip.pubkey)?.qualifier case final suffix?)
         chip.pubkey.toLowerCase(): '${chip.label} · $suffix',
   };
 }

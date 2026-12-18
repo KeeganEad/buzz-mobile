@@ -16,6 +16,7 @@ void exactMentionTests() {
     WidgetTester tester,
     List<ChannelMember> roster,
     ComposeBarOnSend onSend, {
+    List<Override> overrides = const [],
     nostr.Keys? signer,
     List<OwnedAgentDirectoryEntry>? ownedAgents,
     bool ownedAgentsUnknown = false,
@@ -25,6 +26,7 @@ void exactMentionTests() {
         uploadService: _testUploadService(
           (signer ?? nostr.Keys.generate()).nsec,
         ),
+        overrides: overrides,
         members: roster,
         channels: [_makeCurrentChannel()],
         currentPubkey: signer?.public,
@@ -675,14 +677,30 @@ void exactMentionTests() {
       final hex64 = RegExp('[0-9a-f]{64}');
       List<String>? sent;
       String? sentText;
-      await mountComposer(tester, members(), (
-        text,
-        keys, {
-        mediaTags = const [],
-      }) async {
-        sentText = text;
-        sent = keys;
-      });
+      await mountComposer(
+        tester,
+        members(),
+        (text, keys, {mediaTags = const []}) async {
+          sentText = text;
+          sent = keys;
+        },
+        overrides: [
+          appLifecycleProvider.overrideWith(_FakeAppLifecycleNotifier.new),
+          verifiedProfilesProvider.overrideWith(
+            () => FixedVerifiedProfiles({
+              first: const VerifiedProfile(
+                displayName: 'Scout',
+                username: 'scout',
+                fullName: 'Scout Lee',
+                issuerLabel: 'Example',
+                verifiedAt: 1000,
+                checked: true,
+                multipleIssuers: false,
+              ),
+            }),
+          ),
+        ],
+      );
       await tester.enterText(find.byType(TextField), '@');
       await tester.pumpAndSettle();
       final labels = [
@@ -719,6 +737,39 @@ void exactMentionTests() {
       await tester.pumpAndSettle();
       expect(sentText, '@Scout ($first) @Scout ($second)');
       expect(sent, [first, second]);
+
+      // Existing and freshly picked chips use the same labels as the picker.
+      final preference = ProviderScope.containerOf(
+        tester.element(find.byType(TextField)),
+        listen: false,
+      ).read(showFullNamesProvider.notifier);
+      for (final existingDraft in [true, false]) {
+        await pick(tester, '@');
+        await pick(tester, '@Scout @', last: true);
+        if (existingDraft) {
+          await preference.select(true);
+          await tester.pumpAndSettle();
+        }
+        expect(controller.text, '@Scout @Scout ');
+        for (final label in ['Scout Lee', 'Scout']) {
+          expect(find.text(label), findsOneWidget);
+          expect(
+            find.bySemanticsLabel(
+              RegExp(
+                'Mention: $label'
+                r'(?=\s*Mention:|\s*$)',
+              ),
+            ),
+            findsOneWidget,
+          );
+        }
+        await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+        await tester.pumpAndSettle();
+        expect(sentText, '@Scout ($first) @Scout ($second)');
+        expect(sent, [first, second]);
+      }
+      await preference.select(false);
+      await tester.pumpAndSettle();
 
       // Deleting the first of two identical chips removes its recipient, not
       // its namesake's.
