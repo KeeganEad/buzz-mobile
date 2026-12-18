@@ -268,17 +268,16 @@ void main() {
         for (final subscription in subscriptions)
           {...subscription.toJson(), if (groups) 'groups': true},
       ]);
-      // Group push comes with the preview eligibility opt-in.
-      expect(session.leases.single['v'], groups ? 2 : 1);
-      expect(session.leases.single['skip_aware'], groups ? isTrue : isNull);
-      expect(
-        container
-            .read(activeCommunityProvider)
-            .value!
-            .pushSubscriptionState
-            .eligibilityInstallationId,
-        groups ? 'd' * 32 : isNull,
-      );
+      // Otherwise the lease is main's: v1 and never `skip_aware`. The
+      // accepted lease records its address for the group eligibility check.
+      expect(session.leases.single['v'], 1);
+      expect(session.leases.single.containsKey('skip_aware'), isFalse);
+      final accepted = container
+          .read(activeCommunityProvider)
+          .value!
+          .pushSubscriptionState;
+      expect(accepted.groupsInstallationId, groups ? 'd' * 32 : isNull);
+      expect(accepted.eligibilityInstallationId, isNull);
       expect(
         buzzPushLeaseOptsIntoGroups(
           container
@@ -659,7 +658,9 @@ final _groupsDescriptor = BuzzPushLeaseDescriptor(
   origin: 'wss://relay.example',
   executorKeyId: 'relay-v1',
   executorPubkey: nostr.Keys('2' * 64).public,
+  // It takes a skip-aware lease too, which group push never asks for.
   advertisesEligibility: true,
+  pushEligible: true,
   pushGroups: true,
   transport: 'apns',
   maxLeaseTtlSeconds: 3600,

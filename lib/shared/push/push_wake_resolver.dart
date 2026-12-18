@@ -780,7 +780,10 @@ Future<void> _resolveCommunity(
     if (candidates.isNotEmpty) {
       Set<String> allowed;
       try {
-        allowed = await eligible(installation!, candidates);
+        allowed = await eligible(
+          community.pushSubscriptionState.groupsInstallationId!,
+          candidates,
+        );
       } on Object {
         allowed = const {};
       }

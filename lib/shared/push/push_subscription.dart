@@ -208,7 +208,7 @@ bool buzzPushLeaseOptsIntoGroups(List<BuzzPushSubscription> subscriptions) =>
 /// accepted lease opted into group push and into preview eligibility, which
 /// decides which of them the relay actually woke this phone for.
 bool buzzPushRecoversGroupMentions(BuzzPushLeaseSubscriptionState state) =>
-    state.eligibilityInstallationId != null &&
+    state.groupsInstallationId != null &&
     buzzPushLeaseOptsIntoGroups(state.authoritative);
 
 /// Desired and relay-accepted lease subscriptions are intentionally separate.
@@ -225,6 +225,11 @@ class BuzzPushLeaseSubscriptionState {
   /// Exact lease d tag for a confirmed skip-aware lease. An ordinary lease
   /// never sets it, even when a relay advertises support.
   final String? eligibilityInstallationId;
+
+  /// Exact lease d tag of a lease opted into group push, which a wake checks
+  /// the group mentions it reads under with preview eligibility. Only group
+  /// candidates are checked: it never opts the lease into `skip_aware`.
+  final String? groupsInstallationId;
 
   /// Highest lease generation durably reserved by the client. This advances
   /// before relay publication so a relay commit followed by a local failure
@@ -243,6 +248,7 @@ class BuzzPushLeaseSubscriptionState {
     this.accepted,
     this.acceptedGeneration,
     this.eligibilityInstallationId,
+    this.groupsInstallationId,
     this.generationCursor,
     this.pendingTombstoneGeneration,
   }) : assert(
@@ -258,6 +264,7 @@ class BuzzPushLeaseSubscriptionState {
     required Iterable<BuzzPushSubscription> acceptedSubscriptions,
     required this.acceptedGeneration,
     this.eligibilityInstallationId,
+    this.groupsInstallationId,
     this.generationCursor,
     this.pendingTombstoneGeneration,
   }) : authority = BuzzPushLeaseSubscriptionAuthority.accepted,
@@ -304,6 +311,7 @@ class BuzzPushLeaseSubscriptionState {
           accepted: accepted,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generationCursor,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -313,6 +321,7 @@ class BuzzPushLeaseSubscriptionState {
           acceptedSubscriptions: accepted!,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generationCursor,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -323,8 +332,10 @@ class BuzzPushLeaseSubscriptionState {
     required Iterable<BuzzPushSubscription> subscriptions,
     required int generation,
     String? eligibilityInstallationId,
+    String? groupsInstallationId,
   }) => BuzzPushLeaseSubscriptionState.accepted(
     eligibilityInstallationId: eligibilityInstallationId,
+    groupsInstallationId: groupsInstallationId,
     desired: desired,
     acceptedSubscriptions: subscriptions,
     acceptedGeneration: generation,
@@ -351,6 +362,7 @@ class BuzzPushLeaseSubscriptionState {
           accepted: accepted,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generation,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -360,6 +372,7 @@ class BuzzPushLeaseSubscriptionState {
           acceptedSubscriptions: accepted!,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generation,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -377,6 +390,7 @@ class BuzzPushLeaseSubscriptionState {
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
       eligibilityInstallationId: eligibilityInstallationId,
+      groupsInstallationId: groupsInstallationId,
       generationCursor: generation,
       pendingTombstoneGeneration: generation,
     );
@@ -394,6 +408,7 @@ class BuzzPushLeaseSubscriptionState {
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
       eligibilityInstallationId: eligibilityInstallationId,
+      groupsInstallationId: groupsInstallationId,
       generationCursor: generation,
       pendingTombstoneGeneration: generation,
     );
@@ -409,6 +424,7 @@ class BuzzPushLeaseSubscriptionState {
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
       eligibilityInstallationId: eligibilityInstallationId,
+      groupsInstallationId: groupsInstallationId,
       generationCursor: generationCursor,
     );
   }
@@ -432,6 +448,8 @@ class BuzzPushLeaseSubscriptionState {
     'authority': authority.name,
     if (eligibilityInstallationId != null)
       'eligibilityInstallationId': eligibilityInstallationId,
+    if (groupsInstallationId != null)
+      'groupsInstallationId': groupsInstallationId,
     'desired': [for (final subscription in desired) subscription.toJson()],
     if (accepted != null)
       'accepted': [for (final subscription in accepted!) subscription.toJson()],
@@ -445,6 +463,7 @@ class BuzzPushLeaseSubscriptionState {
     _rejectUnknownKeys(json, const {
       'authority',
       'eligibilityInstallationId',
+      'groupsInstallationId',
       'desired',
       'accepted',
       'acceptedGeneration',
@@ -453,6 +472,7 @@ class BuzzPushLeaseSubscriptionState {
     }, 'push subscription state');
     final eligibilityInstallationId =
         json['eligibilityInstallationId'] as String?;
+    final groupsInstallationId = json['groupsInstallationId'] as String?;
     final authority = json['authority'];
     final desired = _subscriptionList(
       json['desired'],
@@ -497,6 +517,7 @@ class BuzzPushLeaseSubscriptionState {
         accepted: accepted,
         acceptedGeneration: acceptedGeneration as int?,
         eligibilityInstallationId: eligibilityInstallationId,
+        groupsInstallationId: groupsInstallationId,
         generationCursor: generationCursor as int?,
         pendingTombstoneGeneration: pendingTombstoneGeneration as int?,
       ),
@@ -506,6 +527,7 @@ class BuzzPushLeaseSubscriptionState {
           acceptedSubscriptions: accepted,
           acceptedGeneration: acceptedGeneration,
           eligibilityInstallationId: eligibilityInstallationId,
+          groupsInstallationId: groupsInstallationId,
           generationCursor: generationCursor as int?,
           pendingTombstoneGeneration: pendingTombstoneGeneration as int?,
         ),

@@ -196,7 +196,7 @@ void main() {
                   pTags: [signer.public],
                 ),
                 notificationClass: 'default',
-              ).withGroups(),
+              ),
             ],
             now: () => now,
             submit:
@@ -213,11 +213,6 @@ void main() {
                     ),
                   );
                   versions.add(body['v'] as int);
-                  // Group push rides only on the eligibility opt-in.
-                  expect(
-                    (body['subscriptions'] as List).single['groups'],
-                    body['v'] == 2 ? isTrue : isNull,
-                  );
                   if (body['v'] == 2) {
                     expect(body['skip_aware'], isTrue);
                     throw RelayEventRejectedException(

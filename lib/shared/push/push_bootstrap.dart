@@ -647,35 +647,31 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     // the opaque grant remains reusable until its own authority changes.
     final notifier = ref.read(communityListProvider.notifier);
     // Where the relay advertises group push and preview eligibility, every
-    // subscription opts into groups and the lease into eligibility, which is
-    // how a wake checks the group mentions it reads. The accepted lease
-    // records both, so the wake knows to read them.
+    // subscription opts into groups; the lease is otherwise main's. The
+    // accepted lease records them and its address, which a wake checks the
+    // group mentions it reads under.
     final groups = buzzPushLeaseWantsGroups(descriptor);
     final leased = groups
         ? [for (final subscription in desired) subscription.withGroups()]
         : desired;
-    BuzzPushLeasePublication? published;
     await publishBuzzPushLeaseRecoverably(
       reserveGeneration: () =>
           notifier.reservePushLeaseGeneration(community.id),
-      publish: (leaseGeneration) async =>
-          published = await publishBuzzDevPushLeaseThroughRelay(
-            grant: grant,
-            leaseInstallationId: community.pushLeaseInstallationId,
-            leaseGeneration: leaseGeneration,
-            descriptor: descriptor,
-            nsec: config.nsec!,
-            memberPubkey: memberPubkey,
-            subscriptions: leased,
-            relay: relay,
-            eligibilityReady: groups,
-          ),
+      publish: (leaseGeneration) => publishBuzzDevPushLeaseThroughRelay(
+        grant: grant,
+        leaseInstallationId: community.pushLeaseInstallationId,
+        leaseGeneration: leaseGeneration,
+        descriptor: descriptor,
+        nsec: config.nsec!,
+        memberPubkey: memberPubkey,
+        subscriptions: leased,
+        relay: relay,
+      ),
       markAccepted: (leaseGeneration) => notifier.markPushLeaseAccepted(
         community.id,
         subscriptions: desired,
-        // A relay that refused the v2 lease took it as v1, without groups.
-        leased: published?.skipAware ?? false ? leased : null,
-        eligibilityInstallationId: published?.skipAware ?? false
+        leased: leased,
+        groupsInstallationId: groups
             ? community.pushLeaseInstallationId ?? grant.installationId
             : null,
         generation: leaseGeneration,

@@ -18,13 +18,16 @@ public struct PushLeaseCommunity: Codable, Equatable, Sendable {
   /// Identity of this local sign-in, renewed after account removal.
   public var notificationSessionID: String?
   public var eligibilityInstallationId: String?
+  /// Lease address of a lease opted into group push, under which its group candidates alone
+  /// are checked for preview eligibility.
+  public var groupsInstallationId: String?
   public let policies: [PushResolutionPolicy]
 
   /// Whether a push recovers group mentions for this community: its lease opted into group
   /// push (every policy carries `groups`) and into preview eligibility, which decides which
   /// of them the relay actually woke this installation for.
   public var optsIntoGroups: Bool {
-    eligibilityInstallationId != nil && !policies.isEmpty
+    groupsInstallationId != nil && !policies.isEmpty
       && policies.allSatisfy { $0.groups == true }
   }
 

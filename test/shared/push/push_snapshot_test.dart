@@ -27,6 +27,7 @@ void main() {
     // A lease that opted into group push tells the extension so.
     final grouped = BuzzPushCommunitySnapshot.fromJson({
       ...snapshot.toJson(),
+      'groupsInstallationId': 'a' * 32,
       'policies': BuzzPushCommunitySnapshot(
         id: 'community',
         name: 'Team',
@@ -36,5 +37,6 @@ void main() {
     });
     expect((grouped.toJson()['policies'] as List).single['groups'], isTrue);
     expect(buzzPushLeaseOptsIntoGroups(grouped.subscriptions), isTrue);
+    expect(grouped.toJson()['groupsInstallationId'], 'a' * 32);
   });
 }

@@ -204,9 +204,7 @@ class FakePushRelay {
       subscriptions: [for (final s in desired) s.withGroups()],
       generation: 1,
       // Group push comes with preview eligibility.
-      eligibilityInstallationId: groupsEligibility
-          ? eligibilityInstallation
-          : null,
+      groupsInstallationId: groupsEligibility ? eligibilityInstallation : null,
     );
   }
 

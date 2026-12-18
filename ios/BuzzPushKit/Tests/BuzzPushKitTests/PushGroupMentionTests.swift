@@ -25,7 +25,7 @@ extension BuzzPushNotificationResolverTests {
       ],
       notificationSessionID: "test-session")
     // Group push comes with preview eligibility.
-    if groups && eligibility { community.eligibilityInstallationId = String(repeating: "a", count: 32) }
+    if groups && eligibility { community.groupsInstallationId = String(repeating: "a", count: 32) }
     return community
   }
 

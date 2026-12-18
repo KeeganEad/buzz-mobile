@@ -318,11 +318,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         },
         community: community
       )
-      guard let installation = community.eligibilityInstallationId else {
-        completion(candidates, assertion)
-        return
-      }
-      guard groups else {
+      guard groups, let installation = community.groupsInstallationId else {
+        guard let installation = community.eligibilityInstallationId else {
+          completion(candidates, assertion)
+          return
+        }
         self.eligible(candidates, installation: installation, community: community,
           relayURL: relayURL, privateKey: privateKey, assertion: assertion, completion: completion)
         return

@@ -502,7 +502,7 @@ BuzzPushLeaseDescriptor _descriptor({
   bool pushGroups = false,
   bool eligibility = false,
 }) => BuzzPushLeaseDescriptor(
-  advertisesEligibility: eligibility,
+  pushEligible: eligibility,
   origin: 'wss://relay.example',
   hGrammar: hGrammar,
   executorKeyId: keyId,

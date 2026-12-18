@@ -99,9 +99,15 @@ final class PushLeaseTests: XCTestCase {
     XCTAssertEqual(grouped.communities[0].policies[0].groups, true)
     // Group push is recovered only with preview eligibility.
     XCTAssertFalse(grouped.communities[0].optsIntoGroups)
-    var eligible = grouped.communities[0]
-    eligible.eligibilityInstallationId = String(repeating: "a", count: 32)
-    XCTAssertTrue(eligible.optsIntoGroups)
+    let address = String(repeating: "a", count: 32)
+    let eligible = try JSONDecoder().decode(
+      PushLeaseSnapshot.self,
+      from: Data(
+        json.replacingOccurrences(of: "\"suppress\"", with: "\"groups\":true,\"suppress\"")
+          .replacingOccurrences(of: "\"pubkey\"", with: "\"groupsInstallationId\":\"\(address)\",\"pubkey\"")
+          .utf8))
+    XCTAssertEqual(eligible.communities[0].groupsInstallationId, address)
+    XCTAssertTrue(eligible.communities[0].optsIntoGroups)
   }
 
   private func makeEvent(

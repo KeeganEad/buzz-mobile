@@ -596,6 +596,8 @@ Future<void> registerBuzzPushCommunitySnapshot(
             pubkey: community.pubkey ?? pubkeyFromNsec(community.nsec),
             eligibilityInstallationId:
                 community.pushSubscriptionState.eligibilityInstallationId,
+            groupsInstallationId:
+                community.pushSubscriptionState.groupsInstallationId,
             subscriptions: community.pushSubscriptionState.authoritative,
           ),
     ];

@@ -45,6 +45,9 @@ class BuzzPushLeaseDescriptor {
   /// trusts for what the relay says.
   final String? relayMetadataPubkey;
 
+  /// Whether the relay serves preview eligibility (`buzz-v1-push-eligible`).
+  final bool pushEligible;
+
   /// Whether the relay advertises [buzzPushGroupsExtension].
   final bool pushGroups;
   final String transport;
@@ -61,6 +64,7 @@ class BuzzPushLeaseDescriptor {
     required this.executorKeyId,
     required this.executorPubkey,
     this.relayMetadataPubkey,
+    this.pushEligible = false,
     this.pushGroups = false,
     required this.transport,
     required this.maxLeaseTtlSeconds,
@@ -225,6 +229,7 @@ class BuzzPushLeaseDescriptor {
       executorKeyId: currentKey['id'] as String,
       executorPubkey: currentKey['pubkey'] as String,
       relayMetadataPubkey: _relaySelf(information['self']),
+      pushEligible: extensions.contains('buzz-v1-push-eligible'),
       pushGroups: extensions.contains(buzzPushGroupsExtension),
       transport: transport,
       maxLeaseTtlSeconds: maxLeaseTtl,
@@ -323,18 +328,14 @@ class BuzzPushLeasePublication {
     required this.expiration,
     required this.plaintext,
   });
-
-  /// Whether the relay took the skip-aware (v2) lease, which opts into
-  /// preview eligibility, rather than the v1 fallback.
-  bool get skipAware =>
-      (jsonDecode(plaintext) as Map<String, dynamic>)['skip_aware'] == true;
 }
 
 /// Whether a lease for [descriptor]'s relay opts into group push. The phone
-/// can only explain a group wake through preview eligibility, so it opts in
-/// only where the relay advertises both.
+/// checks a group wake's candidates with preview eligibility, so it opts in
+/// only where the relay advertises both. The lease is otherwise main's: it
+/// never turns on `skip_aware` for this.
 bool buzzPushLeaseWantsGroups(BuzzPushLeaseDescriptor descriptor) =>
-    descriptor.pushGroups && descriptor.supportsEligibility;
+    descriptor.pushGroups && descriptor.pushEligible;
 
 typedef BuzzPushLeaseSubmit =
     Future<NostrEvent> Function({
@@ -405,12 +406,7 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
       'generation': effectiveLeaseGeneration,
       'active': true,
       'subscriptions': [
-        for (final subscription in subscriptions)
-          // Group push needs eligibility: a v1 lease never opts into it.
-          if (aware)
-            subscription.toJson()
-          else
-            subscription.toJson()..remove('groups'),
+        for (final subscription in subscriptions) subscription.toJson(),
       ],
     };
     final plaintext = jsonEncode(plaintextMap);
