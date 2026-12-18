@@ -69,6 +69,7 @@ part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
 part 'channels_provider_saved_page_cases.dart';
+part 'channels_provider_page_overlap_cases.dart';
 
 FutureProvider<ChannelDetails> _detailsFor(ProviderContainer container) =>
     channelDetailsProvider((

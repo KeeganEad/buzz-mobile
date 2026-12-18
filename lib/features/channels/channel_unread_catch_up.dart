@@ -35,11 +35,13 @@ typedef _UnreadWindow = ({
 /// of them was sent. It restarts with the identity and the community.
 typedef _CatchUpCoverage = ({int from, int sentAt});
 
-// Each successful history read takes ownership for its channel. Starting
-// membership discovery alone leaves an ordinary page confirmation valid.
+// Overlapping reads can share the same timestamp. Order their confirmations
+// by issue sequence, independently of when the store completes each one.
 class _PageRead {
   _PageRead(this.coverage);
   _CatchUpCoverage? coverage;
+  int issued = 0;
+  int confirmed = 0;
 }
 
 final _catchUpCoverageProvider = Provider<Map<String, _PageRead>>((ref) {
@@ -146,7 +148,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       }
     }
     final windows = <String, SavedCatchUpWindow>{};
-    final pending = <String, _PageRead>{};
+    final pending = <String, (_PageRead, int)>{};
     for (final channelId in channelById.keys) {
       final window = messages[channelId] ?? const <NostrEvent>[];
       // A skipped or failed read did not move the cursor.
@@ -179,34 +181,46 @@ extension _UnreadCatchUp on ChannelsNotifier {
         // never reached the page would join a later window across them.
         // Ordinary reads advance immediately. Break their chain until the
         // page is confirmed, so a concurrent read cannot bridge a gap.
-        final read = _PageRead(fence.forBackgroundRun ? previous : null);
-        coverage[channelId] = read;
+        final read = coverage.putIfAbsent(channelId, () => _PageRead(null));
+        if (!fence.forBackgroundRun) read.coverage = null;
         windows[channelId] = (coveredFrom: from, events: fresh);
-        pending[channelId] = read;
+        pending[channelId] = (read, ++read.issued);
       }
     }
     if (windows.isEmpty) return;
-    await _lifecycleRef
-        .read(savedMessageStoreProvider)
-        .mergeCatchUp(
-          scope,
-          windows,
-          active: fence.forBackgroundRun ? () => fence.isCurrent : null,
-          onPage: (id, result) {
-            final read = pending[id]!;
-            if (!_lifecycleRef.mounted ||
-                !identical(coverage[id], read) ||
-                (fence.forBackgroundRun && !fence.isCurrent)) {
-              return;
-            }
-            if (result == PageMerge.saved) {
-              read.coverage = (from: windows[id]!.coveredFrom, sentAt: sentAt);
-            } else if (result == PageMerge.ineligible) {
-              coverage.remove(id);
-            }
-            onPage(id, result);
-          },
-        );
+    // A detached ordinary check still owns the cursor used by a grant.
+    // Count it without making the foreground wait for disk.
+    if (!fence.forBackgroundRun) _ordinaryListReads++;
+    try {
+      await _lifecycleRef
+          .read(savedMessageStoreProvider)
+          .mergeCatchUp(
+            scope,
+            windows,
+            active: fence.forBackgroundRun ? () => fence.isCurrent : null,
+            onPage: (id, result) {
+              final (read, sequence) = pending[id]!;
+              if (!_lifecycleRef.mounted ||
+                  !identical(coverage[id], read) ||
+                  (fence.forBackgroundRun && !fence.isCurrent)) {
+                return;
+              }
+              if (result == PageMerge.saved && sequence > read.confirmed) {
+                read.confirmed = sequence;
+                read.coverage = (
+                  from: windows[id]!.coveredFrom,
+                  sentAt: sentAt,
+                );
+              } else if (fence.forBackgroundRun &&
+                  result == PageMerge.ineligible) {
+                coverage.remove(id);
+              }
+              onPage(id, result);
+            },
+          );
+    } finally {
+      if (!fence.forBackgroundRun) _ordinaryListReads--;
+    }
   }
 
   void _notifyUnreadReadinessChanged() {

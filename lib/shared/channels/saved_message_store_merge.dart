@@ -63,7 +63,8 @@ extension SavedMessageCatchUp on SavedMessageStore {
     }
 
     // Classify every span before an eligible write can block other pages.
-    final eligible = <String, _PageSpan>{};
+    final eligible =
+        <String, ({List<NostrEvent> rows, List<String> skipped})>{};
     for (final MapEntry(key: channelId, value: window) in windows.entries) {
       final ticket = tickets[channelId]!;
       final span = newest?[channelId];
@@ -76,12 +77,6 @@ extension SavedMessageCatchUp on SavedMessageStore {
         );
         continue;
       }
-      eligible[channelId] = span;
-    }
-    for (final MapEntry(key: channelId, value: span) in eligible.entries) {
-      if (active?.call() == false) break;
-      final ticket = tickets[channelId]!;
-      final window = windows[channelId]!;
       final (:rows, :skipped) = _rowsToAdd(ticket, window.events, span);
       // A skipped message is not on the page, so the window is not either.
       if (rows.isEmpty) {
@@ -93,6 +88,18 @@ extension SavedMessageCatchUp on SavedMessageStore {
         );
         continue;
       }
+      eligible[channelId] = (rows: rows, skipped: skipped);
+    }
+    for (final MapEntry(key: channelId, value: additions) in eligible.entries) {
+      if (active?.call() == false) break;
+      final ticket = tickets[channelId]!;
+      // Edits and deletions retire the channel ticket synchronously. Check
+      // again on the queue before using rows classified before another write.
+      if (!isCurrent(ticket)) {
+        finish(channelId, PageMerge.ineligible);
+        continue;
+      }
+      final window = windows[channelId]!;
       final written = await _enqueueWithoutPurge(false, (directory) async {
         if (active?.call() == false || !isCurrent(ticket)) return null;
         final result = await _runCatchUpOnWorker(
@@ -100,8 +107,8 @@ extension SavedMessageCatchUp on SavedMessageStore {
             path: _path(directory, key),
             channelIds: [channelId],
             coveredFrom: window.coveredFrom,
-            rows: rows,
-            skipped: skipped,
+            rows: additions.rows,
+            skipped: additions.skipped,
             payloadBudget: payloadBudget,
             databasePageLimit: databasePageLimit,
           ),
@@ -110,7 +117,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
         return result.retryable ? null : result.written;
       });
       finish(channelId, switch (written) {
-        true => PageMerge.saved,
+        true when isCurrent(ticket) => PageMerge.saved,
         null when isCurrent(ticket) => PageMerge.retry,
         _ => PageMerge.ineligible,
       });
