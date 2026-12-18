@@ -340,6 +340,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
     // Keep the link parked; the session listener re-attempts on connect.
     if (_watchSession().status != SessionStatus.connected) return;
+    // A membership the list couldn't check stays parked too: the list read is
+    // retried, and its next list re-attempts the link.
+    if (ref.read(channelsProvider.notifier).isMembershipUnchecked(channelId)) {
+      return;
+    }
     unawaited(_fetchAndPush(link, channelId));
   }
 
@@ -366,6 +371,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     _lookupInterrupted = false;
     Channel? channel;
     Object? failure;
+    var unchecked = false;
     try {
       final notifier = ref.read(channelsProvider.notifier);
       // The cached list can predate a channel the link names, such as a DM
@@ -374,9 +380,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       // Only memberships are needed, so listed channels' latest messages are
       // not read again; a newly listed one still gets its latest message.
       final members = await notifier.fetchFresh(fetchLastMessage: false);
-      channel =
-          members.where((c) => c.id == channelId).firstOrNull ??
-          await notifier.fetchOpenChannel(channelId);
+      channel = members.where((c) => c.id == channelId).firstOrNull;
+      unchecked = channel == null && notifier.isMembershipUnchecked(channelId);
+      if (!unchecked) channel ??= await notifier.fetchOpenChannel(channelId);
     } catch (error) {
       failure = error;
     } finally {
@@ -390,6 +396,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       _maybeDispatch(ref.read(pendingDeepLinkProvider));
       return;
     }
+    // The list couldn't check this membership. Keep the link: the list read
+    // is retried, and its next list re-attempts it.
+    if (unchecked) return;
     if (failure is StaleChannelRefresh) {
       // A newer list request, such as the one a cold start makes on connect,
       // owns the refresh. Retry against its list instead of dropping the link.

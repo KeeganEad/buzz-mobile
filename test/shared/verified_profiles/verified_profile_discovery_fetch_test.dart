@@ -116,6 +116,22 @@ void main() {
       answer.complete();
       await Future.wait([first, second]);
     });
+
+    test('a request started during an outage is not shared once the new '
+        'connection is up', () async {
+      final fetch = container.read(verifiedProfileDiscoveryFetchProvider);
+      session.status = SessionStatus.reconnecting;
+      final duringOutage = fetch();
+      await pumpEventQueue();
+      expect(identical(fetch(), duringOutage), isTrue, reason: 'shared');
+      session.status = SessionStatus.connected;
+      final second = fetch();
+      await pumpEventQueue();
+      expect(identical(second, duringOutage), isFalse);
+      expect(requests, 2);
+      answer.complete();
+      await Future.wait([duringOutage, second]);
+    });
   });
 }
 

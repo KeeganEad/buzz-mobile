@@ -101,8 +101,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Per channel, the `#p` member list a check found a newer list replaces.
   final Map<String, String> _replacedMemberLists = {};
 
-  /// Whether the last membership read left some channel unchecked.
-  bool _membershipReadIncomplete = false;
+  /// Channels the last membership read (published list) left unchecked.
+  final Set<String> _uncheckedMemberships = {};
+  Set<String> _publishedUnchecked = const {};
 
   /// Channels the last membership read kept joined without confirming.
   final Set<String> _unconfirmedMemberships = {};
@@ -709,12 +710,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _needsSnapshotRevalidation =
         latestEvents == null ||
         (!fetchLastMessage && _needsSnapshotRevalidation);
-    if (latestEvents == null || _membershipReadIncomplete) {
+    _publishedUnchecked = {..._uncheckedMemberships};
+    if (latestEvents == null || _uncheckedMemberships.isNotEmpty) {
       _listReadRetry.schedule(_readListIfChanged);
     }
     // A membership read that left a channel unchecked kept its previous state
     // and is incomplete, like a missing hidden-DM answer: retried.
-    if (hiddenDmIds != null && !_membershipReadIncomplete) {
+    if (hiddenDmIds != null && _uncheckedMemberships.isEmpty) {
       _channelListChangesRead = max(_channelListChangesRead, listChanges);
     } else {
       _channelListChanges++;

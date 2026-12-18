@@ -92,6 +92,11 @@ Future<Channel?> _resolve(
       if (!context.mounted || !sameScope()) return null;
       channel = notifier.channelForLink(channelId);
     }
+    // A membership the list couldn't check may be joined: the tap fails like
+    // a failed lookup, so it can be retried, rather than reporting it gone.
+    if (channel == null && notifier.isMembershipUnchecked(channelId)) {
+      throw StateError('membership of $channelId unchecked');
+    }
     channel ??= await notifier.fetchOpenChannel(channelId);
   } catch (error) {
     failure = error;

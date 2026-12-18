@@ -40,7 +40,14 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     _confirmedRemovals.add(channelId);
   }
 
+  /// Whether the published list left [channelId]'s membership unchecked: it
+  /// may be joined, and the list read is retried. Until then, its absence
+  /// from the list doesn't mean it is gone.
+  bool isMembershipUnchecked(String channelId) =>
+      _publishedUnchecked.contains(channelId);
+
   void _forgetConfirmedMemberships() {
+    _publishedUnchecked = const {};
     _confirmedJoins.clear();
     _confirmedRemovals.clear();
     _replacedMemberLists.clear();
@@ -120,9 +127,10 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     // unconfirmed channel keeps what this list knew before (listed if it was
     // joined or its join was just confirmed), nothing is purged on its
     // account, and the read is incomplete, so it is retried.
-    _membershipReadIncomplete = false;
+    _uncheckedMemberships.clear();
     Future<List<NostrEvent>> read(bool strong) async {
       _unconfirmedMemberships.clear();
+      _uncheckedMemberships.clear();
       final checks = await checkMembership(
         await _fenced(
           fence,
@@ -146,7 +154,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
           case Membership.removed:
             _replacedMemberLists[channelId] = check.candidate.id;
           case Membership.unconfirmed:
-            _membershipReadIncomplete = true;
+            _uncheckedMemberships.add(channelId);
             if (previouslyJoined.contains(channelId) ||
                 _confirmedJoins.contains(channelId)) {
               // Listed so its metadata is read, but published with the roster

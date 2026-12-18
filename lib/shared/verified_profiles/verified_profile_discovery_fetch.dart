@@ -18,15 +18,14 @@ final verifiedProfileDiscoveryFetchProvider =
         ref.watch(relayConfigProvider.select((config) => config.baseUrl)),
       );
       // One request at a time per relay connection: a caller that asks while
-      // one is pending (settings during profile discovery) shares it. A
-      // reconnect starts fresh rather than waiting on the old connection's.
+      // one is pending (settings during profile discovery) shares it. Any
+      // change of connection status starts fresh, so neither a drop nor a new
+      // connection waits on a request made before it.
       Future<Object?>? pending;
-      ref.listen(relaySessionProvider.select((session) => session.status), (
-        _,
-        status,
-      ) {
-        if (status != SessionStatus.connected) pending = null;
-      });
+      ref.listen(
+        relaySessionProvider.select((session) => session.status),
+        (_, _) => pending = null,
+      );
       return () {
         final shared = pending;
         if (shared != null) return shared;
