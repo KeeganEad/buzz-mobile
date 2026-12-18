@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:collection';
+
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -119,6 +122,25 @@ void main() {
       expect(metadata.membershipAuthority, 'b' * 64);
     });
 
+    test('decoding a member list walks its tags once', () {
+      final tags = _CountingList([
+        ['d', 'c1'],
+        for (var i = 0; i < 50; i++) ['p', '$i'],
+        ['membership_authority', 'a' * 64],
+      ]);
+      final list = NostrEvent.fromJson({
+        'id': 'e',
+        'pubkey': 'relay',
+        'created_at': 1,
+        'kind': 39002,
+        'tags': tags,
+        'content': '',
+        'sig': '',
+      });
+      expect(list.membershipAuthority, 'a' * 64);
+      expect(tags.walks, 1);
+    });
+
     test(
       'whether lists name someone is scanned on one shared budget',
       () async {
@@ -180,7 +202,7 @@ void main() {
         return [for (var i = 0; i < 4; i++) roster('c0', 'c0-$i')];
       }
 
-      final lists = await readNewestMemberLists(
+      final read = await readNewestMemberLists(
         ['c0', 'c1'],
         query,
         strong: true,
@@ -197,12 +219,21 @@ void main() {
       expect(requests.last, [
         {
           'kinds': [39002],
-          'limit': 2,
+          'limit': 1,
           '#d': ['c1'],
           'consistency': 'strong',
         },
       ]);
-      expect(lists.map((l) => l.id), contains('single-c1'));
+      expect(read.lists.map((l) => l.id), contains('single-c1'));
+      expect(read.failed, isEmpty);
+
+      requests.clear();
+      await readNewestMemberLists(['c9'], query);
+      expect(
+        requests.single.single['limit'],
+        1,
+        reason: 'one channel, one list',
+      );
 
       requests.clear();
       Future<List<NostrEvent>> sparse(List<NostrFilter> filters) async {
@@ -219,6 +250,126 @@ void main() {
             'complete: a channel missing from it has no list',
       );
     });
+  });
+
+  NostrEvent roster(String channel, String id, {int at = 1, String? by}) =>
+      NostrEvent(
+        id: id,
+        pubkey: by ?? 'relay',
+        createdAt: at,
+        kind: 39002,
+        tags: [
+          ['d', channel],
+          if (by != null) ['membership_authority', 'next'],
+          ['p', 'me'],
+        ],
+        content: '',
+        sig: '',
+      );
+
+  test(
+    'a request that fails leaves its channels failed, not the read',
+    () async {
+      final read = await readNewestMemberLists(['c0', 'c1'], (filters) async {
+        return null;
+      });
+      expect(read.lists, isEmpty);
+      expect(read.failed, {'c0', 'c1'});
+    },
+  );
+
+  test(
+    'at most ten filters are out at once across batches and retries',
+    () async {
+      var inFlight = 0;
+      var most = 0;
+      final ids = [for (var i = 0; i < 250; i++) 'c$i'];
+      await readNewestMemberLists(ids, (filters) async {
+        inFlight += filters.length;
+        most = inFlight > most ? inFlight : most;
+        await Future<void>.delayed(Duration.zero);
+        inFlight -= filters.length;
+        final asked = filters.first.tags['#d']!;
+        // Every batch answer comes back full, so its channels are asked again.
+        return asked.length == 1
+            ? const <NostrEvent>[]
+            : [for (var i = 0; i < asked.length * 2; i++) roster('x', 'x$i')];
+      });
+      expect(most, lessThanOrEqualTo(10));
+    },
+  );
+
+  group('confirming lists that name the reader', () {
+    final budget = TagBudget(slice: 100, pause: () async {});
+
+    test('the writer rechecks a known replaced list; a failed check never '
+        'brings it back, a passed one forgets it', () async {
+      final kept = <String>[];
+      Future<List<NostrEvent>> confirm(NewestMemberLists answer) =>
+          confirmMemberLists(
+            [
+              roster('c0', 'old', by: 'owner'),
+              roster('c1', 'fresh', by: 'owner'),
+            ],
+            'me',
+            fetchNewest: (ids) async => answer,
+            budget: budget,
+            knownReplaced: {'old'},
+            recheckKnown: true,
+            onKept: kept.add,
+          );
+      final failed = await confirm((lists: const [], failed: {'c0', 'c1'}));
+      expect(failed.map((l) => l.id), ['fresh']);
+      final passed = await confirm((
+        lists: const <NostrEvent>[],
+        failed: const <String>{},
+      ));
+      expect(passed.map((l) => l.id), ['old', 'fresh']);
+      expect(kept, ['c0', 'c1']);
+    });
+
+    test('a known replaced list is dropped without asking', () async {
+      var asked = 0;
+      final kept = await confirmMemberLists(
+        [roster('c0', 'old', by: 'owner')],
+        'me',
+        fetchNewest: (ids) async {
+          asked++;
+          return (lists: const <NostrEvent>[], failed: const <String>{});
+        },
+        budget: budget,
+        knownReplaced: {'old'},
+      );
+      expect(kept, isEmpty);
+      expect(asked, 0);
+    });
+
+    test(
+      'a replaced list is reported; a failed check keeps the list',
+      () async {
+        final replaced = <String, String>{};
+        final newer = NostrEvent(
+          id: 'new',
+          pubkey: 'next',
+          createdAt: 5,
+          kind: 39002,
+          tags: [
+            ['d', 'c0'],
+          ],
+          content: '',
+          sig: '',
+        );
+        final kept = await confirmMemberLists(
+          [roster('c0', 'old', by: 'owner'), roster('c1', 'kept', by: 'owner')],
+          'me',
+          fetchNewest: (ids) async => (lists: [newer], failed: {'c1'}),
+          budget: budget,
+          onReplaced: (channel, list) => replaced[channel] = list,
+        );
+        expect(kept.map((l) => l.id), ['kept']);
+        expect(replaced, {'c0': 'old'});
+      },
+    );
   });
 
   test('a query that stops a read sends nothing after it', () async {
@@ -279,6 +430,29 @@ void main() {
       });
     }
 
+    test('settings looks the document up once, ever, while unknown', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final support = container.read(
+        membershipAuthoritySupportProvider(
+          Uri.parse('https://relay.example'),
+        ).notifier,
+      );
+      final document = Completer<Object?>();
+      var fetches = 0;
+      Future<Object?> fetch() {
+        fetches++;
+        return document.future;
+      }
+
+      support.lookUpOnce(fetch);
+      support.lookUpOnce(fetch);
+      document.completeError(StateError('offline'));
+      await Future<void>.delayed(Duration.zero);
+      support.lookUpOnce(fetch);
+      expect(fetches, 1);
+    });
+
     test('a lookup that fails counts as unsupported only while unknown', () {
       final container = ProviderContainer();
       addTearDown(container.dispose);
@@ -294,4 +468,26 @@ void main() {
       expect(container.read(support), isTrue);
     });
   });
+}
+
+/// A list that counts how many times it is walked.
+class _CountingList extends ListBase<dynamic> {
+  _CountingList(this._inner);
+  final List<dynamic> _inner;
+  int walks = 0;
+
+  @override
+  Iterator<dynamic> get iterator {
+    walks++;
+    return _inner.iterator;
+  }
+
+  @override
+  int get length => _inner.length;
+  @override
+  set length(int value) => _inner.length = value;
+  @override
+  dynamic operator [](int index) => _inner[index];
+  @override
+  void operator []=(int index, dynamic value) => _inner[index] = value;
 }

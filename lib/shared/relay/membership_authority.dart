@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'nostr_models.dart';
@@ -31,9 +33,19 @@ class MembershipAuthoritySupport extends Notifier<bool?> {
         extensions is List && extensions.contains(membershipAuthorityExtension);
   }
 
-  /// A lookup that failed: unknown becomes "not supported", so settings stops
-  /// holding room for a manager. A later document still updates it.
+  /// A lookup that failed: unknown becomes "not supported". A later document
+  /// still updates it.
   void markUnreadable() => state ??= false;
+
+  bool _lookedUp = false;
+
+  /// Asks [fetch] for the relay's NIP-11 document once, ever, while support is
+  /// unknown. Reopening settings asks nothing more.
+  void lookUpOnce(Future<Object?> Function() fetch) {
+    if (_lookedUp || state != null) return;
+    _lookedUp = true;
+    fetch().then(update, onError: (_) => markUnreadable());
+  }
 }
 
 /// Whether [a] is a newer list than [b], as NIP-01 picks a replaceable event:
@@ -77,6 +89,11 @@ List<NostrEvent> pickMemberLists(Iterable<NostrEvent> lists) {
   ];
 }
 
+/// The value of [list]'s first `membership_authority` tag, or null when it has
+/// none. Free for a list decoded from a relay answer
+/// ([NostrEvent.membershipAuthority]).
+String? membershipAuthorityOf(NostrEvent list) => list.membershipAuthority;
+
 /// Whether a newer list may have replaced [list] without naming its reader:
 /// its `membership_authority` names a key other than its own signer, as an
 /// owner's upgrade list or an authority's handoff list does. The relay's lists
@@ -87,51 +104,84 @@ bool mayBeSuperseded(NostrEvent list) {
   return authority != null && authority != list.pubkey;
 }
 
+/// One relay request for member lists. Null when it failed in a way the read
+/// can live with (a timeout): the channels it asked about keep the list that
+/// named the reader, and nothing is purged on its account.
+typedef MemberListQuery =
+    Future<List<NostrEvent>?> Function(List<NostrFilter> filters);
+
+/// What [readNewestMemberLists] found, and which channels it couldn't ask.
+typedef NewestMemberLists = ({List<NostrEvent> lists, Set<String> failed});
+
 /// The lists that count for [pubkey] among [named], lists that name them (a
 /// `#p` read): the newest per channel ([pickMemberLists]), with each one that
 /// [mayBeSuperseded] checked against the channel's newest list, which
 /// [fetchNewest] reads by `d`. A channel whose newest list is another list
-/// that leaves [pubkey] out is dropped; that list's tags are scanned with
-/// [listNames], drawing on [budget]. When the newest is the `#p` list itself,
-/// nothing is scanned.
+/// that leaves [pubkey] out is dropped, and [onReplaced] hears which `#p` list
+/// was replaced, or [onKept] that it still counts; that newest list's tags are
+/// scanned with [listNames], drawing on [budget]. When the newest is the `#p`
+/// list itself, nothing is scanned. A `#p` list in [knownReplaced] is dropped
+/// without asking again unless [recheckKnown] (the writer's read, which checks
+/// every one). A channel [fetchNewest] couldn't ask about keeps its `#p` list,
+/// unless that list was already found replaced: a failed check never brings a
+/// confirmed removal back.
 Future<List<NostrEvent>> confirmMemberLists(
   Iterable<NostrEvent> named,
   String pubkey, {
-  required Future<List<NostrEvent>> Function(Set<String> channelIds)
+  required Future<NewestMemberLists> Function(Set<String> channelIds)
   fetchNewest,
   required TagBudget budget,
+  Set<String> knownReplaced = const {},
+  bool recheckKnown = false,
+  void Function(String channelId, String listId)? onReplaced,
+  void Function(String channelId)? onKept,
 }) async {
-  final picked = pickMemberLists(named);
-  final recheck = {
-    for (final list in picked)
-      if (mayBeSuperseded(list)) ?list.getTagValue('d'),
-  };
-  if (recheck.isEmpty) return picked;
-  final candidates = {for (final list in picked) list.id};
-  final newest = await fetchNewest(recheck);
-  return [
-    for (final list in pickMemberLists([...picked, ...newest]))
-      if (!recheck.contains(list.getTagValue('d')) ||
-          candidates.contains(list.id) ||
-          await listNames(list, pubkey, budget))
-        list,
+  final picked = [
+    for (final list in pickMemberLists(named))
+      if (recheckKnown || !knownReplaced.contains(list.id)) list,
   ];
+  final candidates = {
+    for (final list in picked)
+      if (mayBeSuperseded(list)) ?list.getTagValue('d'): list,
+  };
+  if (candidates.isEmpty) return picked;
+  final newest = await fetchNewest(candidates.keys.toSet());
+  final kept = <NostrEvent>[];
+  for (final list in pickMemberLists([...picked, ...newest.lists])) {
+    final channelId = list.getTagValue('d');
+    final candidate = candidates[channelId];
+    if (candidate == null) {
+      kept.add(list);
+    } else if (newest.failed.contains(channelId)) {
+      if (!knownReplaced.contains(candidate.id)) kept.add(candidate);
+    } else if (candidate.id == list.id ||
+        await listNames(list, pubkey, budget)) {
+      kept.add(list);
+      onKept?.call(channelId!);
+    } else {
+      onReplaced?.call(channelId!, candidate.id);
+    }
+  }
+  return kept;
 }
 
 /// Each of [channelIds]' newest kind:39002, whoever signed it, read by `d`.
 ///
-/// One query per [perRequest] channels, asking for two lists per channel; the
-/// relay answers newest first, so a channel that appears at all appears with
-/// its newest list. Only when an answer comes back full are the channels it
-/// left out asked again, each on its own for two lists (so a tie on
-/// `created_at` is still settled by NIP-01's lower id), ten to a request.
-/// [query] is called for each request just before it is sent, so a caller
-/// can check its refresh is still current each time.
-Future<List<NostrEvent>> readNewestMemberLists(
+/// One query per [perRequest] channels; the relay answers newest first, so a
+/// channel that appears at all appears with its newest list. A single channel
+/// asks for one list; a batch for two per channel, and only when its answer
+/// comes back full are the channels it left out asked again, one list each,
+/// ten to a request. Every request goes through [query], which may check that
+/// the read is still current before sending. At most [maxFiltersInFlight]
+/// filters are out at once across batches and retries, since each takes a
+/// relay permit on a strong read. A request that fails leaves its channels in
+/// `failed` rather than failing the read.
+Future<NewestMemberLists> readNewestMemberLists(
   Iterable<String> channelIds,
-  Future<List<NostrEvent>> Function(List<NostrFilter> filters) query, {
+  MemberListQuery query, {
   bool strong = false,
   int perRequest = 100,
+  int maxFiltersInFlight = 10,
 }) async {
   final extensions = strong
       ? const <String, Object?>{'consistency': 'strong'}
@@ -149,11 +199,20 @@ Future<List<NostrEvent>> readNewestMemberLists(
         start + size > items.length ? items.length : start + size,
       ),
   ];
+  final pool = _FilterPool(maxFiltersInFlight);
+  final failed = <String>{};
+
+  Future<List<NostrEvent>> ask(List<String> ids, List<NostrFilter> filters) =>
+      pool.run(filters.length, () async {
+        final events = await query(filters);
+        if (events == null) failed.addAll(ids);
+        return events ?? const [];
+      });
 
   Future<List<NostrEvent>> batch(List<String> ids) async {
-    final limit = ids.length * 2;
-    final events = await query([filter(ids, limit)]);
-    if (events.length < limit) return events;
+    final limit = ids.length == 1 ? 1 : ids.length * 2;
+    final events = await ask(ids, [filter(ids, limit)]);
+    if (ids.length == 1 || events.length < limit) return events;
     final seen = {for (final event in events) event.getTagValue('d')};
     final missing = [
       for (final id in ids)
@@ -161,8 +220,8 @@ Future<List<NostrEvent>> readNewestMemberLists(
     ];
     final more = [
       for (final group in chunks(missing, 10))
-        query([
-          for (final id in group) filter([id], 2),
+        ask(group, [
+          for (final id in group) filter([id], 1),
         ]),
     ];
     return [...events, for (final found in await Future.wait(more)) ...found];
@@ -171,13 +230,36 @@ Future<List<NostrEvent>> readNewestMemberLists(
   final reads = [
     for (final ids in chunks(channelIds.toList(), perRequest)) batch(ids),
   ];
-  return [for (final events in await Future.wait(reads)) ...events];
+  final lists = [for (final events in await Future.wait(reads)) ...events];
+  return (lists: lists, failed: failed);
 }
 
-/// The value of [list]'s first `membership_authority` tag, or null when it has
-/// none. Free for a list decoded from a relay answer
-/// ([NostrEvent.membershipAuthority]).
-String? membershipAuthorityOf(NostrEvent list) => list.membershipAuthority;
+/// Runs work costing some number of filters, never more than [limit] filters
+/// at once; work costing more than [limit] runs alone.
+class _FilterPool {
+  _FilterPool(this.limit);
+  final int limit;
+  int _inFlight = 0;
+  final _waiting = <Completer<void>>[];
+
+  Future<T> run<T>(int cost, Future<T> Function() work) async {
+    while (_inFlight > 0 && _inFlight + cost > limit) {
+      final turn = Completer<void>();
+      _waiting.add(turn);
+      await turn.future;
+    }
+    _inFlight += cost;
+    try {
+      return await work();
+    } finally {
+      _inFlight -= cost;
+      for (final turn in [..._waiting]) {
+        turn.complete();
+      }
+      _waiting.clear();
+    }
+  }
+}
 
 /// How many tags a scan reads before it lets the event loop run, shared by
 /// every scan that draws on it: one budget for a whole refresh, so many
@@ -201,6 +283,17 @@ Future<bool> listNames(NostrEvent list, String pubkey, TagBudget budget) async {
     if (tag.length >= 2 && tag[0] == 'p' && tag[1] == pubkey) return true;
   }
   return false;
+}
+
+/// [channelId]'s newest list among [lists] by NIP-01, a handoff to `none`
+/// included (which [pickMemberList] counts as no list), or null if it has none.
+NostrEvent? newestListFor(String channelId, Iterable<NostrEvent> lists) {
+  NostrEvent? newest;
+  for (final list in lists) {
+    if (list.kind != 39002 || list.getTagValue('d') != channelId) continue;
+    if (newest == null || _newer(list, newest)) newest = list;
+  }
+  return newest;
 }
 
 /// The list that counts for [channelId] among [lists], or null if the channel

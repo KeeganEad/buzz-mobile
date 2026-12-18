@@ -299,21 +299,14 @@ class ChannelDetailsPage extends HookConsumerWidget {
         : ref.watch(membershipAuthoritySupportProvider(relayBase));
     final authority = supported == true ? candidate : null;
     final supportUnknown = candidate != null && supported == null;
-    final supportLookedUp = useRef<Uri?>(null);
     useEffect(() {
-      if (!supportUnknown || supportLookedUp.value == relayBase) {
-        return null;
-      }
-      // One lookup on a cold open, never retried.
-      supportLookedUp.value = relayBase;
-      final support = ref.read(
-        membershipAuthoritySupportProvider(relayBase).notifier,
-      );
-      unawaited(
+      // One lookup on a cold open, shared with profile discovery's request
+      // when one is pending; never retried, and not repeated on reopening.
+      if (supportUnknown) {
         ref
-            .read(verifiedProfileDiscoveryFetchProvider)()
-            .then(support.update, onError: (_) => support.markUnreadable()),
-      );
+            .read(membershipAuthoritySupportProvider(relayBase).notifier)
+            .lookUpOnce(ref.read(verifiedProfileDiscoveryFetchProvider));
+      }
       return null;
     }, [supportUnknown, relayBase]);
     // While covered (TickerMode off), settings neither rebuilds for a store
@@ -757,17 +750,19 @@ class ChannelDetailsPage extends HookConsumerWidget {
               verticalPadding: memberPadding,
             ),
         ],
-        // Last, so it appears or goes without moving the controls above it,
-        // here and in the native sheet, which lists these rows in order.
-        if (authority != null)
-          _MembershipAuthorityRow(
+      ],
+    );
+    // The manager, in its own section after every control, so it appears or
+    // goes (a late answer about the relay's support) without moving anything
+    // under a finger, here and in the native sheet.
+    final managerRow = authority == null
+        ? null
+        : _MembershipAuthorityRow(
             key: const ValueKey('channel-details-membership-authority-row'),
             pubkey: authority,
             label: authorityLabel,
             onMemberTap: onMemberTap,
-          ),
-      ],
-    );
+          );
     final showLifecycle =
         resolvedChannel.isMember ||
         canJoin ||
@@ -974,6 +969,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
           if (solo) SheetActionSection(children: membersCard.children),
           if (showLifecycle)
             SheetActionSection(children: lifecycleCard.children),
+          if (managerRow != null) SheetActionSection(children: [managerRow]),
         ],
       );
       return sheetSoloSettings?.call(renameRow, present) ?? present(null);
@@ -1121,6 +1117,15 @@ class ChannelDetailsPage extends HookConsumerWidget {
         if (!regularChannel && !isDirectDm) membersCard,
         if (!solo && !regularChannel) channelActionsCard,
         if (showLifecycle) lifecycleCard,
+        if (managerRow != null)
+          AppListCard(
+            sheetActions: true,
+            key: const ValueKey('channel-details-manager-card'),
+            dividerIndent: Grid.xs + memberSize + Grid.xs,
+            iconColumnWidth: aligned ? Grid.md : null,
+            verticalPadding: _channelDetailsSectionPadding,
+            children: [managerRow],
+          ),
       ],
     );
     if (inSheet) return content;

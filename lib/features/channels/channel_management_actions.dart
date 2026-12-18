@@ -533,17 +533,16 @@ class ChannelActions {
       throw StateError('No signing identity available');
     }
     var confirmed = false;
-    // A `#p` list already found to be replaced by a newer one without the
-    // user: while the read keeps returning it, nothing has changed, so it
-    // isn't checked again. A list that adds them would be newer and named.
-    String? replaced;
+    // The newest list found so far that leaves the user out. Later `#p` reads
+    // start at its time (inclusive, so a tie still counts), so the list it
+    // replaced isn't downloaded again, and it stays in the pick, so a tie is
+    // still settled by NIP-01.
+    NostrEvent? winner;
+    final budget = TagBudget(slice: rosterSlice, pause: rosterPause);
     for (final delay in _joinConfirmationDelays) {
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       _ensureCommunityValid();
       try {
-        // The list that names the user (the strong `#p` read, as for any
-        // join), then, if a newer list could have replaced it without them,
-        // the channel's newest by `d`: the same rule as the channel list.
         final named = await _session.queryRelay([
           NostrFilter(
             kinds: const [39002],
@@ -552,25 +551,34 @@ class ChannelActions {
               '#p': [pubkey],
             },
             limit: 1,
+            since: winner?.createdAt,
             extensions: const {'consistency': 'strong'},
           ),
         ]);
-        final candidate = pickMemberList(channelId, named);
-        if (candidate == null || candidate.id == replaced) {
+        final candidate = pickMemberList(channelId, [...named, ?winner]);
+        if (candidate == null || candidate.id == winner?.id) {
           confirmed = false;
+        } else if (!mayBeSuperseded(candidate)) {
+          // The same rule as the channel list: only a list naming another
+          // signer can hide a newer one without the user.
+          confirmed = true;
         } else {
-          final counted = await confirmMemberLists(
-            [candidate],
-            pubkey,
-            fetchNewest: (ids) => readNewestMemberLists(ids, (filters) {
-              // Checked before each request: a switched community sends none.
-              _ensureCommunityValid();
-              return _session.queryRelay(filters);
-            }, strong: true),
-            budget: TagBudget(slice: rosterSlice, pause: rosterPause),
-          );
-          confirmed = counted.isNotEmpty;
-          if (!confirmed) replaced = candidate.id;
+          _ensureCommunityValid();
+          final newest = await readNewestMemberLists({channelId}, (filters) {
+            _ensureCommunityValid();
+            return _session.queryRelay(filters);
+          }, strong: true);
+          // The newest by NIP-01, a handoff to `none` included: that one
+          // grants nothing, but its time still bounds the next `#p` read.
+          final latest = newestListFor(channelId, [
+            candidate,
+            ...newest.lists,
+          ])!;
+          confirmed =
+              latest.id == candidate.id ||
+              (latest.membershipAuthority != 'none' &&
+                  await listNames(latest, pubkey, budget));
+          if (!confirmed) winner = latest;
         }
       } catch (error) {
         debugPrint('Join confirmation read failed: $error');

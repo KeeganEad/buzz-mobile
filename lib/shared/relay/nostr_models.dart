@@ -144,9 +144,9 @@ class NostrEvent {
     required this.tags,
     required this.content,
     required this.sig,
-  }) : _membershipAuthority = null;
+  }) : _memberListTags = null;
 
-  const NostrEvent._withMembershipAuthority({
+  const NostrEvent._memberList({
     required this.id,
     required this.pubkey,
     required this.createdAt,
@@ -154,24 +154,37 @@ class NostrEvent {
     required this.tags,
     required this.content,
     required this.sig,
-    required ({String? value}) membershipAuthority,
-  }) : _membershipAuthority = membershipAuthority;
+    required ({String? authority, String? d}) memberListTags,
+  }) : _memberListTags = memberListTags;
 
   factory NostrEvent.fromJson(Map<String, dynamic> json) {
     final kind = json['kind'] as int;
-    final tags = (json['tags'] as List<dynamic>)
-        .map((t) => (t as List<dynamic>).map((e) => e as String).toList())
-        .toList();
+    // A member list's `d` and authority are caught while its tags are
+    // converted, the one walk they get here: relay queries decode in a
+    // background isolate, and a socket delivery or a reload pays for no second
+    // scan of a large roster. Absence is remembered too.
+    final memberList = kind == 39002;
+    String? authority;
+    String? channel;
+    final tags = <List<String>>[];
+    for (final raw in json['tags'] as List<dynamic>) {
+      final tag = [for (final value in raw as List<dynamic>) value as String];
+      if (memberList && tag.length > 1) {
+        if (authority == null && tag[0] == 'membership_authority') {
+          authority = tag[1];
+        } else if (channel == null && tag[0] == 'd') {
+          channel = tag[1];
+        }
+      }
+      tags.add(tag);
+    }
     final id = json['id'] as String;
     final pubkey = json['pubkey'] as String;
     final createdAt = json['created_at'] as int;
     final content = json['content'] as String;
     final sig = json['sig'] as String;
-    // A member list's authority is read here, while the tags are built:
-    // relay queries decode in a background isolate, so the UI isolate never
-    // scans a large roster for it.
     if (kind == 39002) {
-      return NostrEvent._withMembershipAuthority(
+      return NostrEvent._memberList(
         id: id,
         pubkey: pubkey,
         createdAt: createdAt,
@@ -179,9 +192,7 @@ class NostrEvent {
         tags: tags,
         content: content,
         sig: sig,
-        membershipAuthority: (
-          value: _firstTagValue(tags, 'membership_authority'),
-        ),
+        memberListTags: (authority: authority, d: channel),
       );
     }
     return NostrEvent(
@@ -195,15 +206,13 @@ class NostrEvent {
     );
   }
 
-  /// The value [fromJson] read for a kind:39002's `membership_authority`.
-  final ({String? value})? _membershipAuthority;
+  /// The `membership_authority` and `d` values [fromJson] read for a
+  /// kind:39002, absent ones included.
+  final ({String? authority, String? d})? _memberListTags;
 
   /// The value of this event's first `membership_authority` tag (NIP-MA), as
   /// [getTagValue] reads it. Free for a member list decoded by [fromJson].
-  String? get membershipAuthority {
-    final read = _membershipAuthority;
-    return read != null ? read.value : getTagValue('membership_authority');
-  }
+  String? get membershipAuthority => getTagValue('membership_authority');
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -215,8 +224,16 @@ class NostrEvent {
     'sig': sig,
   };
 
-  /// Get the first value for a given tag key.
-  String? getTagValue(String key) => _firstTagValue(tags, key);
+  /// Get the first value for a given tag key. A member list decoded by
+  /// [fromJson] answers `d` and `membership_authority` without a scan.
+  String? getTagValue(String key) {
+    final known = _memberListTags;
+    if (known != null) {
+      if (key == 'd') return known.d;
+      if (key == 'membership_authority') return known.authority;
+    }
+    return _firstTagValue(tags, key);
+  }
 
   /// The channel/group ID from the `h` tag (NIP-29).
   String? get channelId => getTagValue('h');

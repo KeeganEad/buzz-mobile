@@ -252,12 +252,21 @@ void main() {
 
         expect((await listed())?.isMember ?? false, isFalse);
         expect(store.isCurrent(ticket), isFalse, reason: 'saved copy purged');
+        final firstReads = listReadsByChannel();
+        // The next refresh knows that list was replaced: it asks nothing.
+        relay.queries.clear();
+        await container.read(channelsProvider.notifier).refresh();
+        expect((await listed())?.isMember ?? false, isFalse);
+        expect(listReadsByChannel(), isEmpty);
+        relay.queries
+          ..clear()
+          ..add([...firstReads]);
         // The check is authorless, one query for the channel, and made on the
         // replica pass and again on the writer pass whose answer purges.
         final reads = listReadsByChannel();
         expect(reads.where((f) => f.containsKey('authors')), isEmpty);
         expect(reads.map((f) => f['#d']), everyElement([_channel]));
-        expect(reads.map((f) => f['limit']), everyElement(2));
+        expect(reads.map((f) => f['limit']), everyElement(1));
         expect(reads.where((f) => f['consistency'] == 'strong'), hasLength(1));
         expect(reads.where((f) => f['consistency'] != 'strong'), hasLength(1));
       },
@@ -298,6 +307,36 @@ void main() {
     // The replica pass and the writer pass each scan the 60-tag list (plus
     // its `d` tag): six pauses apiece. No roster is left to parse after.
     expect(pauses, greaterThanOrEqualTo(12));
+  });
+
+  test('a writer check that fails after a replica found the list replaced '
+      'keeps the channel and its saved messages', () async {
+    await start(
+      () => [
+        list(nostr.Keys.generate(), 400, [teammates[0]]),
+        list(authorityA, 200, [teammates[0]], authority: 'b' * 64),
+      ],
+    );
+    expect((await listed())?.isMember, isTrue);
+    final ticket = store.capture(_scope, _page);
+
+    // A newer list leaves the viewer out; the replica sees it, but the
+    // writer's check of the channel's newest list fails.
+    relay
+      ..seed([
+        list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
+      ])
+      ..failQuery(
+        (filter) =>
+            filter['consistency'] == 'strong' &&
+            filter.containsKey('#d') &&
+            !filter.containsKey('#p') &&
+            ((filter['kinds'] as List?)?.contains(39002) ?? false),
+      );
+    await container.read(channelsProvider.notifier).refresh();
+
+    expect(store.isCurrent(ticket), isTrue, reason: 'nothing purged');
+    expect((await listed())?.isMember, isTrue);
   });
 
   test(
@@ -351,6 +390,44 @@ void main() {
       expect(await headCount(), isA<StateError>());
     },
   );
+
+  test('a join whose newest list is a handoff to no authority stays '
+      'unconfirmed for the whole window', () async {
+    final authorityB = nostr.Keys.generate();
+    late NostrEvent handoff;
+    await start(
+      () => [
+        // A handed the channel to B, naming the viewer; B then handed it to
+        // no authority, and the relay's own list is kept from the viewer.
+        list(authorityA, 200, [teammates[0]], authority: authorityB.public),
+        handoff = list(
+          authorityB,
+          100,
+          [teammates[0]],
+          withMe: false,
+          authority: 'none',
+        ),
+      ],
+    );
+    await listed();
+    relay.queries.clear();
+    await expectLater(
+      container.read(channelActionsProvider).recheckJoin(_channel),
+      throwsA(isA<ChannelJoinUnconfirmed>()),
+    );
+    final byViewer = [
+      for (final filters in relay.queries)
+        for (final filter in filters)
+          if (((filter['kinds'] as List?)?.contains(39002) ?? false) &&
+              filter.containsKey('#p'))
+            filter,
+    ];
+    expect(byViewer.length, greaterThan(1), reason: 'every attempt ran');
+    expect(
+      byViewer.skip(1).map((f) => f['since']),
+      everyElement(handoff.createdAt),
+    );
+  });
 
   test(
     "an authority's own list, naming itself, needs no second look",
@@ -446,8 +523,13 @@ void main() {
         for (final filter in filters)
           if ((filter['kinds'] as List?)?.contains(39002) ?? false) filter,
     ];
-    expect(joinReads.where((f) => f.containsKey('#p')).length, greaterThan(1));
+    final byViewer = joinReads.where((f) => f.containsKey('#p')).toList();
+    expect(byViewer.length, greaterThan(1));
     expect(joinReads.where((f) => !f.containsKey('#p')), hasLength(1));
+    // After the first, each `#p` read starts at the newest list's time
+    // (inclusive), so the replaced upgrade list isn't downloaded again.
+    expect(byViewer.first.containsKey('since'), isFalse);
+    expect(byViewer.skip(1).map((f) => f['since']), everyElement(now - 100));
 
     // The authority adds the viewer in a newer list.
     relay.seed([

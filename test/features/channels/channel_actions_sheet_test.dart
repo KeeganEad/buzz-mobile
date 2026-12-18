@@ -1156,6 +1156,12 @@ void main() {
       final row = members.firstWhere(
         (row) => row['id'] == 'membership-authority:$authority',
       );
+      expect(
+        sections.indexOf(members),
+        sections.length - 1,
+        reason: 'the manager comes after every control',
+      );
+      expect(members, hasLength(1));
       expect(row['label'], startsWith('Members managed by '));
       expect(row['subtitle'], contains('requests it decides'));
       expect(row['button'], isTrue);
@@ -1184,7 +1190,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       final label = find.textContaining('Members managed by ');
+      // The manager is the sheet's last section, below every control.
       await tester.ensureVisible(label);
+      await tester.pumpAndSettle();
       expect(find.textContaining('requests it decides'), findsOneWidget);
       final handle = tester.ensureSemantics();
       expect(

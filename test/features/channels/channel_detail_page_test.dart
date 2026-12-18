@@ -7313,28 +7313,35 @@ void main() {
         find.byKey(const ValueKey('channel-header-settings-trigger')),
       );
       await tester.pumpAndSettle();
-      final card = find.byKey(const ValueKey('channel-details-members-card'));
+      final star = find.byKey(const ValueKey('channel-details-star-action'));
       final row = find.byKey(
         const ValueKey('channel-details-membership-authority-row'),
       );
-      await _scrollDetailsTo(tester, card);
+      await _scrollDetailsTo(tester, star);
       expect(row, findsNothing, reason: 'nothing shown while unknown');
       expect(lookups, 1);
-      final before = tester.getRect(card);
+      final before = tester.getRect(star);
 
       document.complete({
         'supported_extensions': ['buzz-membership-authority'],
       });
       await tester.pumpAndSettle();
+      expect(tester.getRect(star), before, reason: 'Star did not move');
+      await _scrollDetailsTo(tester, row);
       expect(row, findsOneWidget);
-      final after = tester.getRect(card);
-      expect(after.top, before.top, reason: 'nothing above it moved');
       expect(
-        after.bottom - tester.getRect(row).bottom,
-        lessThanOrEqualTo(before.bottom - before.top),
-        reason: 'the row is the last in the card',
+        tester.getRect(row).top,
+        greaterThan(tester.getRect(star).bottom),
+        reason: 'the manager comes after every control',
       );
-      expect(tester.getRect(row).top, greaterThanOrEqualTo(before.bottom - 24));
+
+      // Closing settings and opening it again asks nothing more.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
       expect(lookups, 1, reason: 'never asked again');
     });
 
@@ -7473,6 +7480,8 @@ void main() {
             expect(row, findsNothing);
             return;
           }
+          // The row is the page's last section, built once scrolled to.
+          await _scrollDetailsTo(tester, row);
           expect(
             find.descendant(
               of: row,
@@ -8639,6 +8648,7 @@ void main() {
               before.endsWith('scope replacement')) {
             await open();
             await openSettings();
+            await _scrollDetailsTo(tester, row);
             expect(row, findsOneWidget);
           }
           // The conversation's details reads, retries included, stall until
@@ -9016,8 +9026,69 @@ void main() {
       }
       debugOnRebuildDirtyWidget = previous;
       expect(builds, 0);
+      await _scrollDetailsTo(
+        tester,
+        find.byKey(const ValueKey('channel-details-membership-authority-row')),
+      );
       expect(find.textContaining('Members managed by Manager'), findsOneWidget);
     });
+
+    testWidgets(
+      'a hidden manager\'s newer revision does not rebuild settings',
+      (tester) async {
+        final a = 'a' * 64;
+        final channels = _FakeChannelsNotifier([
+          _revisedChannel(a, at: 100, id: '1' * 64),
+        ]);
+        await tester.pumpWidget(
+          _buildTestable(
+            relaySupportsMembershipAuthority: false,
+            messages: const [],
+            channel: _revisedChannel(a, at: 100, id: '1' * 64),
+            channelsNotifier: channels,
+            channelDetails: () => _revisedDetails(a, at: 100, id: '1' * 64),
+            userCacheNotifier: _FakeUserCacheNotifier({
+              a: UserProfile(pubkey: a, displayName: 'Manager'),
+            }),
+            members: [
+              ChannelMember(
+                pubkey: 'self',
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('channel-header-settings-trigger')),
+        );
+        await tester.pumpAndSettle();
+
+        var builds = 0;
+        final previous = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          if (element.widget is ChannelDetailsPage) builds++;
+          previous?.call(element, builtOnce);
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = previous);
+        final store = ProviderScope.containerOf(
+          tester.element(find.byType(ChannelDetailsPage)),
+        ).read(membershipAuthorityStoreProvider);
+        for (final at in [200, 300]) {
+          store.accept(_channelId, (
+            authority: a,
+            revision: (createdAt: at, id: '$at' * 16),
+          ));
+          await tester.pumpAndSettle();
+        }
+        debugOnRebuildDirtyWidget = previous;
+        // The relay lists no NIP-MA, so the row is hidden; a revision naming
+        // the same manager changes nothing on screen.
+        expect(builds, 0);
+        expect(find.textContaining('Members managed by'), findsNothing);
+      },
+    );
 
     testWidgets('a relay without NIP-MA keeps the authority row hidden', (
       tester,

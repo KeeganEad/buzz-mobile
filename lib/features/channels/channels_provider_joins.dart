@@ -43,6 +43,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
   void _forgetConfirmedMemberships() {
     _confirmedJoins.clear();
     _confirmedRemovals.clear();
+    _replacedMemberLists.clear();
   }
 
   /// The current user's kind:39002 rosters for a list read: for each channel
@@ -73,6 +74,10 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     // authority publishes. [confirmMemberLists] checks just those channels'
     // newest list by `d`; ordinary channels cost nothing more, and their
     // rosters are never scanned here.
+    //
+    // A replica read skips a `#p` list the writer already found replaced for
+    // this account, relay and channel, so it doesn't hold up the others; the
+    // writer read checks every one again before anything is purged.
     Future<List<NostrEvent>> read(bool strong) async => confirmMemberLists(
       await _fenced(
         fence,
@@ -85,6 +90,15 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         slice: debugRosterSlice,
         pause: () => _fenced(fence, debugRosterPause()),
       ),
+      knownReplaced: {..._replacedMemberLists.values},
+      recheckKnown: strong,
+      // Only the writer's answer changes the memo, both ways: a replica's
+      // newer list could be one the writer doesn't have yet, and a lagging
+      // replica's older list mustn't undo a removal the writer confirmed.
+      onReplaced: strong
+          ? (channelId, listId) => _replacedMemberLists[channelId] = listId
+          : null,
+      onKept: strong ? _replacedMemberLists.remove : null,
     );
 
     Set<String> ids(List<NostrEvent> rosters) => rosters
@@ -130,12 +144,22 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
 ///
 /// Each request checks [fence] before it is sent and its answer after, so a
 /// retired refresh sends nothing more.
-Future<List<NostrEvent>> _fetchNewestMemberLists(
+///
+/// A request that fails while the refresh is current (a timeout) leaves its
+/// channels as they were instead of failing the refresh.
+Future<NewestMemberLists> _fetchNewestMemberLists(
   RelaySessionNotifier session,
   _ChannelRefreshFence fence,
   Set<String> channelIds, {
   required bool strong,
-}) => readNewestMemberLists(channelIds, (filters) {
+}) => readNewestMemberLists(channelIds, (filters) async {
   fence.ensureCurrent();
-  return _fenced(fence, session.queryRelay(filters));
+  try {
+    return await _fenced(fence, session.queryRelay(filters));
+  } on StaleChannelRefresh {
+    rethrow;
+  } catch (error) {
+    debugPrint('[ChannelsNotifier] newest member list read failed: $error');
+    return null;
+  }
 }, strong: strong);
