@@ -35,7 +35,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Timer? _batchTimer;
   Completer<bool>? _batchCompleter;
 
-  /// Restored from the snapshot and not yet checked with the relay this scope.
+  /// Restored from the snapshot, or [recheck]ed, and not yet checked with
+  /// the relay this scope.
   final Set<String> _unrevalidated = {};
   final Set<String> _legacyProfiles = {};
 
@@ -380,6 +381,12 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _backgroundPending.removeAll(answered);
     return true;
   }
+
+  /// Checks [keys] with the relay again when next asked for, as after a
+  /// restore, while their stored profiles still show.
+  void recheck(Iterable<String> keys) => _unrevalidated.addAll(
+    keys.map((key) => key.toLowerCase()).where(state.containsKey),
+  );
 
   /// Stores a profile that was fetched or updated outside the batch loader.
   void put(UserProfile profile) {

@@ -86,6 +86,53 @@ void main() {
     ]);
   });
 
+  test('an agent a newer directory read leaves out is checked again on its '
+      'next preload, so its newer profile without an owner replaces the '
+      'stored one', () async {
+    final session = _DirectorySession();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        // The directory's profiles here are unsigned.
+        admittedProfileParserProvider.overrideWithValue(
+          parseProfileEventBatchSkippingMalformed,
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final owners = container.listen(agentOwnersProvider, (_, _) {});
+    addTearDown(owners.close);
+    await container.read(agentOwnersProvider.future);
+    await _untilCached(container, _agent);
+    final cache = container.read(userCacheProvider.notifier);
+    expect(container.read(userCacheProvider)[_agent]?.ownerPubkey, isNotNull);
+    expect(await cache.preload([_agent]), isTrue);
+    expect(session.profileQueries, [
+      [_agent],
+    ]);
+
+    // The agent publishes a profile without its owner, and the directory
+    // read on reconnect no longer lists it.
+    session
+      ..listed = false
+      ..owned = false
+      ..reconnectNow();
+    await container.read(agentOwnersProvider.future);
+    expect(session.directoryReads, 2);
+    // The stored profile shows while the check runs in the background.
+    expect(await cache.preload([_agent]), isTrue);
+    await session.profileQueried(2).timeout(const Duration(seconds: 5));
+    expect(session.profileQueries, [
+      [_agent],
+      [_agent],
+    ]);
+    await _untilOwnerless(container, _agent);
+
+    // It was checked once, so the next preload asks for nothing.
+    expect(await cache.preload([_agent]), isTrue);
+    expect(session.profileQueries, hasLength(2));
+  });
+
   test('before the directory owner read ends, asking starts no directory '
       'read', () async {
     final session = _DirectorySession();
@@ -110,6 +157,22 @@ void main() {
   });
 }
 
+/// Completes once [key]'s cached profile names no owner.
+Future<void> _untilOwnerless(ProviderContainer container, String key) async {
+  bool ownerless() =>
+      container.read(userCacheProvider)[key]?.ownerPubkey == null;
+  if (ownerless()) return;
+  final done = Completer<void>();
+  final sub = container.listen(userCacheProvider, (_, _) {
+    if (ownerless() && !done.isCompleted) done.complete();
+  });
+  try {
+    await done.future.timeout(const Duration(seconds: 5));
+  } finally {
+    sub.close();
+  }
+}
+
 /// Completes once [key]'s profile is in the cache.
 Future<void> _untilCached(ProviderContainer container, String key) async {
   if (container.read(userCacheProvider).containsKey(key)) return;
@@ -126,6 +189,10 @@ Future<void> _untilCached(ProviderContainer container, String key) async {
 
 class _DirectorySession extends RelaySessionNotifier {
   var directoryReads = 0;
+
+  /// Whether the directory lists the agent, and its profile names an owner.
+  var listed = true;
+  var owned = true;
   final profileQueries = <List<String>>[];
   final _queried = <int, Completer<void>>{};
 
@@ -137,6 +204,11 @@ class _DirectorySession extends RelaySessionNotifier {
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
 
+  void reconnectNow() {
+    state = const SessionState(status: SessionStatus.disconnected);
+    state = const SessionState(status: SessionStatus.connected);
+  }
+
   @override
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
@@ -145,15 +217,16 @@ class _DirectorySession extends RelaySessionNotifier {
     if (filter.kinds.contains(10100)) {
       directoryReads++;
       return [
-        NostrEvent(
-          id: 'directory',
-          pubkey: _agent,
-          createdAt: 1,
-          kind: 10100,
-          tags: const [],
-          content: '{"display_name":"Helper","respond_to":"anyone"}',
-          sig: 'sig',
-        ),
+        if (listed)
+          NostrEvent(
+            id: 'directory',
+            pubkey: _agent,
+            createdAt: 1,
+            kind: 10100,
+            tags: const [],
+            content: '{"display_name":"Helper","respond_to":"anyone"}',
+            sig: 'sig',
+          ),
       ];
     }
     final authors = [...?filter.authors];
@@ -163,11 +236,11 @@ class _DirectorySession extends RelaySessionNotifier {
       for (final author in authors)
         if (author == _agent)
           NostrEvent(
-            id: 'profile',
+            id: owned ? 'profile' : 'profile-2',
             pubkey: _agent,
-            createdAt: 1,
+            createdAt: owned ? 1 : 2,
             kind: 0,
-            tags: [_authTag(_owner, _agent)],
+            tags: [if (owned) _authTag(_owner, _agent)],
             content: '{"name":"Helper"}',
             sig: 'sig',
           ),

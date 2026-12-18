@@ -77,6 +77,9 @@ class _AgentDirectoryMemo {
   /// The kind:0 profiles the owner read fetched, by agent, kept with
   /// [owners].
   Map<String, NostrEvent>? profiles;
+
+  /// Agents whose profiles went to the user cache, until a read drops them.
+  final admitted = <String>{};
 }
 
 /// One memo per community, so nothing read in one reaches another.
@@ -114,10 +117,19 @@ final agentDirectoryProvider = FutureProvider<List<AgentDirectoryEntry>>((
 final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
   final memo = ref.watch(_agentDirectoryMemoProvider);
   final agents = await ref.watch(agentDirectoryProvider.future);
+  final status = ref.read(relaySessionProvider).status;
+  // The user cache checks again, on its next use, a profile it took from an
+  // earlier read that this one drops: a newer one may name no owner.
+  if (status == SessionStatus.connected && identical(agents, memo.agents)) {
+    final left = memo.admitted.difference({
+      for (final agent in agents) agent.pubkey.toLowerCase(),
+    });
+    memo.admitted.removeAll(left);
+    if (ref.mounted) ref.read(userCacheProvider.notifier).recheck(left);
+  }
   if (agents.isEmpty) return const {};
   // While the session reconnects, the owners last read stand with the
   // directory they belong to.
-  final status = ref.read(relaySessionProvider).status;
   if (status != SessionStatus.connected) {
     return identical(memo.ownersOf, agents) ? memo.owners! : const {};
   }
@@ -141,6 +153,7 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
     // outlasts its place in the directory. The owners don't wait for its
     // check. One it can't store is fetched when someone needs it, as before.
     if (ref.mounted && profiles.isNotEmpty) {
+      memo.admitted.addAll(profiles.keys);
       unawaited(
         ref
             .read(userCacheProvider.notifier)
