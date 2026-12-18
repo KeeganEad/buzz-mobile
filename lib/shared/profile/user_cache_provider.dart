@@ -335,6 +335,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (events.isEmpty) return true;
     final generation = _generation;
     final malformed = <String>{};
+    final keys = {for (final event in events) event.pubkey.toLowerCase()};
+    // A profile already cached, such as one restored from the snapshot,
+    // keeps its place in the next snapshot.
+    final known = keys.where(state.containsKey).toSet();
     if (!await _verifyAndMerge(
       events,
       generation,
@@ -343,8 +347,19 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     )) {
       return false;
     }
-    final keys = {for (final event in events) event.pubkey.toLowerCase()};
-    _noteUntracked(keys);
+    _noteUntracked(keys.difference(known));
+    // A foreground lookup of them that hasn't gone out is answered too, so
+    // it downloads none of them again and holds up no other avatar.
+    final answered = keys.difference(malformed).where(state.containsKey);
+    _pending.removeAll(answered);
+    // Its waiting batch, timed or queued behind one in flight, is done.
+    if (_pending.isEmpty && _batchCompleter != null) {
+      _batchTimer?.cancel();
+      _batchTimer = null;
+      _batchCompleter!.complete(true);
+      _batchCompleter = null;
+      _scheduleBackgroundBatch();
+    }
     // A restored name whose record couldn't be read is still checked again.
     _unrevalidated.removeAll(keys.difference(malformed));
     _linkedUnanswered.removeAll(keys);

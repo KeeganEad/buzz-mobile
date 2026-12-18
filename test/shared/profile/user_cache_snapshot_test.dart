@@ -459,6 +459,43 @@ void main() {
     );
   });
 
+  test('a restored profile a background read stores again, unchanged and '
+      'unseen, stays saved for the next launch', () async {
+    final known = 'e' * 64;
+    final other = 'f' * 64;
+    NostrEvent named(String pubkey, String name) => NostrEvent(
+      id: 'p-$pubkey',
+      pubkey: pubkey,
+      createdAt: 1,
+      kind: 0,
+      tags: const [],
+      content: jsonEncode({'name': name}),
+      sig: 'sig',
+    );
+    final launch1 = cacheScope(_ProfileSession([]));
+    final cache1 = launch1.read(userCacheProvider.notifier);
+    expect(await cache1.admit([named(known, 'Known')]), isTrue);
+    cache1.trackSeen([known]);
+    launch1.dispose();
+    await pumpEventQueue();
+
+    // The directory admits the same profile while nobody views it, with a
+    // new one, so the snapshot is written again.
+    final launch2 = cacheScope(_ProfileSession([]));
+    final cache2 = launch2.read(userCacheProvider.notifier);
+    expect(launch2.read(userCacheProvider)[known]?.displayName, 'Known');
+    expect(
+      await cache2.admit([named(known, 'Known'), named(other, 'Other')]),
+      isTrue,
+    );
+    expect(cache2.needsSeenTracking(known), isFalse);
+    launch2.dispose();
+    await pumpEventQueue();
+
+    final launch3 = cacheScope(_ProfileSession([]));
+    expect(launch3.read(userCacheProvider)[known]?.displayName, 'Known');
+  });
+
   test('a kind:0 that declares is_agent without an owner keeps the flag '
       'through parsing and the snapshot', () async {
     final storage = ProfileSnapshotStorage(prefs);
