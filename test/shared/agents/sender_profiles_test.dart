@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
@@ -7,9 +9,12 @@ import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
+import 'package:pointycastle/digests/sha256.dart';
 
 final _agent = 'a' * 64;
 final _person = 'b' * 64;
+final _owner = nostr.Keys.generate();
 
 void main() {
   test('a sender the agent directory already read is admitted from it, and '
@@ -46,24 +51,32 @@ void main() {
     ]);
   });
 
-  test('the directory owner read stores the profiles it fetched before its '
-      'owners arrive, so a preload downloads none of them again', () async {
+  test('the directory owners arrive before the user cache checks their '
+      'profiles, which it then stores, so a preload downloads none of them '
+      'again', () async {
     final session = _DirectorySession();
+    final parsing = Completer<void>();
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => session),
-        // The directory's profiles here are unsigned.
-        admittedProfileParserProvider.overrideWithValue(
-          parseProfileEventBatchSkippingMalformed,
-        ),
+        // The directory's profiles here are unsigned, and their check waits.
+        admittedProfileParserProvider.overrideWithValue((events) async {
+          await parsing.future;
+          return parseProfileEventBatchSkippingMalformed(events);
+        }),
       ],
     );
     addTearDown(container.dispose);
     final owners = container.listen(agentOwnersProvider, (_, _) {});
     addTearDown(owners.close);
-    await container.read(agentOwnersProvider.future);
-    expect(container.read(userCacheProvider)[_agent]?.displayName, 'Helper');
+    expect(await container.read(agentOwnersProvider.future), {
+      _agent: _owner.public,
+    });
+    expect(container.read(userCacheProvider)[_agent], isNull);
 
+    parsing.complete();
+    await _untilCached(container, _agent);
+    expect(container.read(userCacheProvider)[_agent]?.displayName, 'Helper');
     expect(
       await container.read(userCacheProvider.notifier).preload([_agent]),
       isTrue,
@@ -154,10 +167,24 @@ class _DirectorySession extends RelaySessionNotifier {
             pubkey: _agent,
             createdAt: 1,
             kind: 0,
-            tags: const [],
+            tags: [_authTag(_owner, _agent)],
             content: '{"name":"Helper"}',
             sig: 'sig',
           ),
     ];
   }
+}
+
+/// A NIP-OA `auth` tag in which [owner] vouches for [agentPubkey].
+List<String> _authTag(nostr.Keys owner, String agentPubkey) {
+  final digest = SHA256Digest().process(
+    Uint8List.fromList(utf8.encode('nostr:agent-auth:$agentPubkey:')),
+  );
+  final message = digest.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return [
+    'auth',
+    owner.public,
+    '',
+    nostr.Schnorr.sign(secretKey: owner.secret, message: message),
+  ];
 }

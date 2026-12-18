@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -137,14 +138,15 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
       ..profiles = profiles;
     // The user cache checks and stores them as it would its own batch, so
     // a preload doesn't download them again, and an agent's verified owner
-    // outlasts its place in the directory. The owners wait for it, so a
-    // reader that preloads them once they arrive finds them stored. One it
-    // can't store is fetched when someone needs it, as before.
+    // outlasts its place in the directory. The owners don't wait for its
+    // check. One it can't store is fetched when someone needs it, as before.
     if (ref.mounted && profiles.isNotEmpty) {
-      await ref
-          .read(userCacheProvider.notifier)
-          .admit(profiles.values.toList())
-          .catchError((Object _) => false);
+      unawaited(
+        ref
+            .read(userCacheProvider.notifier)
+            .admit(profiles.values.toList())
+            .catchError((Object _) => false),
+      );
     }
   }
   return owners;
