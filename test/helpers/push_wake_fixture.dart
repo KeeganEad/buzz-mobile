@@ -359,12 +359,14 @@ class FakePushRelay {
           '#p',
           'since',
           'limit',
+          'consistency',
         }).isNotEmpty ||
         jsonEncode(filter['#t']) !=
             jsonEncode(['buzz:mentions', 'buzz:mentions-groups']) ||
         jsonEncode(filter['#p']) != jsonEncode([me.pubkey]) ||
         limit is! int ||
-        since is! int) {
+        since is! int ||
+        filter['consistency'] != 'strong') {
       return http.Response('bad mentions filter', 400);
     }
     bool mentionsMe(NostrEvent e) => e.tags.any(

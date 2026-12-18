@@ -67,6 +67,7 @@ void main() {
           '#p': [relay.me.pubkey],
           'since': since,
           'limit': pushWakeMessagePageSize,
+          'consistency': 'strong',
         },
       ],
     ]);

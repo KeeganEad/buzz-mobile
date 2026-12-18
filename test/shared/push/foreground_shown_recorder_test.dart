@@ -100,6 +100,31 @@ void main() {
     }
   });
 
+  test('records a group mention once the lease opted into group push, as a '
+      'wake would show it', () async {
+    final muted = relay.dmChannel();
+    relay.mute(muted);
+    final group = relay.groupMention(room, friend, 'the team');
+    final mutedGroup = relay.groupMention(muted, friend, 'muted team');
+
+    // A lease that did not opt in never wakes for it. (Checking claims it, so
+    // this uses its own message.)
+    final before = relay.groupMention(room, friend, 'before opting in');
+    final plain = recorder();
+    plain.observe(before);
+    await plain.idle;
+    expect(await claimedByApp(before), isFalse);
+
+    relay.groupsOptIn = true;
+    final grouped = recorder();
+    for (final event in [group, mutedGroup]) {
+      grouped.observe(event);
+    }
+    await grouped.idle;
+    expect(await claimedByApp(group), isTrue);
+    expect(await claimedByApp(mutedGroup), isFalse);
+  });
+
   test('claims an event once however often it is delivered', () async {
     final claims = <String>[];
     final recording = recorder(openStore: () async => _RecordingStore(claims));

@@ -451,6 +451,9 @@ Map<String, dynamic> pushWakeMentionsFilter(String reader, int since) => {
   '#p': [reader],
   'since': since,
   'limit': pushWakeMessagePageSize,
+  // As the message fetch: the mention that caused the wake has just arrived,
+  // and a lagging replica may not have it yet.
+  'consistency': 'strong',
 };
 
 Future<void> _resolveCommunity(

@@ -53,6 +53,7 @@ class ForegroundShownRecorder {
   final String myPubkey;
   final List<BuzzPushSubscription> subscriptions;
   final DiagnosticReporter reporter;
+  late final _groups = buzzPushLeaseOptsIntoGroups(subscriptions);
   final bool Function() _isForeground;
   final Future<ShownMessageStore> Function() _openStore;
 
@@ -86,7 +87,18 @@ class ForegroundShownRecorder {
     if (!_isForeground()) return;
     if (event.pubkey.toLowerCase() == myPubkey.toLowerCase()) return;
     if (event.channelId == null) return;
-    if (!subscriptions.any((s) => pushSubscriptionMatches(s, event))) return;
+    // A lease opted into group push also wakes for a group mention, which the
+    // wake matches as if it tagged me with `p`. Any `g` is taken as one of my
+    // groups: recording a message the wake would never show costs nothing.
+    final mentioned =
+        _groups && event.tags.any((t) => t.length > 1 && t[0] == 'g');
+    if (!subscriptions.any(
+      (s) => mentioned
+          ? pushSubscriptionMatchesMentioning(s, event, myPubkey.toLowerCase())
+          : pushSubscriptionMatches(s, event),
+    )) {
+      return;
+    }
     final id = event.id;
     if (!_eventId.hasMatch(id)) return;
     if (!_handled.add(id)) return;
