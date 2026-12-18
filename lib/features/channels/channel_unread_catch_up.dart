@@ -35,7 +35,14 @@ typedef _UnreadWindow = ({
 /// of them was sent. It restarts with the identity and the community.
 typedef _CatchUpCoverage = ({int from, int sentAt});
 
-final _catchUpCoverageProvider = Provider<Map<String, _CatchUpCoverage>>((ref) {
+// Each successful history read takes ownership for its channel. Starting
+// membership discovery alone leaves an ordinary page confirmation valid.
+class _PageRead {
+  _PageRead(this.coverage);
+  _CatchUpCoverage? coverage;
+}
+
+final _catchUpCoverageProvider = Provider<Map<String, _PageRead>>((ref) {
   ref.watch(myPubkeyProvider);
   ref.watch(relayConfigProvider);
   ref.watch(savedMessageScopeProvider);
@@ -113,8 +120,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
     int sentAt,
     SavedMessageScope? scopeAtStart,
     Set<String> deletedIds,
-    _ChannelRefreshFence fence,
-    int subscriptionGeneration, {
+    _ChannelRefreshFence fence, {
     required void Function(String, PageMerge) onPage,
   }) async {
     // The identity the response belongs to, not whichever is active now.
@@ -140,12 +146,12 @@ extension _UnreadCatchUp on ChannelsNotifier {
       }
     }
     final windows = <String, SavedCatchUpWindow>{};
-    final pending = <String, _CatchUpCoverage>{};
+    final pending = <String, _PageRead>{};
     for (final channelId in channelById.keys) {
       final window = messages[channelId] ?? const <NostrEvent>[];
       // A skipped or failed read did not move the cursor.
       if (failedChannelIds.contains(channelId)) continue;
-      final previous = coverage[channelId];
+      final previous = coverage[channelId]?.coverage;
       if (window.length >= _unreadCatchUpLimit ||
           (deletionCounts[channelId] ?? 0) >= _unreadCatchUpLimit) {
         coverage.remove(channelId);
@@ -166,16 +172,17 @@ extension _UnreadCatchUp on ChannelsNotifier {
             event,
       ];
       if (fresh.isEmpty) {
-        coverage[channelId] = (from: from, sentAt: sentAt);
+        coverage[channelId] = _PageRead((from: from, sentAt: sentAt));
         onPage(channelId, PageMerge.ineligible);
       } else {
         // Recorded once the page holds the window: coverage of messages that
         // never reached the page would join a later window across them.
         // Ordinary reads advance immediately. Break their chain until the
         // page is confirmed, so a concurrent read cannot bridge a gap.
-        if (!fence.forBackgroundRun) coverage.remove(channelId);
+        final read = _PageRead(fence.forBackgroundRun ? previous : null);
+        coverage[channelId] = read;
         windows[channelId] = (coveredFrom: from, events: fresh);
-        pending[channelId] = (from: from, sentAt: sentAt);
+        pending[channelId] = read;
       }
     }
     if (windows.isEmpty) return;
@@ -184,15 +191,16 @@ extension _UnreadCatchUp on ChannelsNotifier {
         .mergeCatchUp(
           scope,
           windows,
+          active: fence.forBackgroundRun ? () => fence.isCurrent : null,
           onPage: (id, result) {
-            // Equal timestamps (or two missing entries) do not imply ownership.
-            // A later read owns coverage as soon as it retires this generation.
+            final read = pending[id]!;
             if (!_lifecycleRef.mounted ||
-                _isCatchUpRetired(fence, subscriptionGeneration)) {
+                !identical(coverage[id], read) ||
+                (fence.forBackgroundRun && !fence.isCurrent)) {
               return;
             }
             if (result == PageMerge.saved) {
-              coverage[id] = pending[id]!;
+              read.coverage = (from: windows[id]!.coveredFrom, sentAt: sentAt);
             } else if (result == PageMerge.ineligible) {
               coverage.remove(id);
             }
@@ -289,7 +297,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
         for (final id in channelById.keys) id: _unreadOverflows[id],
       };
       final readState = _lifecycleRef.read(readStateProvider);
-      final requestedAt = currentUnixSeconds();
+      final requestedAt =
+          _lifecycleRef
+              .read(channelDirectoryClockProvider)()
+              .millisecondsSinceEpoch ~/
+          1000;
       final savedScopeAtStart = _lifecycleRef.read(savedMessageScopeProvider);
       // Floored at the cutoff for now, not the published floor, so the
       // catch-up never asks for posts past the retention horizon.
@@ -473,7 +485,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
         savedScopeAtStart,
         {...batchDeletedIds, ...headDeletedIds},
         fence,
-        subscriptionGeneration,
         onPage: pageFinished,
       );
 
@@ -654,17 +665,13 @@ extension _UnreadCatchUp on ChannelsNotifier {
         myPk,
         batchDeletedIds,
       );
-      if (!fence.forBackgroundRun) {
-        unawaited(
-          _recoverHomeThreadRoots(
-            session,
-            channelById,
-            myPk,
-            fence,
-            subscriptionGeneration,
-          ),
-        );
-      }
+      final roots = _recoverHomeThreadRoots(
+        session,
+        channelById,
+        myPk,
+        fence,
+        subscriptionGeneration,
+      );
       // Activity waits on signature checks, so it lands after the unread
       // state rather than holding it back.
       final activity = _noteCatchUpActivity(
@@ -696,20 +703,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
           }
         }
 
-        await Future.wait([pages, saveList()]);
+        await Future.wait([pages, saveList(), roots]);
         fence.ensureCurrent();
-        bool needsRoots() =>
-            channelById.keys.any(_homeRoots.pending.containsKey);
-        if (!needsRoots()) return;
-        await _recoverHomeThreadRoots(
-          session,
-          channelById,
-          myPk,
-          fence,
-          subscriptionGeneration,
-        );
-        incomplete |= needsRoots();
+        incomplete |= channelById.keys.any(_homeRoots.pending.containsKey);
       } else {
+        unawaited(roots);
         unawaited(pages);
         unawaited(activity);
       }

@@ -30,10 +30,11 @@ extension SavedMessageCatchUp on SavedMessageStore {
   Future<Set<String>> mergeCatchUp(
     SavedMessageScope scope,
     Map<String, SavedCatchUpWindow> windows, {
+    bool Function()? active,
     // Report each result before starting the next queued write.
     void Function(String, PageMerge)? onPage,
   }) async {
-    if (windows.isEmpty) return const {};
+    if (windows.isEmpty || active?.call() == false) return const {};
     final key = _scopeKey(scope);
     // Taken before any await, so a removal queued from now on retires them.
     final tickets = {
@@ -43,6 +44,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
     final newest = await _enqueueWithoutPurge(<String, _PageSpan>{}, (
       directory,
     ) async {
+      if (active?.call() == false) return null;
       final channelIds = [
         for (final channelId in windows.keys)
           if (isCurrent(tickets[channelId]!)) channelId,
@@ -60,6 +62,8 @@ extension SavedMessageCatchUp on SavedMessageStore {
       onPage?.call(id, result);
     }
 
+    // Classify every span before an eligible write can block other pages.
+    final eligible = <String, _PageSpan>{};
     for (final MapEntry(key: channelId, value: window) in windows.entries) {
       final ticket = tickets[channelId]!;
       final span = newest?[channelId];
@@ -72,6 +76,12 @@ extension SavedMessageCatchUp on SavedMessageStore {
         );
         continue;
       }
+      eligible[channelId] = span;
+    }
+    for (final MapEntry(key: channelId, value: span) in eligible.entries) {
+      if (active?.call() == false) break;
+      final ticket = tickets[channelId]!;
+      final window = windows[channelId]!;
       final (:rows, :skipped) = _rowsToAdd(ticket, window.events, span);
       // A skipped message is not on the page, so the window is not either.
       if (rows.isEmpty) {
@@ -84,7 +94,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
         continue;
       }
       final written = await _enqueueWithoutPurge(false, (directory) async {
-        if (!isCurrent(ticket)) return null;
+        if (active?.call() == false || !isCurrent(ticket)) return null;
         final result = await _runCatchUpOnWorker(
           _CatchUpRequest(
             path: _path(directory, key),

@@ -133,23 +133,35 @@ extension _HomeRootRecovery on ChannelsNotifier {
         }
       }
 
-      while (remaining.isNotEmpty) {
-        if (!_lifecycleRef.mounted ||
-            _isCatchUpRetired(fence, subscriptionGeneration)) {
-          return;
-        }
-        final requests = _rootRequests(remaining, myPk);
-        if (requests.isEmpty) break;
-        if (fence.forBackgroundRun) {
-          // Apply each answer before expiry even when a peer stalls.
-          await Future.wait([
-            for (final request in requests) recover([request]),
-          ]);
-        } else {
-          // The history reader bounds concurrency and fallback. Publish the
-          // combined foreground result and persist participation only once.
+      // Each background request owns disjoint channels. Continue its
+      // remaining IDs as soon as it succeeds, using the shared grant slots.
+      Future<void> drain(List<List<NostrFilter>> requests) async {
+        while (requests.isNotEmpty) {
+          if (!_lifecycleRef.mounted ||
+              _isCatchUpRetired(fence, subscriptionGeneration)) {
+            return;
+          }
           await recover(requests);
+          final next = <String, List<String>>{};
+          for (final request in requests) {
+            for (final filter in request) {
+              final id = filter.tags['#h']!.single;
+              final ids = remaining[id];
+              if (ids != null) next[id] = ids;
+            }
+          }
+          requests = _rootRequests(next, myPk);
         }
+      }
+
+      final requests = _rootRequests(remaining, myPk);
+      if (fence.forBackgroundRun) {
+        await Future.wait([
+          for (final request in requests) drain([request]),
+        ]);
+      } else {
+        // Keep foreground participation saves combined across requests.
+        await drain(requests);
       }
     } catch (error) {
       debugPrint('[ChannelsNotifier] Home thread lookup failed: $error');
