@@ -92,7 +92,6 @@ class HomePage extends HookConsumerWidget {
     this.communityInvitePageBuilder,
     this.mePageBuilder,
     this.backgroundHost,
-    this.communityAppearancePageBuilder,
     super.key,
   });
 
@@ -126,7 +125,6 @@ class HomePage extends HookConsumerWidget {
   /// An invisible widget that serves background work while Home is up.
   final Widget? backgroundHost;
   final WidgetBuilder? communityInvitePageBuilder;
-  final WidgetBuilder? communityAppearancePageBuilder;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -518,13 +516,6 @@ class HomePage extends HookConsumerWidget {
         extensionDestinations,
         (it) => cover(() => unawaited(openExtensionDestination(context, it))),
       ),
-      // Keep Appearance reachable on layouts without the profile menu.
-      if (!showProfile && communityAppearancePageBuilder != null)
-        (
-          label: 'Appearance',
-          symbol: 'circle.lefthalf.filled',
-          onPressed: () => openPage(communityAppearancePageBuilder!),
-        ),
       if (!showProfile)
         (label: 'Settings', symbol: 'gearshape', onPressed: openSettings),
     ];
@@ -600,7 +591,6 @@ class HomePage extends HookConsumerWidget {
       context: context,
       hasRail: hasRail,
       openSettings: openSettings,
-      openPage: openPage,
       cover: cover,
       activityType: activityType,
       activitySender: activitySender,
@@ -713,7 +703,6 @@ class HomePage extends HookConsumerWidget {
         newDmAction: newDm,
         conversationStepper: conversationStepper,
         communityInvitePageBuilder: communityInvitePageBuilder,
-        communityAppearancePageBuilder: communityAppearancePageBuilder,
         onSettingsTransitionProgress: (progress) {
           communitySurfaceProgress.value = progress;
         },

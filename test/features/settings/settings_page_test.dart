@@ -1,4 +1,5 @@
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'dart:async';
@@ -27,6 +28,46 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('Settings keeps the navigation title blank while scrolling', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 460);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [savedPrefsProvider.overrideWithValue(prefs)],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: SettingsPage(
+            profileHeader: Column(
+              children: [
+                const SizedBox(height: 120),
+                const Text('Morgan'),
+                const SizedBox(height: 320),
+              ],
+            ),
+            identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    String? title() =>
+        tester.widget<FrostedAppBar>(find.byType(FrostedAppBar)).nativeTitle;
+    expect(title(), isEmpty);
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(find.text('Morgan')).dy, lessThan(0));
+    expect(title(), isEmpty);
+    expect(
+      tester.widget<FrostedAppBar>(find.byType(FrostedAppBar)).title,
+      isNull,
+    );
+  });
+
   setUp(() {
     PackageInfo.setMockInitialValues(
       appName: 'Buzz',
@@ -51,7 +92,10 @@ void main() {
         child: MaterialApp(
           theme: AppTheme.light(),
           home: SettingsPage(
-            profileHeader: const SizedBox.shrink(),
+            profileHeader: const Padding(
+              padding: EdgeInsets.only(top: Grid.sm),
+              child: SizedBox(key: ValueKey('profile-start')),
+            ),
             identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
             profileEditPageBuilder: (context) => FrostedScaffold(
               body: const Text('Photo editor'),
@@ -91,10 +135,11 @@ void main() {
       (w) =>
           w is AppListRow &&
           [
-            'Status',
             'Profile',
+            'Appearance',
             'Notifications',
-            'Connection',
+            'Chats',
+            'Identity',
           ].contains(w.title),
     );
     final categoryBounds = <String, Rect>{
@@ -103,7 +148,11 @@ void main() {
           find.byWidget(element.widget),
         ),
     };
-    expect(categoryBounds.length, greaterThanOrEqualTo(3));
+    expect(
+      categoryBounds.keys,
+      containsAllInOrder(['Profile', 'Appearance', 'Chats']),
+    );
+    expect(find.text('Display name'), findsOneWidget);
     for (final element in categoryRows.evaluate()) {
       expect(
         find.descendant(
@@ -115,7 +164,7 @@ void main() {
     }
     expect(find.byIcon(Icons.check), findsNothing);
 
-    await tester.tap(find.text('Profile'));
+    await tester.tap(find.text('Chats'));
     await tester.pumpAndSettle();
     for (final entry in categoryBounds.entries) {
       final row = find.byWidgetPredicate(
@@ -124,18 +173,38 @@ void main() {
       expect(tester.getRect(row), entry.value);
     }
     expect(find.byIcon(Icons.check), findsNothing);
-    await tester.tap(find.text('Status'));
-    await tester.pumpAndSettle();
+    expect(find.text('Follow-up behavior'), findsOneWidget);
     expect(find.text('Set status'), findsOneWidget);
     expect(
       Navigator.of(tester.element(find.text('Set status'))).canPop(),
       isFalse,
     );
+    await tester.tap(find.text('Appearance'));
+    await tester.pumpAndSettle();
+    final accent = find.byKey(
+      const ValueKey('theme-preview-accent-action-button'),
+    );
+    expect(
+      tester.getTopLeft(accent).dx,
+      greaterThan(categoryBounds['Appearance']!.right),
+    );
+    expect(find.byTooltip('Back'), findsNothing);
+    final mode = find.byKey(
+      const ValueKey('theme-preview-appearance-action-button'),
+    );
+    expect(find.text('Set'), findsNothing);
+    await tester.tap(mode);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set'));
+    await tester.pumpAndSettle();
+    expect(find.text('Set'), findsNothing);
+    expect(accent, findsOneWidget);
+    expect(find.text('Set status'), findsOneWidget);
     await tester.tap(find.text('Profile'));
     await tester.pumpAndSettle();
     expect(
       tester.getCenter(find.text('Edit photo')).dx,
-      greaterThan(tester.getCenter(find.text('Status')).dx),
+      greaterThan(tester.getCenter(find.text('Set status')).dx),
     );
     expect(
       Navigator.of(tester.element(find.text('Edit photo'))).canPop(),
@@ -149,7 +218,7 @@ void main() {
     expect(find.text('Edit photo'), findsOneWidget);
     await tester.tap(find.text('Edit photo'));
     await tester.pumpAndSettle();
-    expect(find.text('Status'), findsOneWidget);
+    expect(find.text('Set status'), findsOneWidget);
     tester.view.physicalSize = const Size(390, 800);
     await tester.pumpAndSettle();
     expect(find.text('Photo editor'), findsOneWidget);
@@ -164,8 +233,8 @@ void main() {
     tester.view.viewPadding = const FakeViewPadding(right: 84);
     tester.view.padding = const FakeViewPadding(right: 84);
     await tester.pumpAndSettle();
-    expect(find.text('Profile'), findsNothing);
-    expect(find.text('Display name'), findsOneWidget);
+    expect(find.text('Profile'), findsOneWidget);
+    expect(find.text('Display name'), findsNothing);
     expect(
       find.byWidgetPredicate(
         (widget) => widget is FrostedAppBar && widget.railOnly,
@@ -177,6 +246,38 @@ void main() {
     tester.view.physicalSize = const Size(874, 402);
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     tester.view.padding = tester.view.viewPadding;
+    await tester.pumpAndSettle();
+    final avatar = find.byKey(const ValueKey('profile-start'));
+    expect(
+      tester.getTopLeft(avatar).dy,
+      frostedAppBarHeight(tester.element(avatar)) + Grid.xxs,
+    );
+    await tester.tap(find.text('Appearance'));
+    await tester.pumpAndSettle();
+    final set = find.byKey(const ValueKey('duo-toolbar-Set'));
+    expect(set, findsNothing);
+    tester.widget<IosGlassNavigationButton>(mode).onPressed!();
+    await tester.pumpAndSettle();
+    expect(set, findsOneWidget);
+    expect(find.byKey(const ValueKey('duo-toolbar-Back')), findsNothing);
+    expect(
+      tester
+          .getRect(set)
+          .overlaps(
+            tester.getRect(
+              find.byKey(const ValueKey('duo-toolbar-Close settings')),
+            ),
+          ),
+      isFalse,
+    );
+    expect(
+      tester.getTopLeft(accent).dx,
+      greaterThan(tester.getCenter(find.text('Set status')).dx),
+    );
+    tester.view.physicalSize = const Size(678, 466);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('duo-toolbar-Back')), findsOneWidget);
+    tester.view.physicalSize = const Size(874, 402);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Profile'));
     await tester.pumpAndSettle();
@@ -209,7 +310,7 @@ void main() {
         .onPressed!();
     await tester.pumpAndSettle();
     expect(find.text('Edit photo'), findsOneWidget);
-    expect(find.text('Set status'), findsNothing);
+    expect(find.text('Set status'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
@@ -219,7 +320,7 @@ void main() {
     testWidgets('shows version with build number "$buildNumber"', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(320, 700);
+      tester.view.physicalSize = const Size(320, 480);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -444,6 +545,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Notifications').first);
+    await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('push-notifications-enabled')),
       findsOneWidget,
@@ -493,7 +596,12 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Profile'), findsNothing);
+        expect(
+          tester.widget<AppListCard>(find.byType(AppListCard).first).key,
+          const ValueKey('status-identity-options'),
+        );
+        await tester.tap(find.text('Profile').first);
+        await tester.pumpAndSettle();
         expect(find.text('Edit profile'), findsNothing);
         expect(find.text('Display name'), findsOneWidget);
         expect(find.text('Profile description'), findsOneWidget);
@@ -520,10 +628,6 @@ void main() {
           findsNothing,
         );
         expect(find.byType(BottomSheet), findsNothing);
-        expect(
-          tester.widget<AppListCard>(find.byType(AppListCard).first).key,
-          const ValueKey('status-identity-options'),
-        );
         if (Platform.environment['PROFILE_SCREENSHOTS'] case final directory?) {
           final boundary = tester
               .element(find.byType(SettingsPage))
@@ -574,10 +678,16 @@ void main() {
 
     expect(
       tester.getTopLeft(find.text('Set status')).dy,
-      lessThan(tester.getTopLeft(find.text('Display name')).dy),
+      lessThan(tester.getTopLeft(find.text('Profile')).dy),
     );
+    await tester.tap(find.text('Appearance'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Set status'));
     expect(opened, ['status']);
+    await tester.tap(find.text('Profile').first);
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('edit-profile-display-name')));
     await tester.pumpAndSettle();
     expect(opened, ['status', 'name']);
@@ -615,20 +725,28 @@ void main() {
     final nativeBar = nativeViews.singleWhere(
       (view) => view.viewType == 'buzz/ios_navigation_bar',
     );
-    expect(find.text('Follow-up behavior'), findsOneWidget);
+    expect(find.text('Chats'), findsOneWidget);
     expect(find.text('Composer'), findsNothing);
-    expect(
-      nativeViews.any((view) => view.viewType == 'buzz/navigation_glass'),
-      isTrue,
-    );
     expect(nativeBar.viewType, 'buzz/ios_navigation_bar');
     final params = nativeBar.creationParams! as Map<String, Object?>;
-    expect(params['title'], 'Settings');
+    expect(params['title'], isEmpty);
     expect(params['largeTitle'], isFalse);
     expect(params['leading'], containsPair('symbol', 'xmark'));
     expect(params['leading'], containsPair('label', 'Close settings'));
     expect(params['actions'], isEmpty);
 
+    await tester.tap(find.text('Chats').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Follow-up behavior'), findsOneWidget);
+    expect(
+      tester
+          .widgetList<UiKitView>(find.byType(UiKitView))
+          .any((view) => view.viewType == 'buzz/navigation_glass'),
+      isTrue,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Set status'), findsOneWidget);
     debugDefaultTargetPlatformOverride = null;
   });
 

@@ -14,7 +14,6 @@ extension _HomeControls on HomePage {
     required BuildContext context,
     required bool hasRail,
     required VoidCallback openSettings,
-    required ValueChanged<WidgetBuilder> openPage,
     required ValueChanged<VoidCallback> cover,
     required ValueNotifier<InboxFilter> activityType,
     required ValueNotifier<String> activitySender,
@@ -43,12 +42,7 @@ extension _HomeControls on HomePage {
           materialIcon: BuzzIcons.user,
           semanticLabel: 'Your profile',
           onPressed: openSettings,
-          profileBuilder: (child) => _ProfileMenuData(
-            child: child,
-            appearance: communityAppearancePageBuilder == null
-                ? null
-                : () => openPage(communityAppearancePageBuilder!),
-          ),
+          profileBuilder: (child) => _ProfileMenuData(child: child),
         ),
       ],
     );
@@ -315,8 +309,7 @@ Widget _homeRail(
 }
 
 class _ProfileMenuData extends HookConsumerWidget {
-  const _ProfileMenuData({required this.child, required this.appearance});
-  final VoidCallback? appearance;
+  const _ProfileMenuData({required this.child});
   final Widget Function(NavigationProfile) child;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -369,7 +362,7 @@ class _ProfileMenuData extends HookConsumerWidget {
         'away' => context.appColors.warning,
         _ => context.buzz.statusOffline,
       }).toARGB32(),
-      appearance: appearance,
+      appearance: null,
       avatar: useFuture(future, preserveState: false).data,
     ));
   }

@@ -197,6 +197,7 @@ void main() {
             findsNothing,
           );
         }
+        expect(railAction('Back').symbol, 'chevron.backward');
         railAction('Set').onPressed!();
         await tester.pumpAndSettle();
         expect(notifier.preferenceWrites, 1);
@@ -426,6 +427,19 @@ void main() {
               as String,
     ];
 
+    testWidgets('Set follows a chat color change and reversion', (
+      tester,
+    ) async {
+      await pumpPicker(tester, swatch('Jade'));
+      final set = find.byKey(const ValueKey('theme-preview-set'));
+      expect(set, findsNothing);
+      await tapSwatch(tester, 'Cobalt');
+      expect(set, findsOneWidget);
+      await tapSwatch(tester, 'Jade');
+      expect(set, findsNothing);
+      expect(publishedAccents(), isEmpty);
+    });
+
     testWidgets('publishes the swatch it maps to when the user taps it', (
       tester,
     ) async {
@@ -570,14 +584,14 @@ void main() {
     });
   }
 
-  testWidgets('Close discards mode changes', (tester) async {
+  testWidgets('Back discards mode changes', (tester) async {
     final notifier = _RecordingCommunityThemeNotifier();
     final prefs = await _pumpPicker(tester, themeNotifier: () => notifier);
     await tester.tap(
       find.byKey(const ValueKey('theme-preview-appearance-action-button')),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('theme-preview-close')));
+    await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
     expect(notifier.preferenceWrites, 0);
     expect(prefs.getString(appearanceModeKey), isNull);
@@ -587,12 +601,15 @@ void main() {
     'appearance cycles through Light Dark System with reduced motion',
     (tester) async {
       await _pumpPicker(tester, reduceMotion: true);
+      final set = find.byKey(const ValueKey('theme-preview-set'));
+      expect(set, findsNothing);
       for (final label in ['Light', 'Dark', 'System']) {
         await tester.tap(
           find.byKey(const ValueKey('theme-preview-appearance-action-button')),
         );
         await tester.pumpAndSettle();
         expect(find.text(label), findsOneWidget);
+        expect(set, label == 'System' ? findsNothing : findsOneWidget);
         expect(tester.takeException(), isNull);
       }
     },

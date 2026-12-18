@@ -135,7 +135,6 @@ void main() {
   });
   Future<Widget> buildHome({
     bool dark = false,
-    WidgetBuilder? appearance,
     bool longSolo = false,
     bool pinGeneral = false,
     bool manyPins = false,
@@ -218,7 +217,6 @@ void main() {
           child: child!,
         ),
         home: HomePage(
-          communityAppearancePageBuilder: appearance,
           onAgents: showAgents,
           agentsTabBuilder: agentsTab
               ? (
@@ -6105,12 +6103,7 @@ void main() {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await pumpMessages(
-        tester,
-        await buildHome(
-          appearance: (_) => const Text('Appearance destination'),
-        ),
-      );
+      await pumpMessages(tester, await buildHome());
       await tester.pumpAndSettle();
       final bar = tester.widget<FrostedAppBar>(find.byType(FrostedAppBar));
       expect(bar.nativeTitle, isEmpty);

@@ -194,6 +194,9 @@ void main() {
           await tester.pumpAndSettle();
         }
         expect(presence.selected, ['online']);
+        await _capture(tester, '${platform.name}-sections');
+        await tester.tap(find.text('Identity').first);
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Copy public key (npub)'));
         await tester.pumpAndSettle();
         expect(copied, startsWith('npub1'));

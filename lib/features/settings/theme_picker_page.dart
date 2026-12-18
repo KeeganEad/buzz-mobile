@@ -32,6 +32,9 @@ class ThemePickerPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final parent = DuoToolbarScope.maybeOf(context);
+    if (parent != null && ConversationPaneScope.isBaseRouteOf(context)) {
+      return const _ThemePreviewExperience();
+    }
     final strip = parent == null
         ? FoldGeometry.of(context).strip
         : parent.strip;

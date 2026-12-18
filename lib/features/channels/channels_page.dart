@@ -188,7 +188,6 @@ class ChannelsPage extends HookConsumerWidget {
     this.conversationStepper,
     this.onInbox,
     this.communityInvitePageBuilder,
-    this.communityAppearancePageBuilder,
     this.communitySwitcherAction,
     this.communityAvatarDestination,
     required this.onSettingsTransitionProgress,
@@ -226,9 +225,6 @@ class ChannelsPage extends HookConsumerWidget {
 
   /// Builds the invite destination opened from the community sheet.
   final WidgetBuilder? communityInvitePageBuilder;
-
-  /// Builds the appearance destination opened from the community sheet.
-  final WidgetBuilder? communityAppearancePageBuilder;
 
   /// The workspace's Home menu can open the shared community switcher.
   final ValueNotifier<VoidCallback?>? communitySwitcherAction;
@@ -570,11 +566,18 @@ class ChannelsPage extends HookConsumerWidget {
       final role = ref.read(currentCommunityRoleProvider).unwrapPrevious();
       final canInvite = role.hasError || canManageCommunityInvites(role.value);
       unawaited(HapticFeedback.selectionClick());
+      if (OrganizationEnvironment.enabled &&
+          (!canInvite || communityInvitePageBuilder == null)) {
+        Navigator.of(
+          context,
+          rootNavigator: true,
+        ).push(MaterialPageRoute<void>(builder: settingsPageBuilder));
+        return;
+      }
       Widget menu(BuildContext _) => _CommunityMenuSheet(
         canInvite: canInvite,
         onSwitchCommunity: openCommunityGrid,
         invitePageBuilder: communityInvitePageBuilder,
-        appearancePageBuilder: communityAppearancePageBuilder,
       );
       final window = MediaQueryData.fromView(View.of(context));
       final bounded =

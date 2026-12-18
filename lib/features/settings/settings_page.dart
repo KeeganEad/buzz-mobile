@@ -26,6 +26,8 @@ import '../../shared/clipboard_utils.dart';
 import '../../shared/diagnostics/diagnostic_reporter.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/hosted/hosted_environment.dart';
+import '../../shared/hosted/organization_environment.dart';
+import 'theme_picker_page.dart';
 import '../../shared/hosted/sign_out.dart';
 import '../../shared/push/push_bridge.dart';
 import '../../shared/push/push_relay_capability_provider.dart';
@@ -93,40 +95,68 @@ class SettingsPage extends HookConsumerWidget {
         defaultTargetPlatform == TargetPlatform.iOS &&
         strip != null &&
         !portrait;
-    final topSectionHeight = avatarFirst
-        ? (usesConversationPanes(context, strip: strip) ? 0.0 : Grid.sm)
-        : frostedAppBarHeight(
-            context,
-            bottomHeight: Grid.xxs,
-            useNativeNavigation: !portrait,
-            alignWithStatusRegion: portrait,
-          );
+    // The profile header already supplies Grid.sm above the avatar.
+    // On Duo reserve the native bar plus eight points in total.
+    final topSectionHeight =
+        frostedAppBarHeight(
+          context,
+          bottomHeight: Grid.xxs,
+          useNativeNavigation: !portrait,
+          alignWithStatusRegion: portrait,
+        ) -
+        (avatarFirst ? Grid.sm : 0);
 
     final wide = usesConversationPanes(context, strip: strip);
 
-    final sections = <(String, Widget)>[
-      ('Status', _StatusSection(onSetStatus: onSetStatus)),
+    final extensions = _extensionsVisible(ref);
+    final diagnostics = ref.watch(diagnosticReporterProvider).reporting;
+    final hasKey = ref.watch(relayConfigProvider).nsec?.isNotEmpty ?? false;
+    final mainSections = <(String, IconData, Widget)>[
       (
         'Profile',
+        BuzzIcons.userCircle,
         _ProfileSection(
           profileEditPageBuilder: profileEditPageBuilder,
           onEditDisplayName: onEditDisplayName,
           onEditProfileDescription: onEditProfileDescription,
         ),
       ),
-      ('Follow-up behavior', const _FollowUpSetting()),
+      ('Appearance', BuzzIcons.sunMoon, const ThemePickerPage()),
       if (_notificationsVisible(ref))
-        ('Notifications', const _NotificationsSection()),
-      if (_extensionsVisible(ref)) ('Extensions', const _ExtensionsSection()),
-      (
-        'Connection',
-        _ConnectionSection(
-          identityRecoveryPageBuilder: identityRecoveryPageBuilder,
+        ('Notifications', BuzzIcons.bell, const _NotificationsSection()),
+      ('Chats', BuzzIcons.messageCircle, const _FollowUpSetting()),
+      if (hasKey || HostedEnvironment.enabled)
+        (
+          'Identity',
+          BuzzIcons.fingerprint,
+          Column(
+            children: [
+              if (HostedEnvironment.enabled) const _BuilderlabAccountSection(),
+              _ConnectionSection(
+                identityRecoveryPageBuilder: identityRecoveryPageBuilder,
+              ),
+            ],
+          ),
         ),
-      ),
-      if (HostedEnvironment.enabled)
-        ('Account', const _BuilderlabAccountSection()),
     ];
+    final developerSections = <(String, IconData, Widget)>[
+      if (extensions || diagnostics)
+        (
+          'Developer',
+          BuzzIcons.code,
+          Column(
+            children: [
+              if (extensions) const _ExtensionsSection(label: 'Extensions'),
+              if (diagnostics) const _DiagnosticsSection(),
+            ],
+          ),
+        ),
+    ];
+    final groups = [
+      mainSections,
+      if (developerSections.isNotEmpty) developerSections,
+    ];
+    final sections = groups.expand((group) => group);
     Widget detail(String name, Widget section) => Builder(
       builder: (detailContext) => FrostedScaffold(
         useUtilitySurfaceTheme: true,
@@ -153,16 +183,26 @@ class SettingsPage extends HookConsumerWidget {
     useEffect(() => controller.dispose, [controller]);
     useEffect(
       () {
-        if (wide &&
-            (controller.selectedId == null ||
-                (controller.selectedId == 'Notifications' &&
-                    !sections.any(
-                      (section) => section.$1 == 'Notifications',
-                    )))) {
+        final valid = sections.any(
+          (section) => section.$1 == controller.selectedId,
+        );
+        if (!valid && !wide && controller.selectedId != null) {
+          // Finish the compact route after the navigator's build, e.g. when
+          // opting out removes Notifications on a device without a gateway.
+          final selection = controller.selectionKey;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted &&
+                controller.selectionKey == selection &&
+                controller.selectedId != null) {
+              controller.detailNavigator?.maybePop();
+            }
+          });
+        }
+        if (!valid && wide) {
           final section = sections.first;
           controller.open(
             section.$1,
-            (_) => detail(section.$1, section.$2),
+            (_) => detail(section.$1, section.$3),
             animate: false,
           );
         }
@@ -193,9 +233,8 @@ class SettingsPage extends HookConsumerWidget {
               appBar: FrostedAppBar(
                 useNativeNavigation: !portrait,
                 alignWithStatusRegion: portrait,
-                centerTitle: portrait,
-                title: portrait ? const Text('Settings') : null,
-                nativeTitle: avatarFirst ? '' : 'Settings',
+                centerTitle: true,
+                nativeTitle: '',
                 railOnly: avatarFirst,
                 nativeLeading: IosNavigationAction(
                   label: 'Close settings',
@@ -238,42 +277,28 @@ class SettingsPage extends HookConsumerWidget {
                 ),
                 children: [
                   profileHeader,
-                  if (wide)
+                  _StatusSection(onSetStatus: onSetStatus),
+                  for (final group in groups)
                     AppListCard(
-                      dividerIndent: Grid.xs,
                       verticalPadding: Grid.twelve,
                       children: [
-                        for (final section in sections)
+                        for (final (name, icon, page) in group)
                           AppListRow(
-                            title: section.$1,
+                            icon: icon,
+                            title: name,
                             trailing: const _RowChevron(),
-                            onTap: () => controller.open(
-                              section.$1,
-                              (_) => detail(section.$1, section.$2),
-                              animate: false,
-                            ),
+                            onTap: () {
+                              controller.open(
+                                name,
+                                (_) => page is ThemePickerPage
+                                    ? page
+                                    : detail(name, page),
+                                animate: !wide,
+                              );
+                            },
                           ),
                       ],
-                    )
-                  else ...[
-                    _StatusSection(onSetStatus: onSetStatus),
-                    _ProfileSection(
-                      profileEditPageBuilder: profileEditPageBuilder,
-                      onEditDisplayName: onEditDisplayName,
-                      onEditProfileDescription: onEditProfileDescription,
                     ),
-                    const _FollowUpSetting(),
-                    const _NotificationsSection(),
-                    if (_extensionsVisible(ref))
-                      const _ExtensionsSection(label: 'Extensions'),
-                    _ConnectionSection(
-                      identityRecoveryPageBuilder: identityRecoveryPageBuilder,
-                    ),
-                  ],
-                  if (!wide && HostedEnvironment.enabled)
-                    const _BuilderlabAccountSection(),
-                  if (ref.watch(diagnosticReporterProvider).reporting)
-                    const _DiagnosticsSection(),
                   // Rarely needed, so it sits last.
                   AppListCard(
                     verticalPadding: Grid.twelve,

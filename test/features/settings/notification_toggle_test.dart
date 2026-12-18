@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/settings/settings_page.dart';
+import 'package:buzz/shared/widgets/app_list.dart';
 import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -216,6 +217,17 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final statusHeight = tester
+          .getSize(find.byKey(const ValueKey('settings-set-status')))
+          .height;
+      final notifications = find.widgetWithText(AppListRow, 'Notifications');
+      expect(
+        tester.getSize(notifications).height,
+        statusHeight,
+        reason: 'top-level settings rows share a height',
+      );
+      await tester.tap(notifications);
+      await tester.pumpAndSettle();
       final container = ProviderScope.containerOf(
         tester.element(find.byType(SettingsPage)),
       );
@@ -243,17 +255,11 @@ void main() {
         tester.getSize(find.byType(Switch)).height,
         greaterThanOrEqualTo(48),
       );
-      // Compare rendered row bounds, not just their padding parameters.
-      final notificationHeight = tester
-          .getSize(find.byKey(const ValueKey('push-notifications-enabled')))
-          .height;
-      final statusHeight = tester
-          .getSize(find.byKey(const ValueKey('settings-set-status')))
-          .height;
       expect(
-        notificationHeight,
-        statusHeight,
-        reason: 'single-line settings rows share a height',
+        tester
+            .getSize(find.byKey(const ValueKey('push-notifications-enabled')))
+            .height,
+        greaterThanOrEqualTo(48),
       );
       Future<void> reconnect() async {
         session.setStatus(SessionStatus.disconnected);
@@ -271,7 +277,9 @@ void main() {
         await tester.pump();
         expect(find.text('Turning off…'), findsOneWidget);
         expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
-        await tester.tap(find.text('Notifications'));
+        await tester.tap(
+          find.byKey(const ValueKey('push-notifications-setting')),
+        );
         await tester.pump();
         expect(tombstones, [9]);
         await tester.pump(pushOptOutTimeout + const Duration(seconds: 1));
@@ -357,6 +365,9 @@ void main() {
       // Each reconnect discovers capability again.
       final discovered = discoveries;
       expect(discovered, greaterThan(2));
+      // Disconnecting while opted out removes the unsupported section.
+      await tester.tap(find.text('Notifications'));
+      await tester.pumpAndSettle();
       final offSwitch = tester.widget<Switch>(find.byType(Switch));
       expect(offSwitch.value, isFalse);
       expect(offSwitch.onChanged, isNotNull);
@@ -365,11 +376,15 @@ void main() {
       await tester.pumpAndSettle();
       showingSettings.value = true;
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Notifications'));
+      await tester.pumpAndSettle();
       expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNotNull);
       // Turning on fails to save: the switch stays off and says so, and the
       // next tap retries.
       secure.failWrites = true;
-      await tester.tap(find.text('Notifications'));
+      await tester.tap(
+        find.byKey(const ValueKey('push-notifications-setting')),
+      );
       await tester.pumpAndSettle();
       expect(
         find.text('Couldn’t turn on notifications. Try again.'),
@@ -377,7 +392,9 @@ void main() {
       );
       expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
       secure.failWrites = false;
-      await tester.tap(find.text('Notifications'));
+      await tester.tap(
+        find.byKey(const ValueKey('push-notifications-setting')),
+      );
       await tester.pumpAndSettle();
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
       expect((await storage.loadAll()).single.pushNotificationsEnabled, isTrue);
