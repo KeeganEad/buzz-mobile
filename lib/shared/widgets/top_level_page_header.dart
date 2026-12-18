@@ -12,6 +12,7 @@ import 'filter_chip_bar.dart';
 import 'frosted_app_bar.dart';
 import 'frosted_scaffold.dart';
 import 'ios_navigation_metrics.dart';
+import 'profile_workspace.dart';
 
 /// Space between a top-level header's controls row and the content below.
 double get topLevelPageBottomPadding =>
@@ -39,8 +40,7 @@ bool _usesDuoFilters(BuildContext context) =>
 /// Fit the field beside the status cluster. The full-width filter row can
 /// start once both the cluster and the field (including its gap) are clear.
 EdgeInsets? duoPortraitSearchInsets(BuildContext context, double fieldHeight) {
-  final view = View.of(context);
-  final window = view.physicalSize / view.devicePixelRatio;
+  final window = ProfileWorkspace.windowSizeOf(context);
   final row = IosNavigationMetrics.of(context).portraitHeaderFor(window);
   if (row == null) return null;
   final top = math.max(0.0, row.center.dy - fieldHeight / 2);

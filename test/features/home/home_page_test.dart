@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
@@ -2463,13 +2464,17 @@ void main() {
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(669, 951);
-    tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
+    const window = Size(669, 951);
+    tester.view.physicalSize = window;
+    const padding = FakeViewPadding(top: 82, bottom: 34);
+    tester.view.viewPadding = padding;
     tester.view.padding = tester.view.viewPadding;
     addTearDown(tester.view.reset);
     await pumpMessages(
       tester,
-      IosNavigationMetricsHost(child: await buildHome(longSolo: true)),
+      IosNavigationMetricsHost(
+        child: ProfileWorkspace(child: await buildHome(longSolo: true)),
+      ),
     );
     IosNavigationMetrics.updatePortraitHeader(
       tester.element(find.byType(HomePage)),
@@ -2505,6 +2510,56 @@ void main() {
     await selectNativeTab('activity');
     await tester.pumpAndSettle();
     checkInbox();
+
+    // A swipe uncovers Updates while UIKit still lends Flutter the sheet's
+    // bounds. Restoring the same portrait window need not rebuild the page.
+    const channel = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final restored = Completer<bool>();
+    late int id;
+    double? revealedY;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      id = (call.arguments as Map)['id'] as int;
+      if (call.method == 'dismiss') return restored.future;
+      if (call.method == 'reveal') {
+        final tabs =
+            inboxTabs.evaluate().single.findRenderObject()! as RenderBox;
+        revealedY = tabs.localToGlobal(tabs.size.center(Offset.zero)).dy;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    unawaited(
+      showNativeProfileSheet<void>(
+        context: tester.element(find.byType(CatchUpPage)),
+        centered: true,
+        builder: (_) => const Text('Profile sheet'),
+        fallback: () async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(540, 621);
+    tester.view.viewPadding = const FakeViewPadding();
+    tester.view.padding = tester.view.viewPadding;
+    await tester.pumpAndSettle();
+    expect(find.text('Profile sheet'), findsOneWidget);
+    await messenger.handlePlatformMessage(
+      channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('dismissed', {'id': id}),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Profile sheet'), findsNothing);
+    tester.view.physicalSize = window;
+    tester.view.viewPadding = padding;
+    tester.view.padding = padding;
+    restored.complete(true);
+    await tester.pumpAndSettle();
+    expect(revealedY, 110);
+    checkInbox();
+
     await tester.tap(find.text('All Activity'));
     await tester.pumpAndSettle();
     checkInbox();
