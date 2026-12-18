@@ -230,11 +230,21 @@ void messageDetailsTests() {
     expect(tester.getSize(bubble).height, greaterThan(height));
   });
 
-  testWidgets('details offers a readable preview for a long leading link', (
+  testWidgets('details offers readable link labels and distinguishes embeds', (
     tester,
   ) async {
     final url = 'https://example.org/${'x' * 1300}';
-    await tester.pumpWidget(message('[Schedule]($url)'));
+    await tester.pumpWidget(
+      message(
+        '[Release blocked](buzz://channel/580ca78b-9dae-46f3-8854-bd671853ba32)\n'
+        '[Diagram](https://example.org/d.png)\n![Diagram](https://example.org/d.png)\n\nMore',
+      ),
+    );
+    await tester.pumpAndSettle();
+    const labels = 'Release blocked\nDiagram\nImage';
+    expect(find.text(labels), findsOneWidget);
+    expect(find.bySemanticsLabel(labels), findsOneWidget);
+    await tester.pumpWidget(message('  [Schedule]($url)'));
     await tester.pumpAndSettle();
     expect(find.text('Link'), findsOneWidget);
     expect(find.bySemanticsLabel('Link'), findsOneWidget);

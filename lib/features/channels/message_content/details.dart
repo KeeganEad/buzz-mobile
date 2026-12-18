@@ -39,6 +39,7 @@ class _DetailsBody extends HookConsumerWidget {
       messagePreviewPieces(
             source,
             maxLines: _briefLines,
+            links: true,
             mentionNames: mentionNames,
             mentionLabels: labels,
             mentionBindings: mentionBindings,
@@ -86,7 +87,8 @@ class _DetailsBody extends HookConsumerWidget {
         : content.length;
     final cut = end < content.length;
     // The preview helper cuts before a link too long to keep intact.
-    final source = cut && end == 0 ? 'Link' : content.substring(0, end).trim();
+    final prefix = content.substring(0, end).trim();
+    final source = cut && prefix.isEmpty ? 'Link' : prefix;
     final heading = _leadingHeading.firstMatch(source);
     final body = source.substring(heading?.end ?? 0);
     final split = body.indexOf(RegExp(r'\n[ \t\r]*\n'));
