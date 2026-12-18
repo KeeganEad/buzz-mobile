@@ -43,7 +43,7 @@ import '../../shared/widgets/bottom_up_page_route.dart';
 import '../../shared/widgets/use_clock.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../../shared/me/me_sync.dart';
-import 'solo_activity_message.dart';
+import '../../shared/activity/solo_preview.dart';
 import '../channels/channel.dart';
 import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
@@ -76,6 +76,7 @@ import 'reminders_provider.dart' hide ReminderTarget;
 part 'activity_page/header_actions.dart';
 part 'activity_page/sections.dart';
 part 'activity_page/inbox_row.dart';
+part 'activity_page/solo_unread.dart';
 part 'activity_page/lists.dart';
 part 'activity_page/status_views.dart';
 
@@ -133,6 +134,7 @@ class ActivityPage extends HookConsumerWidget {
     this.senderFilter,
     this.attentionGroups,
     this.manualChannels,
+    this.soloPreview,
     this.leading,
     this.actions = const [],
     super.key,
@@ -144,6 +146,7 @@ class ActivityPage extends HookConsumerWidget {
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
   final Provider<List<Channel>>? manualChannels;
+  final SoloPreviewSource? soloPreview;
 
   /// Community and search controls for the top-level tab.
   final Widget? leading;
@@ -209,11 +212,17 @@ class ActivityPage extends HookConsumerWidget {
     final attentionRows = <InboxItem>{};
     final soloMarks = <InboxItem, Map<String, int>>{};
     final manualRows = <InboxItem, Channel>{};
-    final soloHistory = useMemoized(() => <String, String>{}, [relay, myPk]);
-    final flagged = manualChannels == null
+    final soloHistory = useMemoized(
+      () => <String, ({String id, bool local})>{},
+      [relay, myPk],
+    );
+    final originals = <InboxItem, NostrEvent>{};
+    final flagged = manualChannels == null || filter.value != InboxFilter.all
         ? const <Channel>[]
         : ref.watch(manualChannels!);
-    final legacy = flagged.any((c) => !c.isDm && !c.isSolo)
+    final legacy =
+        flagged.any((c) => !c.isDm && !c.isSolo) ||
+            soloHistory.keys.any((id) => channelById[id]?.isSolo == false)
         ? ref.watch(meGroupsProvider).asData?.value.channels ?? const <String>[]
         : const <String>[];
     final manual = <Channel>[];
@@ -228,7 +237,9 @@ class ActivityPage extends HookConsumerWidget {
     void clearManual(Channel channel) {
       final notifier = ref.read(readStateProvider.notifier);
       for (final mark in readState.forcedUnreadContexts.entries) {
-        if (mark.value == channel.id) notifier.clearForcedUnread(mark.key);
+        if (mark.value != channel.id) continue;
+        notifier.clearForcedUnread(mark.key);
+        if (soloIds.contains(channel.id)) break;
       }
     }
 
@@ -252,7 +263,9 @@ class ActivityPage extends HookConsumerWidget {
       if (sender.value == 'Anyone') return true;
       final pk = e.pubkey.toLowerCase();
       final channelId = e.channelId;
-      final known = channelId == null
+      final known =
+          channelId == null ||
+              e.category == 'solo' && soloHistory.containsKey(channelId)
           ? agents
           : channelAgents.putIfAbsent(
               channelId,
@@ -318,50 +331,59 @@ class ActivityPage extends HookConsumerWidget {
     }
     // Keep the same message in its date section after clearing a Solo flag.
     // Remember IDs only, so deleted messages and lost membership disappear.
-    for (final id in {...soloIds, ...soloHistory.keys}) {
-      final channel = channelById[id];
-      if (channel == null || !channel.isMember || channel.isArchived) continue;
-      final forced = soloIds.contains(id);
-      final target = forced
-          ? readState.forcedUnreadContexts.entries
-                .where(
-                  (mark) => mark.value == id && mark.key.startsWith('msg:'),
-                )
-                .firstOrNull
-                ?.key
-                .substring(4)
-          : soloHistory[id];
-      final event = ref.watch(
-        soloActivityMessageProvider((
+    final targets = <String, String>{};
+    for (final mark in readState.forcedUnreadContexts.entries) {
+      if (soloIds.contains(mark.value) && mark.key.startsWith('msg:')) {
+        targets.putIfAbsent(mark.value, () => mark.key.substring(4));
+      }
+    }
+    if (filter.value == InboxFilter.all) {
+      for (final id in {...soloIds, ...soloHistory.keys}) {
+        final channel = channelById[id];
+        if (channel == null || !channel.isMember || channel.isArchived) {
+          continue;
+        }
+        final forced = soloIds.contains(id);
+        final previous = soloHistory[id];
+        final target = forced ? targets[id] : previous?.id;
+        final preview = soloPreview?.call(ref, (
           channel: id,
           target: target,
           viewer: myPk,
-        )),
-      );
-      if (event == null) {
-        if (forced &&
-            filter.value == InboxFilter.all &&
-            sender.value == 'Anyone') {
-          manual.add(channel);
+          personal: channel.isPersonalChat(myPk, legacy),
+        ));
+        final event = preview?.original;
+        if (event == null ||
+            ref
+                .read(channelsProvider.notifier)
+                .isUnreadDeleted(event.id, channelId: id)) {
+          if (forced && sender.value == 'Anyone') {
+            manual.add(channel);
+          }
+          continue;
         }
-        continue;
+        soloHistory[id] = (
+          id: event.id,
+          local: forced ? target != null : previous!.local,
+        );
+        if (covered.contains(event.id)) continue;
+        final message = FeedItem(
+          id: event.id,
+          kind: event.kind,
+          pubkey: event.pubkey,
+          content: preview!.content,
+          createdAt: event.createdAt,
+          channelId: id,
+          channelName: channel.name,
+          tags: preview.tags,
+          category: 'solo',
+        );
+        if (!matches(message)) continue;
+        covered.add(event.id);
+        final row = buildInboxItems([message]).single;
+        manualRows[row] = channel;
+        originals[row] = event;
       }
-      soloHistory[id] = event.id;
-      if (covered.contains(event.id) || byThread || byMention) continue;
-      final message = FeedItem(
-        id: event.id,
-        kind: event.kind,
-        pubkey: event.pubkey,
-        content: event.content,
-        createdAt: event.createdAt,
-        channelId: id,
-        channelName: channel.name,
-        tags: event.tags,
-        category: 'solo',
-      );
-      if (!matches(message)) continue;
-      covered.add(event.id);
-      manualRows[buildInboxItems([message]).single] = channel;
     }
     final candidates = buildInboxItems(
       allItems
@@ -388,9 +410,11 @@ class ActivityPage extends HookConsumerWidget {
       if (sender.value != 'Anyone')
         for (final item in allItems)
           for (final e in item.groupItems) e.pubkey.toLowerCase(),
-      for (final item in visibleItems) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
-        ...mentionedPubkeysFromTags(item.item.tags),
+        if (!manualRows.containsKey(item)) item.item.pubkey.toLowerCase(),
+      for (final item in visibleItems)
+        if (!manualRows.containsKey(item))
+          ...mentionedPubkeysFromTags(item.item.tags),
     }.toList()..sort();
     final preloadPubkeysKey = preloadPubkeys.join('\u0000');
     useEffect(() {
@@ -544,9 +568,10 @@ class ActivityPage extends HookConsumerWidget {
     void markItemRead(InboxItem item) {
       if (manualRows[item] case final channel?) {
         final notifier = ref.read(readStateProvider.notifier);
-        for (final key in [channel.id, msgContextKey(item.item.id)]) {
-          if (readState.isForcedUnread(key)) notifier.clearForcedUnread(key);
-        }
+        final key = soloHistory[channel.id]!.local
+            ? msgContextKey(item.id)
+            : channel.id;
+        if (readState.isForcedUnread(key)) notifier.clearForcedUnread(key);
         return;
       }
       final notifier = ref.read(readStateProvider.notifier);
@@ -635,9 +660,15 @@ class ActivityPage extends HookConsumerWidget {
 
     void markItemUnread(InboxItem item) {
       if (manualRows[item] case final channel?) {
-        ref
-            .read(readStateProvider.notifier)
-            .markContextUnread(channel.id, channelId: channel.id);
+        _restoreSoloUnread(
+          context,
+          ref,
+          channel,
+          item,
+          originals[item]!,
+          soloHistory[channel.id]!.local,
+          myPk,
+        );
         return;
       }
       final readState = ref.read(readStateProvider);
@@ -675,11 +706,12 @@ class ActivityPage extends HookConsumerWidget {
       final target = item.deepLinkTarget(
         (event) => isInboxEventRead(event, markerOf: markerOf),
       );
-      final thread = threadReferenceOf(target.tags);
+      final routingTags = originals[item]?.tags ?? target.tags;
+      final thread = threadReferenceOf(routingTags);
       // A reply also sent to the channel opens in its thread when the row is
       // a thread row, so the row's ordinary replies stay in view.
       final threadRootId =
-          isBroadcastReply(target.tags) && item.threadRootId == null
+          isBroadcastReply(routingTags) && item.threadRootId == null
           ? null
           : thread.parentId ??
                 (byThread && joined.contains(target.id) ? target.id : null);
@@ -733,9 +765,6 @@ class ActivityPage extends HookConsumerWidget {
         return;
       }
       final resolvedChannel = channel;
-      if (manualRows.containsKey(item) && soloIds.contains(channelId)) {
-        markItemRead(item);
-      }
 
       if (!context.mounted) return;
       openConversation(
@@ -743,8 +772,11 @@ class ActivityPage extends HookConsumerWidget {
         ConversationTarget(
           channel: resolvedChannel,
           messageId: target.id,
-          threadRootId: manualRows.containsKey(item) ? null : threadRootId,
+          threadRootId: threadRootId,
         ),
+        onOpened: manualRows.containsKey(item) && soloIds.contains(channelId)
+            ? () => markItemRead(item)
+            : null,
       );
     }
 
@@ -855,6 +887,7 @@ class ActivityPage extends HookConsumerWidget {
                     channel: channel,
                     currentPubkey: myPk,
                     isDone: read,
+                    cachedIdentity: manualRows.containsKey(item),
                     selected: splitDuo
                         ? item == selectedSolo ||
                               item.groupItems.any((e) => e.id == selectedId)
@@ -898,6 +931,9 @@ class ActivityPage extends HookConsumerWidget {
                       onTap: () => openConversation(
                         context,
                         ConversationTarget(channel: c),
+                        onOpened: soloIds.contains(c.id)
+                            ? () => clearManual(c)
+                            : null,
                       ),
                       trailing: soloIds.contains(c.id)
                           ? null

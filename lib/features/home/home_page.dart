@@ -892,6 +892,7 @@ class HomePage extends HookConsumerWidget {
                           ActivityPage(
                             attentionGroups: attentionGroupsProvider,
                             manualChannels: manualInboxChannelsProvider,
+                            soloPreview: watchSoloPreview,
                             showClose: false,
                             segmentControl: segmentControl(),
                             showSegments: showSummary.value,

@@ -1,4 +1,9 @@
 import 'dart:async';
+import '../../shared/activity/solo_preview.dart';
+import '../../shared/agents/quiet_agent_messages.dart';
+import '../../shared/agents/is_quiet_agent_message.dart';
+import '../../shared/relay/channel_event_order.dart';
+import '../channels/edit_authority.dart';
 
 import '../channels/dm_channel_labels.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
@@ -315,13 +320,10 @@ final catchUpMessageAuxProvider = Provider.autoDispose
       return mergeThreadEvents(history, live);
     });
 
-// The Messages drill-down previews the activity already on this device. Only
-// Home initiates the additional history requests used by its richer recaps.
-final channelThreadPreviewSnapshotProvider = Provider.autoDispose.family((
-  ref,
-  String channelId,
+List<NostrEvent> _watchSnapshot(
+  Ref ref,
+  ValueNotifier<List<NostrEvent>?> snapshot,
 ) {
-  final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
   // Timeline publication can run inside a Riverpod lifecycle callback.
   // Coalesce publications and invalidate after that callback has returned.
   var pending = false;
@@ -335,7 +337,101 @@ final channelThreadPreviewSnapshotProvider = Provider.autoDispose.family((
 
   snapshot.addListener(changed);
   ref.onDispose(() => snapshot.removeListener(changed));
-  final events = snapshot.value ?? const <NostrEvent>[];
+  return snapshot.value ?? const <NostrEvent>[];
+}
+
+SoloPreview? watchSoloPreview(WidgetRef ref, SoloPreviewKey key) =>
+    ref.watch(soloPreviewProvider(key));
+
+/// Observe only history the user has already opened. A cold chat has no preview.
+final soloPreviewProvider = Provider.autoDispose
+    .family<SoloPreview?, SoloPreviewKey>((ref, key) {
+      final snapshot = ref.watch(
+        key.personal
+            ? personalTimelineSnapshotProvider(key.channel)
+            : channelTimelineSnapshotProvider(key.channel),
+      );
+      final events = _watchSnapshot(ref, snapshot);
+      if (events.isEmpty) return null;
+      final quiet = ref.watch(quietAgentMessagesProvider);
+      final authority = cachedEditAuthority(ref, events);
+      final (:deletedIds, :edits) = timelineMutations(
+        events,
+        agentOwners: authority.owners,
+        relayPubkey: authority.relayKey,
+      );
+      SoloPreview? latest;
+      for (final original in events) {
+        if ((key.target != null && original.id != key.target) ||
+            original.pubkey == key.viewer ||
+            !EventKind.channelMessageEventKinds.contains(original.kind) ||
+            deletedIds.contains(original.id) ||
+            (latest != null &&
+                compareChannelTimelineEventsChronologically(
+                      original,
+                      latest.original,
+                    ) <=
+                    0)) {
+          continue;
+        }
+        final effective = edits[original.id.toLowerCase()] ?? original;
+        if (effective.content.trim().isEmpty ||
+            isQuietAgentMessage(effective.tags) ||
+            quiet.isQuiet(
+              original,
+              channelType: 'stream',
+              channelId: key.channel,
+            )) {
+          continue;
+        }
+        latest = (
+          original: original,
+          content: effective.content,
+          tags: effective.tags,
+        );
+        if (key.target != null) break;
+      }
+      if (latest == null) return null;
+      // A covered chat can detach from live delivery. Reuse Home’s observer
+      // for the selected message without asking for more history.
+      final original = latest.original;
+      final live = ref.watch(
+        _messageLiveAuxProvider((
+          channelId: key.channel,
+          messageId: original.id,
+        )),
+      );
+      if (live.isEmpty) return latest;
+      final mutations = [
+        original,
+        for (final e in events.followedBy(live.values))
+          if (e.kind == EventKind.streamMessageEdit ||
+              e.kind == EventKind.deletion ||
+              e.kind == EventKind.nip29DeleteEvent)
+            e,
+      ];
+      final evidence = cachedEditAuthority(ref, mutations);
+      final resolved = timelineMutations(
+        mutations,
+        agentOwners: evidence.owners,
+        relayPubkey: evidence.relayKey,
+      );
+      if (resolved.deletedIds.contains(original.id)) return null;
+      final current = resolved.edits[original.id.toLowerCase()] ?? original;
+      if (current.content.trim().isEmpty || isQuietAgentMessage(current.tags)) {
+        return null;
+      }
+      return (original: original, content: current.content, tags: current.tags);
+    });
+
+// The Messages drill-down previews the activity already on this device. Only
+// Home initiates the additional history requests used by its richer recaps.
+final channelThreadPreviewSnapshotProvider = Provider.autoDispose.family((
+  ref,
+  String channelId,
+) {
+  final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
+  final events = _watchSnapshot(ref, snapshot);
   final byId = {for (final event in events) event.id: event};
   final aux = <String, List<NostrEvent>>{};
   final deletions = <NostrEvent>[];

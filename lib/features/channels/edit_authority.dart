@@ -48,6 +48,20 @@ EditAuthority useEditAuthority(WidgetRef ref, List<NostrEvent> events) {
   );
 }
 
+/// Passive previews use only evidence already available on this device.
+EditAuthority cachedEditAuthority(Ref ref, List<NostrEvent> events) {
+  final needs = editAuthorityNeeds(events);
+  return (
+    owners: needs.owners.isEmpty
+        ? const <String, String>{}
+        : ref.watch(_editOwnersProvider(needs.owners.join(','))),
+    relayKey: needs.relayKey
+        ? ref.watch(_learnedRelayKeyProvider).value ??
+              ref.watch(savedRelayAuthorProvider).value
+        : null,
+  );
+}
+
 /// [useEditAuthority] for code that formats once, such as a notifier or an
 /// action handler: reads the evidence held now through [read] (`ref.read`),
 /// requests missing profiles without waiting for them, and starts no relay

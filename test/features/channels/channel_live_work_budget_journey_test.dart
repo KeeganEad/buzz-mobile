@@ -1,4 +1,3 @@
-import 'package:buzz/features/activity/solo_activity_message.dart';
 import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'dart:convert';
 
@@ -63,43 +62,71 @@ typedef _BurstCase = ({
 });
 
 void main() {
-  test('Solo Activity only publishes when its displayed message changes', () {
-    final events = ValueNotifier<List<NostrEvent>>([]);
-    addTearDown(events.dispose);
-    final messages = meMessagesProvider(_channelId);
-    final scope = ProviderContainer.test(
-      overrides: [
-        messages.overrideWithBuild((ref, notifier) => AsyncData(events.value)),
-      ],
-    );
-    final updates = <String?>[];
-    final preview = soloActivityMessageProvider((
-      channel: _channelId,
-      target: null,
-      viewer: 'self',
-    ));
-    scope.listen(preview, (_, next) => updates.add(next?.id));
-    NostrEvent event(String id, int at) => NostrEvent(
-      id: id,
-      kind: 9,
-      pubkey: 'agent',
-      content: 'Preview',
-      createdAt: at,
-      tags: const [],
-      sig: '',
-    );
-    final latest = event('latest', 100);
-    void publish(List<NostrEvent> batch) {
-      events.value = batch;
-      scope.invalidate(messages);
-      scope.read(preview);
-    }
-
-    publish([latest]);
-    publish([latest, for (var i = 0; i < 50; i++) event('old-$i', i)]);
-    publish([latest, event('new', 101)]);
-    expect(updates, ['latest', 'new']);
-  });
+  testWidgets(
+    'Solo previews never open timelines and only publish changed messages',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final relay = FakeRelay();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            appLifecycleProvider.overrideWith(_Resumed.new),
+          ],
+          child: const SizedBox(),
+        ),
+      );
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(SizedBox)),
+      );
+      scope.read(relaySessionProvider);
+      await tester.pumpAndSettle();
+      final queries = relay.queries.length;
+      final live = relay.liveFilters.length;
+      final updates = <String?>[];
+      for (final id in [_channelId, _otherChannelId, 'third']) {
+        final preview = soloPreviewProvider((
+          channel: id,
+          target: null,
+          viewer: 'self',
+          personal: true,
+        ));
+        scope.listen(preview, (_, next) => updates.add(next?.original.id));
+        expect(scope.read(preview), isNull);
+        expect(scope.exists(meMessagesProvider(id)), isFalse);
+      }
+      await tester.pumpAndSettle();
+      expect(relay.queries.length, queries);
+      expect(relay.liveFilters.length, live);
+      final snapshot = scope.read(personalTimelineSnapshotProvider(_channelId));
+      NostrEvent event(String id, int ms) => NostrEvent(
+        id: id,
+        kind: 9,
+        pubkey: 'agent',
+        content: 'Preview',
+        createdAt: 100,
+        tags: [
+          ['ms', '$ms'],
+        ],
+        sig: '',
+      );
+      final latest = event('latest', 900);
+      snapshot.value = [event('early', 100), latest];
+      await tester.pumpAndSettle();
+      snapshot.value = [
+        for (var i = 0; i < 50; i++) event('old-$i', i),
+        latest,
+      ];
+      await tester.pumpAndSettle();
+      snapshot.value = [latest, event('new', 901)];
+      await tester.pumpAndSettle();
+      expect(updates, ['latest', 'new']);
+      expect(
+        scope.read(channelTimelineSnapshotProvider(_channelId)).value,
+        isEmpty,
+      );
+    },
+  );
 
   testWidgets(
     'loaded links and batched misses keep their bylines across scroll and reconnect',
