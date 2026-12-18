@@ -31,15 +31,17 @@ extension _RelaySessionDiagnostics on RelaySessionNotifier {
   /// long it was. A rate-limited answer to one request holds every later
   /// one back, and their own durations start only after this wait.
   ///
-  /// A wait that spans a move to the background measured the time away, and
-  /// one that outlives the session or its community belongs to no one:
-  /// neither is counted.
+  /// A wait that starts in the background or spans a move to it measured the
+  /// time away, and one that outlives the session or its community belongs to
+  /// no one: none of these is counted.
   Future<void> _hold(NetworkEndpoint held) async {
     final since = _elapsed();
     final context = _contextGeneration;
     final pauses = _pauses;
+    final away = backgrounded;
     await _rateLimitGate.wait();
-    if (_disposed || context != _contextGeneration || pauses != _pauses) return;
+    if (_disposed || away) return;
+    if (context != _contextGeneration || pauses != _pauses) return;
     _noteNetwork(held, duration: _elapsed() - since);
   }
 

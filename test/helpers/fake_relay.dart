@@ -87,6 +87,8 @@ class FakeRelay {
       response.headers['content-type'],
     ),
     snapshotDecoder: (input) async => validateReadStateSnapshot(input),
+    // The gate's timer runs on the test's clock, so its window must too.
+    rateLimitGate: RelayRateLimitGate(now: () => clock.now()),
     now: _now,
     elapsed:
         _elapsed ??

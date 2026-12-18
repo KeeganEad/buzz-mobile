@@ -169,7 +169,8 @@ void main() {
     ]);
     expect(s.counts.breadcrumbs, hasLength(4));
 
-    // A wait that spans a move to the background measured the time away.
+    // A wait that spans a move to the background, or starts after one,
+    // measured the time away.
     s.counts.clear();
     s.relay.refuseReq(
       (f) => (f['kinds'] as List).contains(5),
@@ -179,9 +180,11 @@ void main() {
     s.settle();
     s.run(() => s.session.publish(s.relay.sign(kind: 1, tags: const [])));
     s.session.onAppPaused();
+    s.run(() => s.session.publish(s.relay.sign(kind: 1, tags: const [])));
     s.settle(const Duration(seconds: 2));
     expect(s.counts.outcomes, [
       (_query, NetworkFailure.rateLimited),
+      (_publish, null),
       (_publish, null),
     ]);
   });

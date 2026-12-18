@@ -96,8 +96,9 @@ enum NetworkEndpoint {
   /// timed from when the publish was ready until it could go.
   relayPublishHeld,
 
-  /// A request for stored events, or live subscriptions being opened again,
-  /// held back the same way.
+  /// A request for stored events, or a batch of live subscriptions being
+  /// opened again, held back the same way. One wait is one count, however
+  /// many subscriptions the batch holds.
   relayReadHeld,
 
   /// Opening a channel: timed from subscribing to its live events to its
