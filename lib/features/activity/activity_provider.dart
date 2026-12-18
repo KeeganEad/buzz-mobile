@@ -706,7 +706,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// past what its own query read: older than its last page that loaded, or
   /// any when even its first page failed. Each keeps no more rows than its
   /// own limit allows, counting what [next] loaded that it would return
-  /// too, so failing again and again never grows the feed. The result
+  /// too, so failing again and again never grows the feed. A row the channel
+  /// list saw deleted fills no place, since the Inbox hides it. The result
   /// reports the read incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final reads = _reads[next];
@@ -723,11 +724,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       for (final item in shown.all)
         if (!loadedIds.contains(item.id) && !reached(item)) item,
     ];
+    final channels = ref.read(channelsProvider.notifier);
     final keptIds = <String>{};
     for (final source in reads.failed) {
       final window = [
         for (final item in [...next.all, ...missed])
-          if (supplies(source, item)) item,
+          if (supplies(source, item) &&
+              !channels.isUnreadDeleted(item.id, channelId: item.channelId))
+            item,
       ]..sort(_feedOrder);
       keptIds.addAll([
         for (final item in window.take(reads.limits[source]))
