@@ -27,6 +27,7 @@ import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import '../../shared/widgets/navigation_backdrop.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import 'media_viewer_hero.dart';
 
@@ -600,10 +601,12 @@ class MediaImageViewerPage extends HookConsumerWidget {
                               double? decodeWidth, {
                               Key? key,
                               required ImageErrorWidgetBuilder errorBuilder,
+                              ImageFrameBuilder? frameBuilder,
                             }) => MediaImage(
                               key: key,
                               url: image.url,
                               decodeWidth: decodeWidth,
+                              frameBuilder: frameBuilder,
                               variant: decodeWidth == null
                                   ? null
                                   : MediaVariant.covering(
@@ -670,6 +673,27 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                           key: ValueKey(
                                             'message-media-image-viewer-image:$index',
                                           ),
+                                          // The timeline's copy stays under
+                                          // the original until it paints, so
+                                          // a slow original never blanks the
+                                          // photo, even when that copy is
+                                          // still on its way.
+                                          frameBuilder: upgraded
+                                              ? (_, child, frame, _) =>
+                                                    frame != null
+                                                    ? child
+                                                    : Stack(
+                                                        fit: StackFit.expand,
+                                                        children: [
+                                                          viewerImage(
+                                                            preview,
+                                                            errorBuilder:
+                                                                failure,
+                                                          ),
+                                                          child,
+                                                        ],
+                                                      )
+                                              : null,
                                           errorBuilder: upgraded
                                               ? (_, _, _) {
                                                   dropFailedUpgrade(index);
@@ -781,6 +805,23 @@ class MediaImageViewerPage extends HookConsumerWidget {
                         ),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            if (images[currentIndex.value].previewDecodeWidth != null &&
+                fullResolutionIndices.value.contains(currentIndex.value))
+              Positioned(
+                top: inRail ? 0 : MediaQuery.paddingOf(context).top,
+                left: 0,
+                right: 0,
+                child: Opacity(
+                  opacity: chromeOpacity,
+                  child: _FullResolutionLoadingBar(
+                    key: ValueKey(
+                      'message-media-image-viewer-original-progress:'
+                      '${currentIndex.value}',
+                    ),
+                    url: images[currentIndex.value].url,
                   ),
                 ),
               ),

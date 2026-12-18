@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/message_content.dart';
@@ -273,6 +274,111 @@ void main() {
       expect(requests.where((request) => request == url), hasLength(2));
     },
   );
+
+  testWidgets('a pinch keeps the medium copy on screen, even one that '
+      'arrives late, with a progress bar until the original shows', (
+    tester,
+  ) async {
+    final url = '$_base/media/${'ef' * 32}.png';
+    final bytes = base64Decode(mediaCodecFixtures['png']!);
+    final original = StreamController<List<int>>();
+    final medium = Completer<List<int>>();
+    final requests = <String>[];
+    final client = MockClient.streaming((request, _) async {
+      requests.add(request.url.toString());
+      if (request.url.toString() != url) {
+        return http.StreamedResponse(Stream.fromFuture(medium.future), 200);
+      }
+      return http.StreamedResponse(
+        original.stream,
+        200,
+        contentLength: bytes.length,
+      );
+    });
+    await tester.pumpWidget(
+      _app(
+        '![photo]($url)',
+        tags: [
+          ['imeta', 'url $url', 'm image/png', 'dim 4000x3000', 'alt Photo'],
+        ],
+        overrides: [
+          mediaHttpClientProvider.overrideWithValue(client),
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(baseUrl: _base, nsec: null),
+          ),
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(requests, [url.replaceFirst('.png', '.medium.webp')]);
+
+    // Opened before the medium copy arrives.
+    await tester.tap(find.byKey(ValueKey('message-media-image-preview:$url')));
+    final progress = find.bySemanticsLabel('Loading full resolution');
+    Future<void> waitFor(bool Function() done, String what) async {
+      for (var attempt = 0; attempt < 200; attempt++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        if (done()) return;
+      }
+      fail('Viewer never showed $what');
+    }
+
+    final viewerImage = find.byKey(
+      const ValueKey('message-media-image-viewer-image:0'),
+    );
+    await waitFor(() => viewerImage.evaluate().isNotEmpty, 'the viewer');
+    await tester.pumpAndSettle();
+    final center = tester.getCenter(viewerImage);
+    final left = await tester.startGesture(center - const Offset(30, 0));
+    final right = await tester.startGesture(center + const Offset(30, 0));
+    for (var step = 1; step <= 8; step++) {
+      await left.moveTo(center - Offset(30.0 + step * 20, 0));
+      await right.moveTo(center + Offset(30.0 + step * 20, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await left.up();
+    await right.up();
+    await waitFor(
+      () => requests.contains(url) && progress.evaluate().isNotEmpty,
+      'the original loading',
+    );
+    medium.complete(bytes);
+    final painted = find.descendant(
+      of: find.byKey(const ValueKey('message-media-image-viewer-gesture:0')),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is RawImage && widget.image != null,
+      ),
+    );
+    await waitFor(
+      () => painted.evaluate().isNotEmpty,
+      'the medium copy while the original loads',
+    );
+    final half = bytes.length ~/ 2;
+    original.add(bytes.sublist(0, half));
+    await waitFor(
+      () =>
+          tester
+              .widget<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator),
+              )
+              .value ==
+          half / bytes.length,
+      'half the original downloaded',
+    );
+
+    original.add(bytes.sublist(half));
+    unawaited(original.close());
+    await waitFor(
+      () =>
+          tester.widget<MediaImage>(viewerImage).decodeWidth == null &&
+          progress.evaluate().isEmpty,
+      'the original without a progress bar',
+    );
+    expect(requests.where((request) => request == url), hasLength(1));
+  });
 
   for (final title in ['(Video title)', r'"A \"preview\""']) {
     for (final item in [
