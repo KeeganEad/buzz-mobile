@@ -309,6 +309,213 @@ void main() {
     expect(pauses, greaterThanOrEqualTo(12));
   });
 
+  test('after a restart, a failed check of a replaced list leaves the channel '
+      'unjoined', () async {
+    // A cold start knows no memo and no membership: A's handoff still names
+    // the viewer, B's newer list doesn't, and the check of B fails.
+    late FakeRelay relayAtStart;
+    await start(() {
+      relayAtStart = relay;
+      relay.failQuery(
+        (filter) =>
+            filter.containsKey('#d') &&
+            !filter.containsKey('#p') &&
+            ((filter['kinds'] as List?)?.contains(39002) ?? false),
+      );
+      return [
+        list(nostr.Keys.generate(), 400, [teammates[0]]),
+        list(authorityA, 200, [teammates[0]], authority: 'b' * 64),
+        list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
+      ];
+    });
+    expect(identical(relayAtStart, relay), isTrue);
+    expect(
+      (await listed())?.isMember ?? false,
+      isFalse,
+      reason: 'a failed check never makes a channel joined',
+    );
+  });
+
+  test('a join whose own `#p` answer is a handoff to no authority downloads '
+      'it once', () async {
+    late NostrEvent handoff;
+    await start(
+      () => [
+        handoff = list(authorityA, 100, [teammates[0]], authority: 'none'),
+      ],
+    );
+    await listed();
+    relay.queries.clear();
+    await expectLater(
+      container.read(channelActionsProvider).recheckJoin(_channel),
+      throwsA(isA<ChannelJoinUnconfirmed>()),
+    );
+    final reads = [
+      for (final filters in relay.queries)
+        for (final filter in filters)
+          if ((filter['kinds'] as List?)?.contains(39002) ?? false) filter,
+    ];
+    expect(reads.where((f) => !f.containsKey('#p')), isEmpty);
+    final byViewer = reads.where((f) => f.containsKey('#p')).toList();
+    expect(byViewer.length, greaterThan(1), reason: 'every attempt ran');
+    expect(
+      byViewer.skip(1).map((f) => f['since']),
+      everyElement(handoff.createdAt + 1),
+    );
+  });
+
+  test('after a restart, a replaced list a replica found is not asked about '
+      'again', () async {
+    await start(
+      () => [
+        list(nostr.Keys.generate(), 400, [teammates[0]]),
+        list(owner, 200, [teammates[0]], authority: authorityA.public),
+        list(
+          authorityA,
+          100,
+          [teammates[0]],
+          withMe: false,
+          authority: authorityA.public,
+        ),
+      ],
+    );
+    expect((await listed())?.isMember ?? false, isFalse);
+    relay.queries.clear();
+    await container.read(channelsProvider.notifier).refresh();
+    expect((await listed())?.isMember ?? false, isFalse);
+    expect(listReadsByChannel(), isEmpty);
+  });
+
+  test('a handoff to no authority replaces the list for good: the next '
+      'refresh asks nothing', () async {
+    final authorityB = nostr.Keys.generate();
+    await start(
+      () => [
+        list(authorityA, 200, [teammates[0]], authority: authorityB.public),
+      ],
+    );
+    expect((await listed())?.isMember, isTrue);
+    // B hands the channel back to no authority without the viewer; the
+    // relay's own list is kept from them.
+    relay.seed([
+      list(authorityB, 100, [teammates[0]], withMe: false, authority: 'none'),
+    ]);
+    await container.read(channelsProvider.notifier).refresh();
+    expect((await listed())?.isMember ?? false, isFalse);
+
+    relay.queries.clear();
+    await container.read(channelsProvider.notifier).refresh();
+    expect((await listed())?.isMember ?? false, isFalse);
+    expect(listReadsByChannel(), isEmpty, reason: "A isn't checked again");
+  });
+
+  test('an unconfirmed channel keeps the roster and row it had', () async {
+    await start(
+      () => [
+        list(authorityA, 300, [teammates[0]], authority: 'b' * 64),
+      ],
+    );
+    final notifier = container.read(channelsProvider.notifier);
+    final before = await listed();
+    expect(before?.isMember, isTrue);
+    final roster = [
+      for (final member in notifier.cachedMembersForChannel(_channel))
+        member.pubkey,
+    ];
+
+    // A's newer handoff names other members; B's list since leaves the
+    // viewer out; the check of B fails; and this read brings no metadata.
+    relay
+      ..stored.removeWhere((event) => event.kind == 39000)
+      ..seed([
+        list(authorityA, 200, [
+          teammates[1],
+          teammates[2],
+        ], authority: 'b' * 64),
+        list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
+      ])
+      ..failQuery(
+        (filter) =>
+            filter.containsKey('#d') &&
+            !filter.containsKey('#p') &&
+            ((filter['kinds'] as List?)?.contains(39002) ?? false),
+      );
+    await notifier.refresh();
+
+    final after = await listed();
+    expect(after?.isMember, isTrue, reason: 'the row stays');
+    expect(after?.memberCount, before?.memberCount);
+    expect([
+      for (final member in notifier.cachedMembersForChannel(_channel))
+        member.pubkey,
+    ], roster);
+  });
+
+  test('after a restart, an unconfirmed channel keeps its saved row and count '
+      'and installs no roster', () async {
+    await start(
+      () => [
+        list(authorityA, 300, [teammates[0]], authority: 'b' * 64),
+      ],
+    );
+    final before = await listed();
+    expect(before?.isMember, isTrue);
+    await pumpEventQueue();
+
+    // Restart: a new process (relay session and container) restores the
+    // saved list, rows but no rosters, with the same identity.
+    container.dispose();
+    final next = FakeRelay(keys: relay.keys, membershipAuthority: true)
+      ..seed(relay.stored)
+      ..seed([
+        list(authorityA, 200, [
+          teammates[1],
+          teammates[2],
+        ], authority: 'b' * 64),
+        list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
+      ])
+      ..failQuery(
+        (filter) =>
+            filter.containsKey('#d') &&
+            !filter.containsKey('#p') &&
+            ((filter['kinds'] as List?)?.contains(39002) ?? false),
+      );
+    final restarted = ProviderContainer(
+      overrides: [
+        ...next.overrides,
+        savedPrefsProvider.overrideWithValue(
+          await SharedPreferences.getInstance(),
+        ),
+        savedMessageScopeProvider.overrideWithValue(_scope),
+        savedMessageStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(restarted.dispose);
+    restarted.listen(channelsProvider, (_, _) {});
+    await restarted.read(channelsProvider.future);
+    await restarted.read(channelsProvider.notifier).refresh();
+    await pumpEventQueue();
+    final after = (await restarted.read(
+      channelsProvider.future,
+    )).where((c) => c.id == _channel).firstOrNull;
+    expect(
+      next.queries
+          .expand((f) => f)
+          .where((f) => f.containsKey('#d') && !f.containsKey('#p')),
+      isNotEmpty,
+      reason: 'the check ran and failed',
+    );
+    expect(after?.isMember, isTrue);
+    expect(after?.memberCount, before?.memberCount);
+    expect(
+      restarted
+          .read(channelsProvider.notifier)
+          .cachedMembersForChannel(_channel),
+      isEmpty,
+      reason: "the old list's roster isn't installed",
+    );
+  });
+
   test('a writer check that fails after a replica found the list replaced '
       'keeps the channel and its saved messages', () async {
     await start(
@@ -423,9 +630,11 @@ void main() {
             filter,
     ];
     expect(byViewer.length, greaterThan(1), reason: 'every attempt ran');
+    // The relay's own list after a handoff to `none` is dated at least a
+    // second later, so the reads start past the handoff itself.
     expect(
       byViewer.skip(1).map((f) => f['since']),
-      everyElement(handoff.createdAt),
+      everyElement(handoff.createdAt + 1),
     );
   });
 

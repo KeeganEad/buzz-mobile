@@ -40,11 +40,20 @@ class MembershipAuthoritySupport extends Notifier<bool?> {
   bool _lookedUp = false;
 
   /// Asks [fetch] for the relay's NIP-11 document once, ever, while support is
-  /// unknown. Reopening settings asks nothing more.
+  /// unknown. Reopening settings asks nothing more. Its answer only fills in
+  /// an unknown: a document profile discovery read meanwhile (a newer
+  /// connection's, say) is not overwritten by this older request.
   void lookUpOnce(Future<Object?> Function() fetch) {
     if (_lookedUp || state != null) return;
     _lookedUp = true;
-    fetch().then(update, onError: (_) => markUnreadable());
+    fetch().then(
+      (document) {
+        if (state == null) update(document);
+      },
+      onError: (Object _) {
+        markUnreadable();
+      },
+    );
   }
 }
 
@@ -113,56 +122,108 @@ typedef MemberListQuery =
 /// What [readNewestMemberLists] found, and which channels it couldn't ask.
 typedef NewestMemberLists = ({List<NostrEvent> lists, Set<String> failed});
 
-/// The lists that count for [pubkey] among [named], lists that name them (a
-/// `#p` read): the newest per channel ([pickMemberLists]), with each one that
-/// [mayBeSuperseded] checked against the channel's newest list, which
-/// [fetchNewest] reads by `d`. A channel whose newest list is another list
-/// that leaves [pubkey] out is dropped, and [onReplaced] hears which `#p` list
-/// was replaced, or [onKept] that it still counts; that newest list's tags are
-/// scanned with [listNames], drawing on [budget]. When the newest is the `#p`
-/// list itself, nothing is scanned. A `#p` list in [knownReplaced] is dropped
-/// without asking again unless [recheckKnown] (the writer's read, which checks
-/// every one). A channel [fetchNewest] couldn't ask about keeps its `#p` list,
-/// unless that list was already found replaced: a failed check never brings a
-/// confirmed removal back.
-Future<List<NostrEvent>> confirmMemberLists(
+/// What [checkMembership] found for a channel.
+enum Membership {
+  /// The channel's newest list names the reader.
+  joined,
+
+  /// The channel's newest list leaves the reader out, or is a handoff to
+  /// `none`, which grants nothing.
+  removed,
+
+  /// The check failed. It decides nothing: the caller keeps what it knew.
+  unconfirmed,
+}
+
+/// One channel's result from [checkMembership]: [candidate] is the list that
+/// named the reader (from a `#p` read), [winner] the channel's newest list as
+/// far as the check saw (a handoff to `none` included; [candidate] itself when
+/// nothing newer was asked or found).
+typedef MembershipCheck = ({
+  Membership membership,
+  NostrEvent candidate,
+  NostrEvent winner,
+});
+
+/// Whether [a] is a newer kind:39002 than [b] by NIP-01: the later
+/// `created_at`, then the lower id.
+bool isNewerMemberList(NostrEvent a, NostrEvent b) => _newer(a, b);
+
+/// The one membership check, for the channel list and for Join.
+///
+/// [named] are lists that name [pubkey] (a `#p` read). For each channel, its
+/// newest is the candidate. A handoff to `none` is [Membership.removed] as it
+/// stands. A list in [lost] (one an earlier check found replaced) is removed
+/// without asking again. A list that [mayBeSuperseded] is checked against the
+/// channel's newest list, which [fetchNewest] reads by `d`: joined when that is
+/// the candidate or names [pubkey] (scanned with [listNames], drawing on
+/// [budget]), removed when it leaves [pubkey] out or hands back to `none`, and
+/// unconfirmed when the read failed. Any other list is joined.
+Future<Map<String, MembershipCheck>> checkMembership(
   Iterable<NostrEvent> named,
   String pubkey, {
   required Future<NewestMemberLists> Function(Set<String> channelIds)
   fetchNewest,
   required TagBudget budget,
-  Set<String> knownReplaced = const {},
-  bool recheckKnown = false,
-  void Function(String channelId, String listId)? onReplaced,
-  void Function(String channelId)? onKept,
+  Set<String> lost = const {},
 }) async {
-  final picked = [
-    for (final list in pickMemberLists(named))
-      if (recheckKnown || !knownReplaced.contains(list.id)) list,
-  ];
-  final candidates = {
-    for (final list in picked)
-      if (mayBeSuperseded(list)) ?list.getTagValue('d'): list,
-  };
-  if (candidates.isEmpty) return picked;
-  final newest = await fetchNewest(candidates.keys.toSet());
-  final kept = <NostrEvent>[];
-  for (final list in pickMemberLists([...picked, ...newest.lists])) {
+  final newestNamed = <String, NostrEvent>{};
+  for (final list in named) {
     final channelId = list.getTagValue('d');
-    final candidate = candidates[channelId];
-    if (candidate == null) {
-      kept.add(list);
-    } else if (newest.failed.contains(channelId)) {
-      if (!knownReplaced.contains(candidate.id)) kept.add(candidate);
-    } else if (candidate.id == list.id ||
-        await listNames(list, pubkey, budget)) {
-      kept.add(list);
-      onKept?.call(channelId!);
+    if (list.kind != 39002 || channelId == null) continue;
+    final current = newestNamed[channelId];
+    if (current == null || _newer(list, current)) newestNamed[channelId] = list;
+  }
+  final checks = <String, MembershipCheck>{};
+  final ask = <String>{};
+  for (final MapEntry(key: channelId, value: candidate)
+      in newestNamed.entries) {
+    MembershipCheck settle(Membership membership) =>
+        (membership: membership, candidate: candidate, winner: candidate);
+    if (candidate.membershipAuthority == 'none' ||
+        lost.contains(candidate.id)) {
+      checks[channelId] = settle(Membership.removed);
+    } else if (mayBeSuperseded(candidate)) {
+      ask.add(channelId);
     } else {
-      onReplaced?.call(channelId!, candidate.id);
+      checks[channelId] = settle(Membership.joined);
     }
   }
-  return kept;
+  if (ask.isEmpty) return checks;
+  final newest = await fetchNewest(ask);
+  // The reply's newest list per channel, in one pass.
+  final newestById = <String, NostrEvent>{};
+  for (final list in newest.lists) {
+    final channelId = list.getTagValue('d');
+    if (list.kind != 39002 || channelId == null) continue;
+    final current = newestById[channelId];
+    if (current == null || _newer(list, current)) newestById[channelId] = list;
+  }
+  for (final channelId in ask) {
+    final candidate = newestNamed[channelId]!;
+    if (newest.failed.contains(channelId)) {
+      checks[channelId] = (
+        membership: Membership.unconfirmed,
+        candidate: candidate,
+        winner: candidate,
+      );
+      continue;
+    }
+    final replied = newestById[channelId];
+    final winner = replied != null && _newer(replied, candidate)
+        ? replied
+        : candidate;
+    final joined =
+        winner.id == candidate.id ||
+        (winner.membershipAuthority != 'none' &&
+            await listNames(winner, pubkey, budget));
+    checks[channelId] = (
+      membership: joined ? Membership.joined : Membership.removed,
+      candidate: candidate,
+      winner: winner,
+    );
+  }
+  return checks;
 }
 
 /// Each of [channelIds]' newest kind:39002, whoever signed it, read by `d`.

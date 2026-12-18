@@ -98,8 +98,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   // This client's own confirmed joins and removals that replicas may lag.
   final Set<String> _confirmedJoins = {}, _confirmedRemovals = {};
 
-  /// Per channel, the `#p` member list the writer found a newer list replaces.
+  /// Per channel, the `#p` member list a check found a newer list replaces.
   final Map<String, String> _replacedMemberLists = {};
+
+  /// Whether the last membership read left some channel unchecked.
+  bool _membershipReadIncomplete = false;
+
+  /// Channels the last membership read kept joined without confirming.
+  final Set<String> _unconfirmedMemberships = {};
   // Refused for good, so left alone until the next connection.
   final Set<String> _refusedLiveChunks = {};
   String? _subscriptionRelayBaseUrl;
@@ -562,6 +568,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }());
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
+    _keepUnconfirmedRosters(rosters);
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
     _hasAuthoritativeMemberships = true;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
@@ -589,6 +596,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       channels.add(channel);
     }
 
+    _keepUnconfirmedRows(channels);
     for (var i = 0; i < channels.length; i++) {
       final count = rosters.memberCounts[channels[i].id];
       if (count != null) {
@@ -701,8 +709,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _needsSnapshotRevalidation =
         latestEvents == null ||
         (!fetchLastMessage && _needsSnapshotRevalidation);
-    if (latestEvents == null) _listReadRetry.schedule(_readListIfChanged);
-    if (hiddenDmIds != null) {
+    if (latestEvents == null || _membershipReadIncomplete) {
+      _listReadRetry.schedule(_readListIfChanged);
+    }
+    // A membership read that left a channel unchecked kept its previous state
+    // and is incomplete, like a missing hidden-DM answer: retried.
+    if (hiddenDmIds != null && !_membershipReadIncomplete) {
       _channelListChangesRead = max(_channelListChangesRead, listChanges);
     } else {
       _channelListChanges++;

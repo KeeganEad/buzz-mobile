@@ -299,77 +299,112 @@ void main() {
     },
   );
 
-  group('confirming lists that name the reader', () {
+  group('the membership check', () {
     final budget = TagBudget(slice: 100, pause: () async {});
-
-    test('the writer rechecks a known replaced list; a failed check never '
-        'brings it back, a passed one forgets it', () async {
-      final kept = <String>[];
-      Future<List<NostrEvent>> confirm(NewestMemberLists answer) =>
-          confirmMemberLists(
-            [
-              roster('c0', 'old', by: 'owner'),
-              roster('c1', 'fresh', by: 'owner'),
-            ],
-            'me',
-            fetchNewest: (ids) async => answer,
-            budget: budget,
-            knownReplaced: {'old'},
-            recheckKnown: true,
-            onKept: kept.add,
-          );
-      final failed = await confirm((lists: const [], failed: {'c0', 'c1'}));
-      expect(failed.map((l) => l.id), ['fresh']);
-      final passed = await confirm((
-        lists: const <NostrEvent>[],
-        failed: const <String>{},
-      ));
-      expect(passed.map((l) => l.id), ['old', 'fresh']);
-      expect(kept, ['c0', 'c1']);
-    });
-
-    test('a known replaced list is dropped without asking', () async {
-      var asked = 0;
-      final kept = await confirmMemberLists(
-        [roster('c0', 'old', by: 'owner')],
-        'me',
-        fetchNewest: (ids) async {
-          asked++;
-          return (lists: const <NostrEvent>[], failed: const <String>{});
-        },
-        budget: budget,
-        knownReplaced: {'old'},
-      );
-      expect(kept, isEmpty);
-      expect(asked, 0);
-    });
-
-    test(
-      'a replaced list is reported; a failed check keeps the list',
-      () async {
-        final replaced = <String, String>{};
-        final newer = NostrEvent(
-          id: 'new',
-          pubkey: 'next',
-          createdAt: 5,
-          kind: 39002,
-          tags: [
-            ['d', 'c0'],
-          ],
-          content: '',
-          sig: '',
-        );
-        final kept = await confirmMemberLists(
-          [roster('c0', 'old', by: 'owner'), roster('c1', 'kept', by: 'owner')],
-          'me',
-          fetchNewest: (ids) async => (lists: [newer], failed: {'c1'}),
-          budget: budget,
-          onReplaced: (channel, list) => replaced[channel] = list,
-        );
-        expect(kept.map((l) => l.id), ['kept']);
-        expect(replaced, {'c0': 'old'});
-      },
+    NostrEvent list(
+      String channel,
+      String id, {
+      int at = 1,
+      required String by,
+      String? authority,
+      bool withMe = true,
+    }) => NostrEvent(
+      id: id,
+      pubkey: by,
+      createdAt: at,
+      kind: 39002,
+      tags: [
+        ['d', channel],
+        if (authority != null) ['membership_authority', authority],
+        if (withMe) ['p', 'me'],
+      ],
+      content: '',
+      sig: '',
     );
+    Future<Map<String, MembershipCheck>> check(
+      List<NostrEvent> named,
+      NewestMemberLists answer, {
+      Set<String> lost = const {},
+      void Function(Set<String> ids)? asked,
+    }) => checkMembership(
+      named,
+      'me',
+      fetchNewest: (ids) async {
+        asked?.call(ids);
+        return answer;
+      },
+      budget: budget,
+      lost: lost,
+    );
+    const nothing = (lists: <NostrEvent>[], failed: <String>{});
+
+    test('ordinary lists are joined without a second look', () async {
+      final asked = <String>{};
+      final checks = await check(
+        [
+          list('c0', 'relay', by: 'relay'),
+          list('c1', 'own', by: 'a', authority: 'a'),
+        ],
+        nothing,
+        asked: asked.addAll,
+      );
+      expect(asked, isEmpty);
+      expect(
+        checks.values.map((c) => c.membership),
+        everyElement(Membership.joined),
+      );
+    });
+
+    test('a handoff or upgrade list is checked: joined, removed or '
+        'unconfirmed', () async {
+      final newer = list('c1', 'b-new', at: 5, by: 'b', withMe: false);
+      final none = list(
+        'c2',
+        'none',
+        at: 5,
+        by: 'b',
+        authority: 'none',
+        withMe: false,
+      );
+      final checks = await check(
+        [
+          list('c0', 'up0', by: 'owner', authority: 'a'),
+          list('c1', 'up1', by: 'owner', authority: 'b'),
+          list('c2', 'up2', by: 'a', authority: 'b'),
+          list('c3', 'up3', by: 'owner', authority: 'a'),
+        ],
+        (lists: [newer, none], failed: {'c3'}),
+      );
+      expect(checks['c0']!.membership, Membership.joined);
+      expect(checks['c1']!.membership, Membership.removed);
+      expect(checks['c1']!.winner.id, 'b-new');
+      expect(checks['c2']!.membership, Membership.removed);
+      expect(
+        checks['c2']!.winner.id,
+        'none',
+        reason: 'the none winner is kept',
+      );
+      expect(checks['c3']!.membership, Membership.unconfirmed);
+      expect(checks['c3']!.candidate.id, 'up3');
+    });
+
+    test('a handoff to none from the #p read, or a list already lost, is '
+        'removed without asking', () async {
+      final asked = <String>{};
+      final checks = await check(
+        [
+          list('c0', 'none', by: 'a', authority: 'none'),
+          list('c1', 'old', by: 'owner', authority: 'a'),
+        ],
+        nothing,
+        lost: {'old'},
+        asked: asked.addAll,
+      );
+      expect(asked, isEmpty);
+      expect(checks['c0']!.membership, Membership.removed);
+      expect(checks['c0']!.winner.id, 'none');
+      expect(checks['c1']!.membership, Membership.removed);
+    });
   });
 
   test('a query that stops a read sends nothing after it', () async {
@@ -452,6 +487,35 @@ void main() {
       support.lookUpOnce(fetch);
       expect(fetches, 1);
     });
+
+    test(
+      "an older lookup's answer doesn't overwrite a newer document",
+      () async {
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final support = container.read(
+          membershipAuthoritySupportProvider(
+            Uri.parse('https://relay.example'),
+          ).notifier,
+        );
+        final old = Completer<Object?>();
+        support.lookUpOnce(() => old.future);
+        // Profile discovery on the new connection answers first.
+        support.update({
+          'supported_extensions': ['buzz-membership-authority'],
+        });
+        old.complete({'supported_extensions': <String>[]});
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          container.read(
+            membershipAuthoritySupportProvider(
+              Uri.parse('https://relay.example'),
+            ),
+          ),
+          isTrue,
+        );
+      },
+    );
 
     test('a lookup that fails counts as unsupported only while unknown', () {
       final container = ProviderContainer();

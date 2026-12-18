@@ -46,6 +46,45 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     _replacedMemberLists.clear();
   }
 
+  /// Gives each channel whose membership check failed the roster and count
+  /// it had, not the possibly older `#p` list it was listed by. With no roster
+  /// before (a cold start restores rows, not rosters) it gets none; its count
+  /// comes from its previous row either way.
+  void _keepUnconfirmedRosters(_Rosters rosters) {
+    if (_unconfirmedMemberships.isEmpty) return;
+    final previousRows = {
+      for (final channel in _listState.value ?? const <Channel>[])
+        channel.id: channel,
+    };
+    for (final channelId in _unconfirmedMemberships) {
+      final members = _memberSnapshotsByChannelId[channelId];
+      if (members == null) {
+        rosters.members.remove(channelId);
+      } else {
+        rosters.members[channelId] = members;
+      }
+      final previous = previousRows[channelId];
+      if (previous == null) {
+        rosters.memberCounts.remove(channelId);
+      } else {
+        rosters.memberCounts[channelId] = previous.memberCount;
+      }
+    }
+  }
+
+  /// Keeps the row a channel whose membership check failed had, when this
+  /// read brought no metadata for it, so it is neither dropped nor forgotten
+  /// by the saved list.
+  void _keepUnconfirmedRows(List<Channel> channels) {
+    final listed = {for (final channel in channels) channel.id};
+    for (final channel in _listState.value ?? const <Channel>[]) {
+      if (_unconfirmedMemberships.contains(channel.id) &&
+          !listed.contains(channel.id)) {
+        channels.add(channel);
+      }
+    }
+  }
+
   /// The current user's kind:39002 rosters for a list read: for each channel
   /// whose lists name the user, the one that counts ([pickMemberLists]).
   ///
@@ -71,35 +110,54 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     // The `#p` read returns only lists that name this user, so a newer list
     // that leaves them out can hide behind an older one that doesn't: an
     // owner's upgrade list or a handoff list stays served after the next
-    // authority publishes. [confirmMemberLists] checks just those channels'
-    // newest list by `d`; ordinary channels cost nothing more, and their
+    // authority publishes. [checkMembership] decides each channel: joined,
+    // removed or unconfirmed. Ordinary channels cost nothing more, and their
     // rosters are never scanned here.
     //
-    // A replica read skips a `#p` list the writer already found replaced for
-    // this account, relay and channel, so it doesn't hold up the others; the
-    // writer read checks every one again before anything is purged.
-    Future<List<NostrEvent>> read(bool strong) async => confirmMemberLists(
-      await _fenced(
-        fence,
-        _fetchChannelMemberships(session, pubkey, strong: strong),
-      ),
-      pubkey,
-      fetchNewest: (ids) =>
-          _fetchNewestMemberLists(session, fence, ids, strong: strong),
-      budget: TagBudget(
-        slice: debugRosterSlice,
-        pause: () => _fenced(fence, debugRosterPause()),
-      ),
-      knownReplaced: {..._replacedMemberLists.values},
-      recheckKnown: strong,
-      // Only the writer's answer changes the memo, both ways: a replica's
-      // newer list could be one the writer doesn't have yet, and a lagging
-      // replica's older list mustn't undo a removal the writer confirmed.
-      onReplaced: strong
-          ? (channelId, listId) => _replacedMemberLists[channelId] = listId
-          : null,
-      onKept: strong ? _replacedMemberLists.remove : null,
-    );
+    // A successful check that finds a `#p` list replaced remembers it for
+    // this account, relay and channel, so replica reads don't ask again and
+    // hold up the others; the writer read asks again before any purge. An
+    // unconfirmed channel keeps what this list knew before (listed if it was
+    // joined or its join was just confirmed), nothing is purged on its
+    // account, and the read is incomplete, so it is retried.
+    _membershipReadIncomplete = false;
+    Future<List<NostrEvent>> read(bool strong) async {
+      _unconfirmedMemberships.clear();
+      final checks = await checkMembership(
+        await _fenced(
+          fence,
+          _fetchChannelMemberships(session, pubkey, strong: strong),
+        ),
+        pubkey,
+        fetchNewest: (ids) =>
+            _fetchNewestMemberLists(session, fence, ids, strong: strong),
+        budget: TagBudget(
+          slice: debugRosterSlice,
+          pause: () => _fenced(fence, debugRosterPause()),
+        ),
+        lost: strong ? const {} : {..._replacedMemberLists.values},
+      );
+      final memberships = <NostrEvent>[];
+      for (final MapEntry(key: channelId, value: check) in checks.entries) {
+        switch (check.membership) {
+          case Membership.joined:
+            _replacedMemberLists.remove(channelId);
+            memberships.add(check.winner);
+          case Membership.removed:
+            _replacedMemberLists[channelId] = check.candidate.id;
+          case Membership.unconfirmed:
+            _membershipReadIncomplete = true;
+            if (previouslyJoined.contains(channelId) ||
+                _confirmedJoins.contains(channelId)) {
+              // Listed so its metadata is read, but published with the roster
+              // and row it had ([_keepUnconfirmedRosters], [_keepUnconfirmedRows]).
+              _unconfirmedMemberships.add(channelId);
+              memberships.add(check.candidate);
+            }
+        }
+      }
+      return memberships;
+    }
 
     Set<String> ids(List<NostrEvent> rosters) => rosters
         .map((event) => event.getTagValue('d'))
