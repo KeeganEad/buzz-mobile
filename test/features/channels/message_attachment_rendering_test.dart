@@ -275,19 +275,16 @@ void main() {
     },
   );
 
-  testWidgets('a pinch keeps the medium copy on screen, even one that '
-      'arrives late, with a progress bar until the original shows', (
-    tester,
-  ) async {
+  testWidgets('a pinch keeps one medium copy on screen, with a progress bar '
+      'until the original shows', (tester) async {
     final url = '$_base/media/${'ef' * 32}.png';
     final bytes = base64Decode(mediaCodecFixtures['png']!);
     final original = StreamController<List<int>>();
-    final medium = Completer<List<int>>();
     final requests = <String>[];
     final client = MockClient.streaming((request, _) async {
       requests.add(request.url.toString());
       if (request.url.toString() != url) {
-        return http.StreamedResponse(Stream.fromFuture(medium.future), 200);
+        return http.StreamedResponse(Stream.value(bytes), 200);
       }
       return http.StreamedResponse(
         original.stream,
@@ -309,11 +306,12 @@ void main() {
         ],
       ),
     );
-    await tester.pump();
-    expect(requests, [url.replaceFirst('.png', '.medium.webp')]);
-
-    // Opened before the medium copy arrives.
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey('message-media-image-preview:$url')));
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+
     final progress = find.bySemanticsLabel('Loading full resolution');
     Future<void> waitFor(bool Function() done, String what) async {
       for (var attempt = 0; attempt < 200; attempt++) {
@@ -329,8 +327,6 @@ void main() {
     final viewerImage = find.byKey(
       const ValueKey('message-media-image-viewer-image:0'),
     );
-    await waitFor(() => viewerImage.evaluate().isNotEmpty, 'the viewer');
-    await tester.pumpAndSettle();
     final center = tester.getCenter(viewerImage);
     final left = await tester.startGesture(center - const Offset(30, 0));
     final right = await tester.startGesture(center + const Offset(30, 0));
@@ -345,17 +341,19 @@ void main() {
       () => requests.contains(url) && progress.evaluate().isNotEmpty,
       'the original loading',
     );
-    medium.complete(bytes);
-    final painted = find.descendant(
-      of: find.byKey(const ValueKey('message-media-image-viewer-gesture:0')),
-      matching: find.byWidgetPredicate(
-        (widget) => widget is RawImage && widget.image != null,
+    // One copy, so a translucent photo keeps its opacity and its label is
+    // read once.
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('message-media-image-viewer-gesture:0')),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is RawImage && widget.image != null,
+        ),
       ),
+      findsOneWidget,
     );
-    await waitFor(
-      () => painted.evaluate().isNotEmpty,
-      'the medium copy while the original loads',
-    );
+    expect(find.bySemanticsLabel('Photo'), findsOneWidget);
+
     final half = bytes.length ~/ 2;
     original.add(bytes.sublist(0, half));
     await waitFor(

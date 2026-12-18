@@ -673,25 +673,21 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                           key: ValueKey(
                                             'message-media-image-viewer-image:$index',
                                           ),
-                                          // The timeline's copy stays under
-                                          // the original until it paints, so
-                                          // a slow original never blanks the
-                                          // photo, even when that copy is
-                                          // still on its way.
+                                          // The timeline's copy shows instead of
+                                          // the original until the original
+                                          // paints, so a slow original never
+                                          // blanks the photo. Only that copy:
+                                          // gapless playback keeps the old
+                                          // pixels in `child` too, and two
+                                          // copies would darken a translucent
+                                          // photo and read its label twice.
                                           frameBuilder: upgraded
                                               ? (_, child, frame, _) =>
                                                     frame != null
                                                     ? child
-                                                    : Stack(
-                                                        fit: StackFit.expand,
-                                                        children: [
-                                                          viewerImage(
-                                                            preview,
-                                                            errorBuilder:
-                                                                failure,
-                                                          ),
-                                                          child,
-                                                        ],
+                                                    : viewerImage(
+                                                        preview,
+                                                        errorBuilder: failure,
                                                       )
                                               : null,
                                           errorBuilder: upgraded
