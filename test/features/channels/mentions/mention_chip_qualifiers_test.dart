@@ -29,13 +29,29 @@ Map<String, String> _amongTheWholeRoster(
     ),
     ...chips,
   ]);
-  return {
+  final labels = {
     for (final chip in chips)
       if (sources.verifiedNames.containsKey(chip.pubkey.toLowerCase()))
         chip.pubkey.toLowerCase(): names.labelFor(chip.pubkey)
       else if (names.resolve(chip.pubkey)?.qualifier case final suffix?)
         chip.pubkey.toLowerCase(): '${chip.label} · $suffix',
   };
+  for (final person in chips) {
+    if (!sources.verifiedNames.containsKey(person.pubkey.toLowerCase())) {
+      continue;
+    }
+    for (final other in chips) {
+      final key = other.pubkey.toLowerCase();
+      if (sources.verifiedNames.containsKey(key)) continue;
+      if (names.labelFor(person.pubkey) == (labels[key] ?? other.label)) {
+        return {
+          for (final chip in chips)
+            chip.pubkey.toLowerCase(): names.labelFor(chip.pubkey),
+        };
+      }
+    }
+  }
+  return labels;
 }
 
 void main() {
@@ -50,6 +66,29 @@ void main() {
 
   test('chips are labelled among their namesakes as among the whole roster, '
       'for names the policy itself writes', () {
+    // Restored bindings lack the agent bit. Keep the roster's agent mark
+    // when its saved name matches the person's verified label.
+    final restored = [
+      MentionCandidate(pubkey: key(0), displayName: 'sam'),
+      MentionCandidate(pubkey: key(1), displayName: 'Sam Lee'),
+    ];
+    final roster = [member(0, 'sam'), member(1, 'Sam Lee', bot: true)];
+    for (final verified in [false, true]) {
+      final labels = mentionChipQualifiers(
+        sources: IdentityNameSources(
+          profiles: const {},
+          verifiedNames: {if (verified) key(0): 'Sam Lee'},
+        ),
+        members: roster,
+        userCache: const {},
+        agentOwners: const {},
+        chips: restored,
+      );
+      expect([
+        for (final chip in restored) labels[chip.pubkey] ?? chip.label,
+      ], verified ? ['Sam Lee', 'Sam Lee (agent)'] : ['sam', 'Sam Lee']);
+    }
+
     // Names that meet only after the policy has relabelled someone: an
     // owner prefix, the agent mark, and a key suffix typed as a name.
     final tails = [

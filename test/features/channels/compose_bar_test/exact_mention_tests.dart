@@ -739,10 +739,24 @@ void exactMentionTests() {
       expect(sent, [first, second]);
 
       // Existing and freshly picked chips use the same labels as the picker.
-      final preference = ProviderScope.containerOf(
+      final container = ProviderScope.containerOf(
         tester.element(find.byType(TextField)),
         listen: false,
-      ).read(showFullNamesProvider.notifier);
+      );
+      final preference = container.read(showFullNamesProvider.notifier);
+      void expectChip(String label) {
+        expect(find.text(label), findsOneWidget);
+        expect(
+          find.bySemanticsLabel(
+            RegExp(
+              'Mention: ${RegExp.escape(label)}'
+              r'(?=\s*Mention:|\s*$)',
+            ),
+          ),
+          findsOneWidget,
+        );
+      }
+
       for (final existingDraft in [true, false]) {
         await pick(tester, '@');
         await pick(tester, '@Scout @', last: true);
@@ -751,18 +765,8 @@ void exactMentionTests() {
           await tester.pumpAndSettle();
         }
         expect(controller.text, '@Scout @Scout ');
-        for (final label in ['Scout Lee', 'Scout']) {
-          expect(find.text(label), findsOneWidget);
-          expect(
-            find.bySemanticsLabel(
-              RegExp(
-                'Mention: $label'
-                r'(?=\s*Mention:|\s*$)',
-              ),
-            ),
-            findsOneWidget,
-          );
-        }
+        expectChip('Scout Lee');
+        expectChip('Scout');
         await tester.tap(find.byIcon(BuzzIcons.arrowUp));
         await tester.pumpAndSettle();
         expect(sentText, '@Scout ($first) @Scout ($second)');
@@ -803,6 +807,26 @@ void exactMentionTests() {
       await tester.pumpAndSettle();
       expect(sentText, '`ping @Scout now` @Scout');
       expect(sent, [second]);
+
+      // The retained second name now matches the first person's full name.
+      final cache = container.read(userCacheProvider.notifier);
+      cache.put(UserProfile(pubkey: second, displayName: 'Scout Lee'));
+      await tester.pumpAndSettle();
+      await pick(tester, '@');
+      await pick(tester, '@Scout @', last: true);
+      expect(controller.text, '@Scout @Scout Lee ');
+      cache.put(UserProfile(pubkey: second, displayName: 'Pat'));
+      await tester.pumpAndSettle();
+      expectChip('Scout Lee');
+      await preference.select(true);
+      await tester.pumpAndSettle();
+      expectChip('Scout Lee');
+      expectChip('Pat');
+      expect(controller.text, '@Scout @Scout Lee ');
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pumpAndSettle();
+      expect(sentText, '@Scout @Scout Lee');
+      expect(sent, [first, second]);
     },
   );
 

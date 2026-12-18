@@ -408,8 +408,8 @@ class _ChipNaming {
 }
 
 /// Verified chips follow the chooser's resolved label. Other chips keep
-/// the picked name plus the chooser's short key suffix when needed
-/// (`Sam · a1b2`). The comparison context [context] names the chips as
+/// the picked name plus a short key suffix unless that would duplicate
+/// a verified label. The comparison context [context] names the chips as
 /// the channel's members and the chips together would, so a single picked
 /// namesake is qualified, and so is a person picked from the directory who
 /// shares a member's name. The key never enters the text.
@@ -420,13 +420,34 @@ Map<String, String> _namedChipQualifiers(
 ) {
   mentionQualifierNamingPasses++;
   final names = mentionPickerNames(sources, context);
-  return {
-    for (final chip in chips)
-      if (sources.verifiedNames.containsKey(chip.pubkey.toLowerCase()))
-        chip.pubkey.toLowerCase(): names.labelFor(chip.pubkey)
-      else if (names.resolve(chip.pubkey)?.qualifier case final suffix?)
-        chip.pubkey.toLowerCase(): '${chip.label} · $suffix',
-  };
+  final labels = <String, String>{};
+  Set<String>? verifiedLabels;
+  for (final chip in chips) {
+    final key = chip.pubkey.toLowerCase();
+    if (sources.verifiedNames.containsKey(key)) {
+      final label = names.labelFor(key);
+      labels[key] = label;
+      (verifiedLabels ??= {}).add(label);
+    } else if (names.resolve(key)?.qualifier case final suffix?) {
+      labels[key] = '${chip.label} · $suffix';
+    }
+  }
+
+  // A saved name can outlive a rename or omit an agent's owner prefix.
+  // On collision use one consistent set, including any secondary conflicts.
+  if (verifiedLabels != null) {
+    for (final chip in chips) {
+      final key = chip.pubkey.toLowerCase();
+      if (!sources.verifiedNames.containsKey(key) &&
+          verifiedLabels.contains(labels[key] ?? chip.label)) {
+        return {
+          for (final picked in chips)
+            picked.pubkey.toLowerCase(): names.labelFor(picked.pubkey),
+        };
+      }
+    }
+  }
+  return labels;
 }
 
 /// The chip labels for [chips] among [members], as the composer computes
