@@ -9,9 +9,9 @@ import XCTest
 extension BuzzPushNotificationResolverTests {
   private static let mutedChannelID = "223e4567-e89b-42d3-a456-426614174000"
 
-  private func groupCommunity(groups: Bool) -> PushLeaseCommunity {
+  private func groupCommunity(groups: Bool, eligibility: Bool = true) -> PushLeaseCommunity {
     let own = Self.ownPubkey
-    return PushLeaseCommunity(
+    var community = PushLeaseCommunity(
       id: "community-id", name: "Community", relayUrl: "https://relay.example", pubkey: own,
       policies: [
         PushResolutionPolicy(
@@ -24,16 +24,29 @@ extension BuzzPushNotificationResolverTests {
           groups: groups ? true : nil)
       ],
       notificationSessionID: "test-session")
+    // Group push comes with preview eligibility.
+    if groups && eligibility { community.eligibilityInstallationId = String(repeating: "a", count: 32) }
+    return community
   }
 
   /// Answers the policies' query with `policies` and the mentions read with `mentions`,
-  /// and records each mentions read.
+  /// and records each mentions read. Preview eligibility returns the candidates in `queued`
+  /// (all when nil), or fails with `eligibleStatus`.
   private func serve(
-    policies: [VerifiedNostrEvent], mentions: @escaping () -> (Int, [VerifiedNostrEvent])
+    policies: [VerifiedNostrEvent], queued: @escaping () -> Set<String>? = { nil },
+    eligibleStatus: @escaping () -> Int = { 200 },
+    mentions: @escaping () -> (Int, [VerifiedNostrEvent])
   ) -> () -> [[[String: Any]]] {
     let lock = NSLock()
     var reads: [[[String: Any]]] = []
     URLProtocolStub.handler = { request in
+      if request.url?.path == "/buzz/v1/push/eligible" {
+        let body = try JSONSerialization.jsonObject(with: Self.body(of: request)) as? [String: Any]
+        let ids = body?["event_ids"] as? [String] ?? []
+        let allowed = queued()
+        return Self.response(request, status: eligibleStatus(),
+          data: try JSONEncoder().encode(["eligible_event_ids": ids.filter { allowed?.contains($0) ?? true }]))
+      }
       let filters =
         try JSONSerialization.jsonObject(with: Self.body(of: request)) as? [[String: Any]] ?? []
       guard filters.contains(where: { $0["#t"] != nil }) else {
@@ -103,6 +116,40 @@ extension BuzzPushNotificationResolverTests {
     XCTAssertNil(try pushes(groupCommunity(groups: true))())
   }
 
+  func testOnlyMentionsTheRelayWokeThisPhoneForAreShown() throws {
+    let queued = try message("Queued", secondsAgo: 20, tags: [["g", "team"]])
+    // Named beside a group, the union passes the hellthread limit: no wake was queued.
+    let crowd = (0..<19).map { ["p", String(format: "%064x", $0)] }
+    let overCap = try message("Everyone", secondsAgo: 10, tags: crowd + [["g", "team"]])
+    var allowed: Set<String> = [queued.id]
+    _ = serve(policies: [], queued: { allowed }) { (200, [overCap, queued]) }
+    let push = try pushes(groupCommunity(groups: true))
+
+    XCTAssertEqual(push(), "Queued")
+    XCTAssertNil(push())
+    allowed.insert(overCap.id)
+    XCTAssertEqual(push(), "Everyone", "an unqueued candidate stays unclaimed")
+  }
+
+  func testMentionNearTheHellthreadLimitShowsWhenTheRelayQueuedIt() throws {
+    // Twenty named besides the reader: over the literal limit, within the relay's decision.
+    let crowd = (0..<20).map { ["p", String(format: "%064x", $0)] }
+    let crowded = try message("Crowded", secondsAgo: 10, tags: crowd + [["p", Self.ownPubkey]])
+    _ = serve(policies: [crowded]) { (200, [crowded]) }
+    XCTAssertEqual(try pushes(groupCommunity(groups: true))(), "Crowded")
+  }
+
+  func testFailedEligibilityShowsNothingAsOnMain() throws {
+    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
+    var status = 503
+    _ = serve(policies: [], eligibleStatus: { status }) { (200, [group]) }
+    let push = try pushes(groupCommunity(groups: true))
+
+    XCTAssertNil(push())
+    status = 200
+    XCTAssertEqual(push(), "The team")
+  }
+
   func testLeaseThatDidNotOptInMakesNoMentionsRead() throws {
     let mention = try message("You", secondsAgo: 20, tags: [["p", Self.ownPubkey]])
     let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
@@ -111,6 +158,9 @@ extension BuzzPushNotificationResolverTests {
 
     XCTAssertEqual(push(), "You")
     XCTAssertNil(push())
+    XCTAssertTrue(reads().isEmpty)
+    // Nor does one that opted into groups without preview eligibility.
+    _ = try pushes(groupCommunity(groups: true, eligibility: false))()
     XCTAssertTrue(reads().isEmpty)
   }
 

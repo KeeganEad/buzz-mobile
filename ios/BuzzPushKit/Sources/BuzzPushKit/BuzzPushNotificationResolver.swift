@@ -239,10 +239,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
     // A lease that opted into group push is woken for mentions of a group the reader is
     // in, which name no `p`, so no policy's query finds them. They come from a read of
-    // mentions of the reader, alongside the policies' query.
+    // mentions of the reader, alongside the policies' query, and preview eligibility keeps
+    // only those the relay woke this installation for.
     let reader = community.pubkey?.lowercased() ?? ""
+    let groups = community.optsIntoGroups
     let mentionsBody =
-      community.optsIntoGroups
+      groups
       ? try? JSONSerialization.data(withJSONObject: [
         Self.mentionsFilter(reader: reader, since: Int(now().timeIntervalSince1970))
       ])
@@ -309,7 +311,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
               // A mention of the reader matches as the relay matched it.
               mentionIDs.contains(event.id)
                 ? PushLeaseMatcher.matchesMentioning(event: event, reader: reader, policy: policy)
-                : PushLeaseMatcher.matches(event: event, policy: policy)
+                : PushLeaseMatcher.matches(event: event, policy: policy, countingPTags: !groups)
             }
         },
         community: community
