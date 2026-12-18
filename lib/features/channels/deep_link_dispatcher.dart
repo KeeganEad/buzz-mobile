@@ -71,8 +71,6 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   // sign-out, a community switch, a later link, or any navigation drops it.
   BuzzDeepLink? _parked;
   MembershipWait? _membershipWait;
-  // An answer that came while dispatch was off, acted on when it resumes.
-  ({BuzzDeepLink link, String channelId, Membership? membership})? _deferred;
   ScaffoldFeatureController<MaterialBanner, MaterialBannerClosedReason>?
   _waitingNotice;
 
@@ -93,11 +91,6 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (widget.dispatchMessageLinks && !oldWidget.dispatchMessageLinks) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        if (_deferred case final answer?) {
-          _deferred = null;
-          _settle(answer.link, answer.channelId, answer.membership);
-          return;
-        }
         _maybeDispatch(ref.read(pendingDeepLinkProvider));
       });
     }
@@ -407,6 +400,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     Channel? channel;
     Object? failure;
     var wait = false;
+    var joinedWithoutRow = false;
     try {
       final notifier = ref.read(channelsProvider.notifier);
       // The cached list can predate a channel the link names, such as a DM
@@ -417,7 +411,12 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       final members = await notifier.fetchFresh(fetchLastMessage: false);
       channel = members.where((c) => c.id == channelId).firstOrNull;
       wait = notifier.awaitsMembership(channelId, channel);
-      if (!wait) channel ??= await notifier.fetchOpenChannel(channelId);
+      joinedWithoutRow =
+          notifier.membershipOf(channelId) == Membership.joined &&
+          !(channel?.isMember ?? false);
+      if (!wait && !joinedWithoutRow) {
+        channel ??= await notifier.fetchOpenChannel(channelId);
+      }
     } catch (error) {
       failure = error;
     } finally {
@@ -434,6 +433,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     // The list couldn't answer for this membership yet: wait for it.
     if (wait) {
       _wait(link, channelId);
+      return;
+    }
+    // Joined, but its row can't be read even after the list's retry.
+    if (joinedWithoutRow && failure == null) {
+      _failOpen(link);
       return;
     }
     if (failure is StaleChannelRefresh) {
@@ -494,13 +498,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         // Dropped meanwhile ([_unpark] cancels the wait).
         if (!mounted || !identical(_membershipWait, wait)) return;
         _membershipWait = null;
-        // Hosted setup is showing: keep the link waiting with its answer.
+        // Hosted setup is showing. Stop waiting but keep the link: when
+        // dispatch resumes it is dispatched afresh against the list as it
+        // is then, not this answer.
         if (!widget.dispatchMessageLinks) {
-          _deferred = (
-            link: link,
-            channelId: channelId,
-            membership: membership,
-          );
+          _unpark();
           return;
         }
         _settle(link, channelId, membership);
@@ -530,9 +532,27 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       case Membership.joined when row != null:
         _pushChannel(row, link);
         ref.read(pendingDeepLinkProvider.notifier).consume();
+      case Membership.joined:
+        _failOpen(link);
       default:
         _dispatchNavigableLink(link);
     }
+  }
+
+  /// Consumes [link] to a channel the user is in but whose row can't be read,
+  /// with feedback they can retry from: never "not found". A share keeps its
+  /// items until that is dismissed.
+  void _failOpen(BuzzDeepLink link) {
+    ref.read(pendingDeepLinkProvider.notifier).consume();
+    if (link is ShareDeepLink) {
+      _shares.remove(link);
+      _keepUntilDismissed(link, 'Could not open the conversation');
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+      const SnackBar(content: Text('Could not open the conversation')),
+      kind: ToastKind.error,
+    );
   }
 
   /// Reports a waited-for channel the user isn't a member of. A share's items
@@ -598,7 +618,6 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
   void _unpark() {
     _parked = null;
-    _deferred = null;
     _membershipWait?.cancel();
     _membershipWait = null;
     final notice = _waitingNotice;

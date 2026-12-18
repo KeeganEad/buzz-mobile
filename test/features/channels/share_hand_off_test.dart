@@ -559,6 +559,46 @@ void main() {
       expect(container.read(pendingDeepLinkProvider), isNull);
     });
 
+    testWidgets('dispatch resuming acts on the list as it is then, not an '
+        'answer that came while it was off', (tester) async {
+      final dispatch = ValueNotifier(true);
+      final container = await pumpParked(tester, dispatch: dispatch);
+
+      dispatch.value = false;
+      await tester.pumpAndSettle();
+      channels.answer([_channel], Membership.removed);
+      await tester.pumpAndSettle();
+      channels.answer([_channel, _private], Membership.joined);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('opened'), findsNothing);
+
+      dispatch.value = true;
+      await tester.pumpAndSettle();
+
+      expect(find.text('opened ${_private.id}'), findsOneWidget);
+      expect(find.text('Conversation not found here'), findsNothing);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      await settleFiles(tester, () => false);
+      expect(staged().existsSync(), isTrue);
+    });
+
+    testWidgets('joined with no readable row ends in a retryable failure that '
+        'keeps the items until dismissed', (tester) async {
+      final container = await pumpParked(tester);
+
+      channels.answer([_channel], Membership.joined);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Could not open the conversation'), findsOneWidget);
+      expect(find.text('Conversation not found here'), findsNothing);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      await settleFiles(tester, () => false);
+      expect(staged().existsSync(), isTrue, reason: 'kept until dismissed');
+      await tester.tap(find.text('Dismiss'));
+      await settleFiles(tester, () => !staged().existsSync());
+      expect(staged().existsSync(), isFalse);
+    });
+
     testWidgets('a message link into an open directory preview of an '
         'unsettled channel waits instead of reusing it', (tester) async {
       final link = MessageDeepLink(

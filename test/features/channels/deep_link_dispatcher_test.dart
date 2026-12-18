@@ -627,6 +627,38 @@ void main() {
     expect(memberListReads(), before + 1, reason: 'no further retries');
   });
 
+  testWidgets('a link to a channel joined whose row never arrives ends, after '
+      'the one retry, in a retryable failure', (tester) async {
+    const target = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    final (relay, links, _) = await pumpRelayApp(tester);
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        author: nostr.Keys.generate(),
+        createdAt: 1700000001,
+        tags: [
+          ['d', target],
+          ['p', relay.pubkey, '', 'member'],
+        ],
+      ),
+    ]);
+    links.add(Uri.parse('buzz://channel/$target'));
+    await tester.pumpAndSettle();
+    expect(find.text('Opening conversation…'), findsOneWidget);
+
+    // Pump until the one retry answers; the failure shows for a few seconds.
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+      if (find.text('Opening conversation…').evaluate().isEmpty) break;
+    }
+    await tester.pump();
+
+    expect(find.text('Opening conversation…'), findsNothing);
+    expect(find.text('Could not open the conversation'), findsOneWidget);
+    expect(find.text('Conversation not found here'), findsNothing);
+    expect(find.byType(_CapturedDestination), findsNothing);
+  });
+
   for (final visibility in ['open', 'private']) {
     testWidgets('resolves an unlisted $visibility channel from the relay', (
       tester,
