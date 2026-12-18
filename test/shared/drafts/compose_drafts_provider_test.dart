@@ -14,6 +14,20 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
   RelayConfig build() => _config;
 }
 
+class _FailingPrefs extends Fake implements SharedPreferences {
+  final values = <String, String>{};
+  bool fail = false;
+  @override
+  String? getString(String key) => values[key];
+  @override
+  bool containsKey(String key) => values.containsKey(key);
+  @override
+  Future<bool> setString(String key, String value) async {
+    values[key] = value;
+    return !fail;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -34,6 +48,41 @@ void main() {
     addTearDown(container.dispose);
     return container;
   }
+
+  test(
+    'ordered draft claim survives a failed replacement after restart',
+    () async {
+      final prefs = _FailingPrefs();
+      final container = ProviderContainer(
+        overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
+          relayConfigProvider.overrideWith(
+            () => _FixedRelayConfigNotifier(
+              RelayConfig(baseUrl: 'https://relay.example'),
+            ),
+          ),
+          myPubkeyProvider.overrideWithValue('pk'),
+        ],
+      );
+      addTearDown(container.dispose);
+      var drafts = container.read(composeDraftsProvider.notifier);
+      drafts.save(key: 'a', channelId: 'a', text: 'one');
+      expect(
+        await drafts.claimOutboxSend('a', 'one', prefix: 'ordered-'),
+        isNotNull,
+      );
+      container.invalidate(composeDraftsProvider);
+      drafts = container.read(composeDraftsProvider.notifier);
+      prefs.fail = true;
+      drafts.save(key: 'a', channelId: 'a', text: 'two');
+      expect(await drafts.pendingWrite, isFalse);
+      expect(drafts.draftFor('a')!.outboxId, isNull);
+      expect(drafts.hasOrderedClaim, isTrue);
+      prefs.fail = false;
+      expect(await drafts.ensurePersisted(), isTrue);
+      expect(drafts.hasOrderedClaim, isFalse);
+    },
+  );
 
   test(
     'Solo draft restores explicit picks including an empty toolbar',

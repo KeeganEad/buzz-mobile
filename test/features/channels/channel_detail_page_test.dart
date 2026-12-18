@@ -28891,7 +28891,8 @@ class _FakeUserCacheNotifier extends UserCacheNotifier {
       _preload?.call(pubkeys) ?? Future.value(true);
 
   @override
-  Future<bool> refresh(List<String> pubkeys) => preload(pubkeys);
+  Future<bool> refresh(List<String> pubkeys, {Set<String>? skipped}) =>
+      preload(pubkeys);
 
   @override
   void requestLinked(Iterable<String> pubkeys) => preload(pubkeys.toList());

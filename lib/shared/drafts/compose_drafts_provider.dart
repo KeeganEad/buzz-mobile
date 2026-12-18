@@ -316,6 +316,12 @@ String composeDraftKey(String channelId, {String? threadHeadId}) =>
 /// identity's draft text.
 class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   late String _prefsKey;
+  // Preferences may expose a new snapshot even if its disk write failed.
+  // Retire an ordered ID only after the replacement is durable.
+  final _orderedScopes = <String>{};
+  bool get hasOrderedClaim => _orderedScopes.contains(_prefsKey);
+  bool _ordered(List<ComposeDraft> drafts) =>
+      drafts.any((draft) => draft.outboxId?.startsWith('ordered-') ?? false);
   // Never put a picker path in preferences. Keep the source reachable
   // across scope changes until persistence succeeds or the item is removed.
   final _sources = <(String, String), DraftAttachment>{};
@@ -334,7 +340,9 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     final pubkey = ref.watch(myPubkeyProvider) ?? 'anon';
     _prefsKey = _storeKey(config.baseUrl, pubkey);
     _pendingWrite = Future.value(true);
-    return _readStore(config, pubkey, reconcile: true);
+    final restored = _readStore(config, pubkey, reconcile: true);
+    if (_ordered(restored)) _orderedScopes.add(_prefsKey);
+    return restored;
   }
 
   static String _storeKey(String origin, String pubkey) =>
@@ -770,6 +778,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     // A failed platform write can still update the preferences cache.
     // Retry media changes once, always using this scope's newest snapshot.
     final attempt = Object();
+    if (_ordered(drafts)) _orderedScopes.add(key);
     _lastWrite[key] = attempt;
     var saved = await commit();
     if (!saved &&
@@ -784,7 +793,10 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       }
       saved = await commit();
     }
-    if (_lastWrite[key] == attempt) _lastWrite.remove(key);
+    if (_lastWrite[key] == attempt) {
+      _lastWrite.remove(key);
+      if (saved && !_ordered(drafts)) _orderedScopes.remove(key);
+    }
     if (saved && previous != null) {
       final removed = _leaves(previous)..removeAll(_leaves(drafts));
       if (removed.isNotEmpty) unawaited(files.remove(key, removed));

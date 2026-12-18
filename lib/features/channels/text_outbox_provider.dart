@@ -240,12 +240,12 @@ class _RecoveryDirectory {
 }
 
 List<Set<String>?> _resolveEdits(
-  (List<QueueRow>, List<MentionCandidate>, bool) input,
+  (List<QueueRow>, List<MentionCandidate>, Set<String>?) input,
 ) {
-  final (edits, candidates, bindingsOnly) = input;
+  final (edits, candidates, uncertain) = input;
   return edits.map((row) {
     try {
-      return recoveredSoloRecipients((
+      final args = (
         row['text'] as String,
         row['bindings'] as List? ?? const [],
         (row['editToolbar'] as List? ??
@@ -256,7 +256,15 @@ List<Set<String>?> _resolveEdits(
             .whereType<String>()
             .toList(),
         candidates,
-      ), bindingsOnly: bindingsOnly);
+      );
+      if (uncertain == null || uncertain.isNotEmpty) {
+        try {
+          return recoveredSoloRecipients(args, bindingsOnly: true);
+        } on FormatException {
+          if (uncertain == null) return null;
+        }
+      }
+      return recoveredSoloRecipients(args)..addAll(uncertain);
     } on FormatException {
       return null;
     }
@@ -407,6 +415,20 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
         wake: () {
           if (isCurrent()) retryChecks();
         },
+        membersReady: (message) {
+          final draft = message.draft;
+          if ((!draft.personal && !message.ordered) ||
+              draft.recipients.isEmpty) {
+            return true;
+          }
+          final channel = draft.channelId;
+          usedDirectories.add(channel);
+          final directory = directories.putIfAbsent(
+            channel,
+            () => _RecoveryDirectory(ref, channel, retryChecks),
+          );
+          return !directory.roster.read().isLoading;
+        },
         idle: idle,
         store: store,
         soloReady: (message) async {
@@ -465,7 +487,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                     final fixed = await compute(_resolveEdits, (
                       edits,
                       const <MentionCandidate>[],
-                      true,
+                      null,
                     ));
                     if (!valid()) return;
                     if (fixed.every((keys) => keys != null)) {
@@ -493,24 +515,25 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                         m.pubkey,
                   ];
                   directory.missing = missing;
-                  final bindingsOnly =
-                      missing.isNotEmpty &&
-                      !await ref
-                          .read(userCacheProvider.notifier)
-                          .verifyQueueNames(missing);
+                  final uncertain = missing.isEmpty
+                      ? <String>{}
+                      : await ref
+                            .read(userCacheProvider.notifier)
+                            .unverifiedQueueNames(missing);
                   if (!valid()) return;
                   final profiles = ref.read(userCacheProvider);
                   final answers = await compute(_resolveEdits, (
                     edits,
                     [
                       for (final member in members)
-                        memberMentionCandidate(
-                          member,
-                          userCache: profiles,
-                          ownerByAgentPubkey: const {},
-                        ),
+                        if (!uncertain.contains(member.pubkey))
+                          memberMentionCandidate(
+                            member,
+                            userCache: profiles,
+                            ownerByAgentPubkey: const {},
+                          ),
                     ],
-                    bindingsOnly,
+                    uncertain,
                   ));
                   if (!valid()) return;
                   for (final (index, edit) in edits.indexed) {

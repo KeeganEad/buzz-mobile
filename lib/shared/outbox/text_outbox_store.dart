@@ -123,9 +123,7 @@ final textOutboxStoreProvider = Provider<TextOutboxStore>((ref) {
           ref.read(myPubkeyProvider) != scope.pubkey) {
         return true;
       }
-      return ref
-          .read(composeDraftsProvider)
-          .any((draft) => draft.outboxId?.startsWith('ordered-') ?? false);
+      return ref.read(composeDraftsProvider.notifier).hasOrderedClaim;
     },
   );
   ref.onDispose(store.close);
@@ -381,20 +379,26 @@ final class TextOutboxStore {
     changedId: id,
   );
 
+  final _requeued = <(TextOutboxScope, String)>{};
+  bool takeRetry(TextOutboxScope scope, String id) =>
+      _requeued.remove((scope, id));
+
   /// Requeues a failed or unconfirmed row. A saved signature is republished
   /// unchanged.
-  Future<void> retry(TextOutboxScope scope, String id) => _run(
+  Future<void> retry(TextOutboxScope scope, String id) => _run<bool>(
     (db) {
       db?.execute(
         "UPDATE outbox SET status = 'pending' WHERE community_id = ? "
         "AND pubkey = ? AND id = ? AND status != 'pending'",
         [scope.communityId, scope.pubkey, id],
       );
+      return db?.updatedRows == 1;
     },
     write: true,
     scope: scope,
     changedId: id,
-  );
+    requeue: true,
+  ).then<void>((_) {});
 
   // Fence snapshots already held by the runner while retiring a pending
   // row. A publish already on the wire cannot be recalled.
@@ -509,6 +513,7 @@ final class TextOutboxStore {
 
   Future<T> _run<T>(
     T Function(Database?) operation, {
+    bool requeue = false,
     bool create = false,
     bool mayAddOrder = false,
     bool write = false,
@@ -542,10 +547,13 @@ final class TextOutboxStore {
               retain,
               _withOrders(
                 operation,
-                scope,
+                write ? scope : null,
                 _orders.containsKey(scope) ? changedId : null,
               ),
             );
+      // Marker-only reservations must not materialize the pending queue.
+      assert(write || orders == null);
+      if (requeue && result == true) _requeued.add((scope!, changedId!));
       if (load != null) {
         _orders[load] = result as Map<String, _Order>;
         _unavailable.remove(load);

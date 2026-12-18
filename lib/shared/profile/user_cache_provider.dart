@@ -489,7 +489,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     );
   }
 
-  Future<bool> verifyQueueNames(List<String> keys) async {
+  Future<bool> verifyQueueNames(List<String> keys) async =>
+      (await unverifiedQueueNames(keys)).isEmpty;
+
+  Future<Set<String>> unverifiedQueueNames(List<String> keys) async {
     if (ref.exists(relaySessionProvider)) {
       _queueConnection ??= ref.listen(
         relaySessionProvider.select((s) => s.status),
@@ -509,47 +512,38 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         )
         .toList();
     if (fresh.isNotEmpty) {
-      final batch = refresh(fresh);
+      final skipped = <String>{};
+      final batch = refresh(fresh, skipped: skipped);
       for (final key in fresh) {
-        _rememberCheck(key, batch);
+        _rememberCheck(key, batch.then((ok) => ok && !skipped.contains(key)));
       }
     }
-    // A background batch can salvage valid peers of a malformed record.
-    // Join by key so a skipped profile never verifies its restored label.
-    for (final key in keys) {
-      if (_backgroundInFlight.contains(key) && !_checks.containsKey(key)) {
-        _rememberCheck(
-          key,
-          _backgroundFlight!.future.then((failed) => !failed.contains(key)),
-        );
-      }
-    }
-    final joined = _joinChecks(keys);
-    for (final key in keys) {
-      if (_checks.containsKey(key)) continue;
-      _rememberCheck(key, joined);
-    }
-    return joined;
-  }
-
-  Future<bool> _joinChecks(List<String> keys) async {
-    final waits = <Future<bool>>{
-      for (final key in keys)
-        if (_checks[key] case final check?)
-          check
-        else if (_pending.contains(key))
-          _batchCompleter!.future
-        else if (_inFlight.contains(key))
-          _flightCompleter!.future,
-    };
-    return (await Future.wait(waits)).every((ok) => ok);
+    // Only the caller joins different flights. Visible names must be able
+    // to retry immediately even while an unrelated background read stalls.
+    final failed = <String>{};
+    await Future.wait(
+      keys.map((key) async {
+        if (!_checks.containsKey(key)) {
+          final answer = _pending.contains(key)
+              ? _batchCompleter!.future
+              : _inFlight.contains(key)
+              ? _flightCompleter!.future
+              : _backgroundFlight!.future.then(
+                  (skipped) => !skipped.contains(key),
+                );
+          _rememberCheck(key, answer);
+        }
+        if (!await _checks[key]!) failed.add(key);
+      }),
+    );
+    return failed;
   }
 
   /// Force-refresh profiles for identity-sensitive gates.
   ///
   /// Unlike [preload], this fetches cached pubkeys too so stale human profiles
   /// cannot be trusted after a verified agent-owner profile was published.
-  Future<bool> refresh(List<String> pubkeys) async {
+  Future<bool> refresh(List<String> pubkeys, {Set<String>? skipped}) async {
     final normalized = pubkeys
         .map((pubkey) => pubkey.toLowerCase())
         .where((pubkey) => pubkey.isNotEmpty)
@@ -566,9 +560,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           NostrFilters.profilesBatch(batch),
         );
         if (!_isCurrent(generation)) return false;
-        if (!await _verifyAndMerge(events, generation)) return false;
+        if (!await _verifyAndMerge(events, generation, malformed: skipped)) {
+          return false;
+        }
       }
-      _answered(normalized);
+      _answered(
+        normalized.where((key) => !(skipped?.contains(key) ?? false)).toList(),
+      );
       return true;
     } catch (error) {
       if (_isCurrent(generation) &&
@@ -910,7 +908,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       try {
         profiles = await parse(pending);
       } catch (_) {
-        if (!background) rethrow;
+        if (!background && malformed == null) rethrow;
         // A lookup nobody waits on keeps the peers of a malformed profile:
         // the batch is parsed again in one call that leaves out what fails.
         if (!_isCurrent(generation)) return false;

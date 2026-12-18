@@ -30,7 +30,7 @@ class _Profiles extends UserCacheNotifier {
     compactKey: UserProfile(pubkey: compactKey, displayName: '12345678…cdef'),
   };
   @override
-  Future<bool> refresh(List<String> pubkeys) async {
+  Future<bool> refresh(List<String> pubkeys, {Set<String>? skipped}) async {
     checks++;
     return verified.future;
   }

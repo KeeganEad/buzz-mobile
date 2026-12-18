@@ -30,12 +30,12 @@ final class OutboxReceipts {
   int _failures = 0;
   int _pauseSeconds = 2;
   final _manual = <String>{};
-  final _triedChannels = <String>{};
+  final _attempted = <String>{};
 
   void _accepted() {
     _failures = 0;
     _pauseSeconds = 2;
-    _triedChannels.clear();
+    _attempted.clear();
     _cooldown?.cancel();
     _cooldown = null;
   }
@@ -74,6 +74,7 @@ final class OutboxReceipts {
 
   void retainRows(Set<String> rows) {
     _manual.retainAll(rows);
+    _attempted.retainAll(rows);
     _seconds.removeWhere((id, _) {
       if (rows.contains(id)) return false;
       _timers.remove(id)?.cancel();
@@ -126,11 +127,13 @@ final class TextOutboxDelivery {
     this.prepare,
     this.soloReady,
     this.idle,
+    this.membersReady,
     this.receipts,
     this.wake,
     required this.showAccepted,
   });
 
+  final bool Function(TextOutboxMessage)? membersReady;
   final OutboxReceipts? receipts;
   final VoidCallback? wake;
   final TextOutboxStore store;
@@ -167,6 +170,13 @@ final class TextOutboxDelivery {
   // exact event refused by this process can use this path.
   static final _withheld = Expando<Map<String, TextOutboxMessage>>();
 
+  Set<String> _keys(TextOutboxMessage row) => {
+    if (row.ordered || row.draft.personal) ...[
+      ...row.draft.recipients,
+      ...row.draft.implicitSoloAgents,
+    ],
+  };
+
   Future<bool> _deliver(
     TextOutboxScope scope,
     bool Function() active,
@@ -176,6 +186,12 @@ final class TextOutboxDelivery {
     final checks = receipts ?? OutboxReceipts();
     while (active()) {
       final rows = await store.list(scope);
+      for (final row in rows) {
+        if (row.status == TextOutboxStatus.pending &&
+            store.takeRetry(scope, row.id)) {
+          checks.retry(row.id);
+        }
+      }
       final withheld = _withheld[store] ??= {};
       var retryClear = false;
       checks.retainRows({
@@ -199,20 +215,33 @@ final class TextOutboxDelivery {
         }
       }
 
-      // Give untried chats the next burst, preserving order within a chat.
-      final tried = checks._triedChannels;
-      tried.retainAll(rows.map((row) => row.draft.channelId));
-      if (rows.every((row) => tried.contains(row.draft.channelId))) {
-        tried.clear();
+      // Rotate only the first pending send for each independent audience.
+      // Later overlapping rows stay in arrival order behind those heads.
+      final tried = checks._attempted;
+      final fresh = <TextOutboxMessage>[];
+      final retrying = <String, TextOutboxMessage>{};
+      final later = <TextOutboxMessage>[];
+      if (tried.isNotEmpty) {
+        for (final row in rows) {
+          if (row.status != TextOutboxStatus.pending) continue;
+          final channel = row.draft.channelId;
+          final earlier = deferred[channel];
+          final keys = _keys(row);
+          if (earlier != null &&
+              (earlier.isEmpty || keys.isEmpty || keys.any(earlier.contains))) {
+            later.add(row);
+          } else if (tried.contains(row.id)) {
+            retrying[row.id] = row;
+          } else {
+            fresh.add(row);
+          }
+          hold(channel, keys);
+        }
+        deferred.clear();
       }
       final scheduled = tried.isEmpty
           ? rows
-          : [
-              for (final row in rows)
-                if (!tried.contains(row.draft.channelId)) row,
-              for (final row in rows)
-                if (tried.contains(row.draft.channelId)) row,
-            ];
+          : [...fresh, for (final id in tried) ?retrying[id], ...later];
       for (final message in scheduled) {
         if (!active()) return false;
         bool isCurrent() => active() && !stopped.contains((scope, message.id));
@@ -221,12 +250,7 @@ final class TextOutboxDelivery {
         // without stopping delivery to independent conversations.
         final channel = message.draft.channelId;
         final earlier = deferred[channel];
-        final keys = <String>{
-          if (message.ordered || message.draft.personal) ...[
-            ...message.draft.recipients,
-            ...message.draft.implicitSoloAgents,
-          ],
-        };
+        final keys = _keys(message);
         final event = message.signedEvent;
         if (!isCurrent() || checks.waiting(message.id)) {
           hold(channel, keys);
@@ -279,8 +303,12 @@ final class TextOutboxDelivery {
           hold(channel, keys);
           continue;
         }
-        checks._manual.remove(message.id);
+        if (!(membersReady?.call(message) ?? true)) {
+          hold(channel, keys);
+          continue;
+        }
         final retry = await _send(scope, message, isCurrent, () {
+          checks._manual.remove(message.id);
           if (event != null) {
             checks._answers.remove(event.id);
             checks._failed.remove(event.id);
@@ -295,7 +323,9 @@ final class TextOutboxDelivery {
           checks.defer(message.id, wake!);
           // One unhealthy chat must not stall the next. Two consecutive
           // failures pause the socket across runner wakes and chat changes.
-          tried.add(channel);
+          tried
+            ..remove(message.id)
+            ..add(message.id);
           if (++checks._failures >= 2 &&
               !checks._disposed &&
               checks._cooldown == null) {
@@ -303,7 +333,8 @@ final class TextOutboxDelivery {
             checks._pauseSeconds = (delay * 2).clamp(2, 60);
             checks._cooldown = checks._schedule(Duration(seconds: delay), () {
               checks._cooldown = null;
-              checks._failures = 0;
+              // Probe once after each pause until a publish succeeds.
+              checks._failures = 1;
               wake!();
             });
           }

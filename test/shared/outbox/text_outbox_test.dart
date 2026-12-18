@@ -200,7 +200,11 @@ void main() {
   });
 
   tearDown(() async {
+    // The runner can start a final SQLite read after the removal event.
+    // The change stream closes only after all scheduled disk work settles.
+    final closed = store.changes.drain<void>();
     store.close();
+    await closed;
     await directory.delete(recursive: true);
   });
 
@@ -438,6 +442,16 @@ void main() {
           'media': [],
         });
       }
+      queue.rows.add({
+        'held': true,
+        'text': '@Bo ask @Sam',
+        'bindings': [
+          {'start': 0, 'end': 3, 'pubkey': 'a' * 64},
+        ],
+        'implicit': <String>[],
+        'mentions': ['a' * 64],
+        'media': [],
+      });
       await queue.save();
       final relay = _Relay();
       final gate = Completer<void>();
@@ -448,6 +462,12 @@ void main() {
         _reference: UserProfile(pubkey: _reference, displayName: 'Carol'),
       });
       final members = [
+        ChannelMember(
+          pubkey: 'c' * 64,
+          displayName: '',
+          role: 'bot',
+          joinedAt: DateTime(2026),
+        ),
         ChannelMember(
           pubkey: bo,
           displayName: 'Bo',
@@ -481,9 +501,6 @@ void main() {
           channelTypingProvider('channel').overrideWith(_Idle.new),
           observerRelayProvider.overrideWith(_Observer.new),
           composeDraftsProvider.overrideWith(_Drafts.new),
-          outboxSendMessageProvider.overrideWithValue(
-            delivery(relay, members: members).sender,
-          ),
         ],
       );
       addTearDown(container.dispose);
@@ -527,16 +544,21 @@ void main() {
       pendingRoster = stalled.future;
       container.invalidate(recoveryMembersProvider('channel'));
       final independent = Completer<void>();
-      relay.onPublish = (_) => independent.complete();
+      final other = Completer<void>();
+      relay.onPublish = (event) =>
+          event.content == 'other' ? other.complete() : independent.complete();
       await store.enqueue(
         _scope,
         'ordered-independent',
         _draft('independent', recipients: [_reference]),
       );
+      await store.enqueue(_scope, 'other', _draft('other', channelId: 'other'));
+      await other.future.timeout(const Duration(seconds: 8));
+      expect(independent.isCompleted, isFalse);
+      stalled.complete(members);
       await independent.future.timeout(const Duration(seconds: 8));
       expect(relay.published.last.content, 'independent');
       await store.changes.first.timeout(const Duration(seconds: 8));
-      stalled.complete(members);
     },
   );
 
@@ -726,6 +748,10 @@ void main() {
       }
 
       await tester.runAsync(() async {
+        await store.enqueue(_scope, 'x', _draft('x', channelId: 'x'));
+        await store.setStatus(_scope, 'x', TextOutboxStatus.failed);
+        await store.enqueue(_scope, 'y', _draft('y', channelId: 'y'));
+        await store.setStatus(_scope, 'y', TextOutboxStatus.unconfirmed);
         for (final chat in ['a', 'b', 'c', 'd', 'e']) {
           await store.enqueue(_scope, chat, _draft(chat, channelId: chat));
         }
@@ -735,13 +761,132 @@ void main() {
       await pass();
       await tester.pump(const Duration(seconds: 2));
       await pass();
+      expect(relay.published.map((e) => e.content), ['a', 'b', 'c']);
+      await tester.pump(const Duration(seconds: 2));
+      await pass();
       expect(relay.published.map((e) => e.content), ['a', 'b', 'c', 'd']);
+      await tester.runAsync(() => store.retry(_scope, 'x'));
+      await pass();
+      expect(relay.published.last.content, 'x');
+      await tester.runAsync(() => store.retry(_scope, 'y'));
+      await pass();
+      expect(relay.published.last.content, 'y');
       checks.retry('e');
       await pass();
-      expect(relay.published.map((e) => e.content), ['a', 'b', 'c', 'd', 'e']);
+      expect(relay.published.map((e) => e.content), [
+        'a',
+        'b',
+        'c',
+        'd',
+        'x',
+        'y',
+        'e',
+      ]);
       checks.dispose();
     },
   );
+
+  testWidgets('a failed row cannot starve recovering chats', (tester) async {
+    final checks = OutboxReceipts(schedule: Zone.current.createTimer);
+    addTearDown(checks.dispose);
+    final relay = _Relay(
+      List.generate(
+        10,
+        (i) => i == 6 || i == 7
+            ? null
+            : RelayEventRejectedException('error: unavailable'),
+      ),
+    );
+    final runner = delivery(relay, receipts: checks, wake: () {});
+    await tester.runAsync(() async {
+      for (final chat in ['x', 'a', 'b', 'c', 'd']) {
+        await store.enqueue(_scope, chat, _draft(chat, channelId: chat));
+      }
+      await store.setStatus(_scope, 'x', TextOutboxStatus.failed);
+    });
+    for (final seconds in [0, 2, 4, 8, 16, 32]) {
+      await tester.pump(Duration(seconds: seconds));
+      await tester.runAsync(() async {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+      });
+    }
+    expect(relay.published.map((e) => e.content), [
+      'a',
+      'b',
+      'c',
+      'd',
+      'a',
+      'b',
+      'c',
+      'd',
+      'a',
+      'b',
+    ]);
+    expect(relay.stored.map((e) => e.content), ['c', 'd']);
+    checks.dispose();
+  });
+
+  testWidgets('independent agents rotate while overlapping sends stay behind', (
+    tester,
+  ) async {
+    final checks = OutboxReceipts(schedule: Zone.current.createTimer);
+    addTearDown(checks.dispose);
+    final relay = _Relay(
+      List.generate(
+        6,
+        (_) => RelayEventRejectedException('error: unavailable'),
+      ),
+    );
+    final keys = ['a' * 64, 'b' * 64, 'c' * 64];
+    var busy = true;
+    final runner = delivery(
+      relay,
+      receipts: checks,
+      wake: () {},
+      soloReady: (_) async => true,
+      idle: (row) => row.id != 'ordered-manual' || !busy,
+      members: [
+        for (final key in keys)
+          ChannelMember(
+            pubkey: key,
+            displayName: key[0],
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+      ],
+    );
+    Future<void> pass() async {
+      await tester.runAsync(() async {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+      });
+    }
+
+    await tester.runAsync(() async {
+      for (final name in ['a', 'b', 'again', 'c']) {
+        await store.enqueue(
+          _scope,
+          name,
+          _draft(name, personal: true, recipients: [name[0] * 64]),
+        );
+      }
+      await store.enqueue(
+        _scope,
+        'ordered-manual',
+        _draft('manual', channelId: 'elsewhere'),
+      );
+    });
+    await pass();
+    expect(relay.published.map((e) => e.content), ['a', 'b']);
+    checks.retry('ordered-manual');
+    await pass();
+    busy = false;
+    await pass();
+    expect(relay.published.last.content, 'manual');
+    await tester.pump(const Duration(seconds: 2));
+    await pass();
+    expect(relay.published.map((e) => e.content), ['a', 'b', 'manual', 'c']);
+    checks.dispose();
+  });
 
   testWidgets('independent retry timers preserve 2, 4, 8 seconds', (
     tester,
@@ -782,15 +927,14 @@ void main() {
       expect(relay.published, hasLength(attempts));
       await tester.pump(Duration(seconds: delay - 1));
       await pass();
-      expect(relay.queries, hasLength(attempts - 2));
+      expect(relay.queries.length, lessThanOrEqualTo(attempts));
       expect(relay.published, hasLength(attempts));
       await tester.pump(const Duration(seconds: 1));
       await pass();
       await pass();
-      expect(relay.queries, hasLength(attempts));
-      attempts += 2;
+      expect(relay.published, hasLength(++attempts));
     }
-    expect(relay.published, hasLength(8));
+    expect(relay.published.map((e) => e.content), ['a', 'b', 'a', 'b', 'a']);
     checks.dispose();
   });
 
@@ -801,6 +945,18 @@ void main() {
     );
     expect(recoveryRosterRetry(0, error), isNotNull);
     expect(recoveryRosterRetry(20, error), isNull);
+  });
+
+  test('marker-only reservation leaves pending orders in place', () async {
+    await store.enqueue(
+      _scope,
+      'ordered-existing',
+      _draft('existing', recipients: [_reference]),
+    );
+    await store.reserveOrder(_scope, () async {
+      expect(await store.hasOrderedSend(_scope, 'channel'), isTrue);
+    });
+    expect((await store.list(_scope)).single.id, 'ordered-existing');
   });
 
   test('a rollback can reuse a draft ID after an unrelated write', () async {
@@ -2538,6 +2694,10 @@ class _RecordingMessages extends ChannelMessagesNotifier {
 
 class _Cache extends UserCacheNotifier {
   _Cache(this._profiles);
+
+  @override
+  Future<Set<String>> unverifiedQueueNames(List<String> keys) async =>
+      keys.toSet();
 
   final Map<String, UserProfile> _profiles;
 

@@ -445,6 +445,33 @@ void main() {
     );
   }
 
+  test(
+    'Solo joins flights without holding a visible retry behind background',
+    () async {
+      final first = Completer<List<NostrEvent>>();
+      final visible = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [first.future, visible.future, Future.value([])],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      cache.requestInBackground(['a']);
+      await session.firstRequest.future;
+      cache.requestLinked(['b']);
+      await session.secondRequest.future;
+      final check = cache.unverifiedQueueNames(['a', 'b']);
+      visible.completeError(TimeoutException('socket'));
+      await session.thirdRequest.future.timeout(const Duration(seconds: 3));
+      expect(session.requestedFilter?.authors, ['b']);
+      await cache.preload(['b']).timeout(const Duration(seconds: 3));
+      first.complete([]);
+      expect(await check, {'b'});
+    },
+  );
+
   test('background joins Solo and retries behind visible names', () async {
     final first = Completer<List<NostrEvent>>();
     final visible = Completer<List<NostrEvent>>();
