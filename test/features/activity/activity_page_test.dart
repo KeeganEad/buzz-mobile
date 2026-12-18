@@ -2505,6 +2505,62 @@ void main() {
     }
   });
 
+  testWidgets('People reads no roster for a directory agent, and still finds '
+      'a channel bot through its roster', (tester) async {
+    final sender = ValueNotifier('People');
+    addTearDown(sender.dispose);
+    FeedItem mention(String id, String pubkey, String channelId) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey: pubkey,
+      content: 'body $id',
+      createdAt: now - 100,
+      channelId: channelId,
+      channelName: 'general',
+      tags: const [],
+      category: 'mention',
+    );
+    final rosterReads = <String, int>{};
+    Override roster(String channelId, List<ChannelMember> members) =>
+        channelMembersProvider(channelId).overrideWith((ref) async {
+          rosterReads.update(channelId, (n) => n + 1, ifAbsent: () => 1);
+          return members;
+        });
+    await tester.pumpWidget(
+      await buildTestable(
+        feed: HomeFeedResponse(
+          mentions: [
+            mention('d1', 'agent_pk', 'ch1'),
+            mention('b1', 'bot_pk', 'ch2'),
+            mention('p1', 'bob_pk', 'ch2'),
+          ],
+          needsAction: const [],
+          activity: const [],
+          agentActivity: const [],
+        ),
+        knownAgentPubkeys: const {'agent_pk'},
+        senderFilter: sender,
+        overrides: [
+          roster('ch1', const []),
+          roster('ch2', [
+            ChannelMember(
+              pubkey: 'bot_pk',
+              role: 'bot',
+              joinedAt: DateTime(2025),
+            ),
+          ]),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(rosterReads['ch1'], isNull);
+    expect(rosterReads['ch2'], isNotNull);
+    expect(find.textContaining('body p1'), findsOneWidget);
+    expect(find.textContaining('body d1'), findsNothing);
+    expect(find.textContaining('body b1'), findsNothing);
+  });
+
   testWidgets('Unread section keeps read history visible without a chip', (
     tester,
   ) async {

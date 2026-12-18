@@ -255,6 +255,8 @@ class ActivityPage extends HookConsumerWidget {
     // false ignores a saved owner, which a newer profile may have dropped.
     bool isAgent(FeedItem e, {bool read = true, bool owner = true}) {
       final pk = e.pubkey.toLowerCase();
+      // A channel's agent set always holds directory agents: read no roster.
+      if (agents.contains(pk)) return true;
       final channelId = e.channelId;
       final known = channelId == null
           ? agents
