@@ -353,6 +353,16 @@ class _SwitchableRelayConfig extends _FixedRelayConfigNotifier {
   void use(String baseUrl) => state = RelayConfig(baseUrl: baseUrl, nsec: null);
 }
 
+/// The signed-in account; [use] switches to another on the same relay.
+class _Account extends Notifier<String?> {
+  @override
+  String? build() => 'me_pk';
+
+  void use(String pubkey) => state = pubkey;
+}
+
+final _accountProvider = NotifierProvider<_Account, String?>(_Account.new);
+
 const _hexMe =
     '1111111111111111111111111111111111111111111111111111111111111111';
 const _hexAlice =
@@ -955,6 +965,54 @@ void main() {
           .map((item) => item.id),
       [mention.id],
     );
+    expect(inbox.read().map((item) => item.id), [mention.id]);
+  });
+
+  test('a mention the previous account read is not remembered as quiet for '
+      'the next account while its read loads', () async {
+    final agent = 'a' * 64;
+    final mention = NostrEvent(
+      id: 'agent-mention',
+      pubkey: agent,
+      createdAt: 1_700_000_100,
+      kind: 9,
+      tags: const [
+        ['p', 'me_pk'],
+        ['p', 'next_pk'],
+        ['h', 'channel-1'],
+      ],
+      content: 'progress',
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier()..seed(mention);
+    final container = _quietContainer(session, agent, const ['channel-1']);
+    final scopes =
+        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    expect(inbox.read().map((item) => item.id), [mention.id]);
+
+    // Another account on the same relay loads, held, while an extension
+    // names the channel and then stops.
+    final before = session.queries.length;
+    final next = session.batchGate = Completer<void>();
+    container.read(_accountProvider.notifier).use('next_pk');
+    final read = container.read(activityProvider.future);
+    await _waitFor(() => session.queries.length > before);
+    scopes.set(
+      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
+    );
+    expect(inbox.read(), isEmpty);
+    scopes.set(QuietAgentScopes.none);
+    expect(inbox.read(), isEmpty);
+
+    // The next account's own read shows the mention.
+    session.batchGate = null;
+    next.complete();
+    expect((await read).all.map((item) => item.id), [mention.id]);
+    await pumpEventQueue();
     expect(inbox.read().map((item) => item.id), [mention.id]);
   });
 
@@ -4817,7 +4875,7 @@ ProviderContainer _quietContainer(
     overrides: [
       if (readReady) readStateProvider.overrideWith(_ReadyReads.new),
       relayConfigProvider.overrideWith(_SwitchableRelayConfig.new),
-      myPubkeyProvider.overrideWithValue('me_pk'),
+      myPubkeyProvider.overrideWith((ref) => ref.watch(_accountProvider)),
       relaySessionProvider.overrideWith(() => session),
       channelsProvider.overrideWith(
         () => _CaughtUpChannels([

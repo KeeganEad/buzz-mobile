@@ -32,7 +32,10 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
 /// Conversation-grouped inbox rows derived from the raw feed. DM messages
 /// group by DM channel so one conversation renders as one row.
 final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
-  return _projectInbox(ref, ref.watch(activityProvider).value?.all ?? const []);
+  // Not the previous value while another account or community loads: its
+  // rows would be judged, and remembered as quiet, for the one loading.
+  final feed = ref.watch(activityProvider).asData?.value;
+  return _projectInbox(ref, feed?.all ?? const []);
 });
 
 /// Reconcile only the carryover snapshot. The visible Inbox keeps its normal
