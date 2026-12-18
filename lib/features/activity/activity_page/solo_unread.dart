@@ -5,18 +5,17 @@ part of '../activity_page.dart';
 void _restoreSoloUnread(
   BuildContext context,
   WidgetRef ref,
-  Channel channel,
   InboxItem item,
-  NostrEvent original,
-  bool local,
+  String key,
   String? myPk,
 ) {
-  final thread = threadReferenceOf(original.tags);
+  final thread = threadReferenceOf(item.item.tags);
+  final local = key == msgContextKey(item.id);
   final marked = ref
       .read(readStateProvider.notifier)
       .markContextUnread(
-        local ? msgContextKey(item.id) : channel.id,
-        channelId: channel.id,
+        key,
+        channelId: item.item.channelId!,
         threadRootId: local && thread.parentId != null
             ? thread.rootId ?? thread.parentId
             : null,
@@ -37,4 +36,24 @@ void _restoreSoloUnread(
       kind: ToastKind.error,
     );
   }
+}
+
+bool _laterSoloItem(FeedItem next, FeedItem current) {
+  if (next.createdAt != current.createdAt) {
+    return next.createdAt > current.createdAt;
+  }
+  NostrEvent event(FeedItem e) => NostrEvent(
+    id: e.id,
+    kind: e.kind,
+    content: e.content,
+    createdAt: e.createdAt,
+    tags: e.tags,
+    pubkey: e.pubkey,
+    sig: '',
+  );
+  return compareChannelTimelineEventsChronologically(
+        event(next),
+        event(current),
+      ) >
+      0;
 }

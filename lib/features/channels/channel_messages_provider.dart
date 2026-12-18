@@ -272,23 +272,21 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
 
   @override
   void runBuild() {
-    final snapshot = ref.watch(
-      flatTimeline
-          ? personalTimelineSnapshotProvider(channelId)
-          : channelTimelineSnapshotProvider(channelId),
-    );
-    if (_previewSnapshot != null && _previewSnapshot != snapshot) {
-      _clearRetainedHistory();
-      _accessDenial = null;
-    }
-    _previewSnapshot = snapshot;
-    listenSelf((_, next) {
-      if (isAccessDenied) {
-        snapshot.value = null;
-      } else if (next.asData case final data?) {
-        snapshot.value = data.value;
+    if (!flatTimeline) {
+      final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
+      if (_previewSnapshot != null && _previewSnapshot != snapshot) {
+        _clearRetainedHistory();
+        _accessDenial = null;
       }
-    });
+      _previewSnapshot = snapshot;
+      listenSelf((_, next) {
+        if (isAccessDenied) {
+          snapshot.value = null;
+        } else if (next.asData case final data?) {
+          snapshot.value = data.value;
+        }
+      });
+    }
     super.runBuild();
   }
 

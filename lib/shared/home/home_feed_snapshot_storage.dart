@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../activity/solo_preview_invalidations.dart';
 import '../relay/nostr_models.dart';
 import '../relay/relay_provider.dart'
     show RelayConfig, myPubkeyProvider, relayConfigProvider;
@@ -80,6 +81,7 @@ final homeFeedSnapshotScopeProvider = Provider((ref) {
 
 void pruneHomeFeedTargets(Ref ref, Set<String> targets) {
   if (targets.isEmpty) return;
+  ref.read(soloPreviewInvalidationsProvider.notifier).add(targets);
   final scope = ref.read(homeFeedSnapshotScopeProvider);
   if (scope != null) scope.storage.prune(scope.token, targets).ignore();
 }

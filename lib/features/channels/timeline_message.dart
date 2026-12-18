@@ -393,13 +393,17 @@ List<TimelineMessage> formatTimeline(
   relayPubkey: relayPubkey,
 );
 
-/// Resolve visibility and effective edits without constructing every chat
-/// row or aggregating reactions for a one-message preview.
-({Set<String> deletedIds, Map<String, NostrEvent> edits}) timelineMutations(
+List<TimelineMessage> _formatTimeline(
   List<NostrEvent> events, {
-  required Map<String, String> agentOwners,
-  required String? relayPubkey,
+  String? currentPubkey,
+  Map<String, String> agentOwners = const {},
+  String? relayPubkey,
+  TimelineFormatter? formatter,
 }) {
+  assert(() {
+    debugOnFormatTimeline?.call();
+    return true;
+  }());
   // 1. Collect deletion targets. Both kind:5 (NIP-09) and kind:9005
   // (Buzz-native) are deletion markers; mirror desktop's behavior.
   final deletedIds = <String>{};
@@ -441,26 +445,6 @@ List<TimelineMessage> formatTimeline(
       edits[targetId] = event;
     }
   }
-
-  return (deletedIds: deletedIds, edits: edits);
-}
-
-List<TimelineMessage> _formatTimeline(
-  List<NostrEvent> events, {
-  String? currentPubkey,
-  Map<String, String> agentOwners = const {},
-  String? relayPubkey,
-  TimelineFormatter? formatter,
-}) {
-  assert(() {
-    debugOnFormatTimeline?.call();
-    return true;
-  }());
-  final (:deletedIds, :edits) = timelineMutations(
-    events,
-    agentOwners: agentOwners,
-    relayPubkey: relayPubkey,
-  );
 
   final aggregatedReactions = _aggregateTimelineReactions(events, deletedIds);
   final reactionMap = aggregatedReactions.reactionMap;

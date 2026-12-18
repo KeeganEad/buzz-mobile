@@ -1,4 +1,4 @@
-import 'package:buzz/features/channels/me/me_messages_provider.dart';
+import 'package:buzz/shared/activity/solo_preview_invalidations.dart';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -62,72 +62,6 @@ typedef _BurstCase = ({
 });
 
 void main() {
-  testWidgets(
-    'Solo previews never open timelines and only publish changed messages',
-    (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      final relay = FakeRelay();
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            ...relay.overrides,
-            appLifecycleProvider.overrideWith(_Resumed.new),
-          ],
-          child: const SizedBox(),
-        ),
-      );
-      final scope = ProviderScope.containerOf(
-        tester.element(find.byType(SizedBox)),
-      );
-      scope.read(relaySessionProvider);
-      await tester.pumpAndSettle();
-      final queries = relay.queries.length;
-      final live = relay.liveFilters.length;
-      final updates = <String?>[];
-      for (final id in [_channelId, _otherChannelId, 'third']) {
-        final preview = soloPreviewProvider((
-          channel: id,
-          target: null,
-          viewer: 'self',
-          personal: true,
-        ));
-        scope.listen(preview, (_, next) => updates.add(next?.original.id));
-        expect(scope.read(preview), isNull);
-        expect(scope.exists(meMessagesProvider(id)), isFalse);
-      }
-      await tester.pumpAndSettle();
-      expect(relay.queries.length, queries);
-      expect(relay.liveFilters.length, live);
-      final snapshot = scope.read(personalTimelineSnapshotProvider(_channelId));
-      NostrEvent event(String id, int ms) => NostrEvent(
-        id: id,
-        kind: 9,
-        pubkey: 'agent',
-        content: 'Preview',
-        createdAt: 100,
-        tags: [
-          ['ms', '$ms'],
-        ],
-        sig: '',
-      );
-      final latest = event('latest', 900);
-      snapshot.value = [event('early', 100), latest];
-      await tester.pumpAndSettle();
-      snapshot.value = [
-        for (var i = 0; i < 50; i++) event('old-$i', i),
-        latest,
-      ];
-      await tester.pumpAndSettle();
-      snapshot.value = [latest, event('new', 901)];
-      await tester.pumpAndSettle();
-      expect(updates, ['latest', 'new']);
-      expect(
-        scope.read(channelTimelineSnapshotProvider(_channelId)).value,
-        isEmpty,
-      );
-    },
-  );
-
   testWidgets(
     'loaded links and batched misses keep their bylines across scroll and reconnect',
     (tester) async {
@@ -886,6 +820,20 @@ void main() {
     ));
     final untouchedKey = ValueKey('channel-message-send-${untouchedRoot.id}');
 
+    var previewChanges = 0;
+    // While Activity is absent there is no per-message reaction map.
+    final beforeReactions = container.read(soloPreviewInvalidationsProvider);
+    for (final event in cases.first.buildEvents()) {
+      relay.deliver(event);
+    }
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pump();
+    expect(container.read(soloPreviewInvalidationsProvider), beforeReactions);
+    final active = container.listen(
+      soloPreviewInvalidationsProvider,
+      (_, _) => previewChanges++,
+    );
+    addTearDown(active.close);
     for (final scenario in cases) {
       // Settle any pending reading-dwell timers from the prior scenario
       // before resetting counters for this burst.
@@ -911,6 +859,7 @@ void main() {
       headerBuilds = 0;
       messageListBuilds = 0;
 
+      previewChanges = 0;
       for (final event in scenario.buildEvents()) {
         relay.deliver(event);
       }
@@ -920,6 +869,14 @@ void main() {
       await tester.pump();
       await tester.pump();
 
+      expect(
+        previewChanges,
+        lessThanOrEqualTo(1),
+        reason: 'Solo invalidations per flush',
+      );
+      if (scenario.name == 'reactions burst') {
+        expect(previewChanges, 0);
+      }
       expect(
         timelinePublishes,
         lessThanOrEqualTo(scenario.maxTimelinePublishes),
