@@ -39,6 +39,27 @@ void main() {
     ]);
   });
 
+  test('the directory owner read stores the profiles it fetched before its '
+      'owners arrive, so a preload downloads none of them again', () async {
+    final session = _DirectorySession();
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final owners = container.listen(agentOwnersProvider, (_, _) {});
+    addTearDown(owners.close);
+    await container.read(agentOwnersProvider.future);
+    expect(container.read(userCacheProvider)[_agent]?.displayName, 'Helper');
+
+    expect(
+      await container.read(userCacheProvider.notifier).preload([_agent]),
+      isTrue,
+    );
+    expect(session.profileQueries, [
+      [_agent],
+    ]);
+  });
+
   test('before the directory owner read ends, asking starts no directory '
       'read', () async {
     final session = _DirectorySession();

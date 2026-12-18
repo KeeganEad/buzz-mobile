@@ -6,6 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../features/channels/channel_management_provider.dart';
 import '../../shared/crypto/nip_oa.dart';
+import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/utils/string_utils.dart';
 
@@ -129,10 +130,22 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
     if (owner != null) owners[event.pubkey.toLowerCase()] = owner;
   }
   if (identical(agents, memo.agents)) {
+    final profiles = _newestProfiles(events);
     memo
       ..owners = owners
       ..ownersOf = agents
-      ..profiles = _newestProfiles(events);
+      ..profiles = profiles;
+    // The user cache checks and stores them as it would its own batch, so
+    // a preload doesn't download them again, and an agent's verified owner
+    // outlasts its place in the directory. The owners wait for it, so a
+    // reader that preloads them once they arrive finds them stored. One it
+    // can't store is fetched when someone needs it, as before.
+    if (ref.mounted && profiles.isNotEmpty) {
+      await ref
+          .read(userCacheProvider.notifier)
+          .admit(profiles.values.toList())
+          .catchError((Object _) => false);
+    }
   }
   return owners;
 });
