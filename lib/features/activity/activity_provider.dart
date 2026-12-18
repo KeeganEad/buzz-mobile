@@ -611,11 +611,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       known,
       generation,
     );
-    // Judged by the quiet settings as the reads finish, not as they started:
-    // a conversation an extension stopped naming meanwhile drops nothing,
-    // and nothing in it is remembered as quiet. A read retired by a newer
-    // one (after a restart, or for another account, community or relay) is
-    // never shown, so it judges nothing and remembers nothing.
+    // Judged as the reads finish: a conversation an extension stopped naming
+    // meanwhile drops nothing; a read a newer one retired judges nothing.
     final quiet = generation == _subscriptionGeneration
         ? _quietTest()
         : (NostrEvent _) => false;
