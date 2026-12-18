@@ -582,6 +582,68 @@ void main() {
       expect(staged().existsSync(), isTrue);
     });
 
+    testWidgets('removed across hosted setup is reported on resume, even over '
+        'a directory row', (tester) async {
+      final directoryRow = Channel(
+        id: _private.id,
+        name: 'open',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'creator',
+        createdAt: DateTime(2026),
+        memberCount: 2,
+        isMember: false,
+      );
+      final dispatch = ValueNotifier(true);
+      final container = await pumpParked(
+        tester,
+        rows: [directoryRow],
+        dispatch: dispatch,
+      );
+
+      dispatch.value = false;
+      await tester.pumpAndSettle();
+      channels.answer([_channel, directoryRow], Membership.removed);
+      await tester.pumpAndSettle();
+      channels.answer([_channel, directoryRow], Membership.removed);
+      await tester.pumpAndSettle();
+      expect(find.text('Opening conversation…'), findsOneWidget);
+
+      dispatch.value = true;
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('opened'), findsNothing);
+      expect(find.text('Conversation not found here'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      await settleFiles(tester, () => false);
+      expect(staged().existsSync(), isTrue, reason: 'kept until dismissed');
+      await tester.tap(find.text('Dismiss'));
+      await settleFiles(tester, () => !staged().existsSync());
+      expect(staged().existsSync(), isFalse);
+    });
+
+    testWidgets('Cancel after an answer during hosted setup drops it, and '
+        'nothing opens on resume', (tester) async {
+      final dispatch = ValueNotifier(true);
+      final container = await pumpParked(tester, dispatch: dispatch);
+
+      dispatch.value = false;
+      await tester.pumpAndSettle();
+      channels.answer([_channel, _private], Membership.joined);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await settleFiles(tester, () => !staged().existsSync());
+
+      expect(find.text('Opening conversation…'), findsNothing);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      expect(staged().existsSync(), isFalse);
+
+      dispatch.value = true;
+      await tester.pumpAndSettle();
+      expect(find.textContaining('opened'), findsNothing);
+    });
+
     testWidgets('joined with no readable row ends in a retryable failure that '
         'keeps the items until dismissed', (tester) async {
       final container = await pumpParked(tester);

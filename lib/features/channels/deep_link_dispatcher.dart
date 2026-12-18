@@ -91,7 +91,16 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (widget.dispatchMessageLinks && !oldWidget.dispatchMessageLinks) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _maybeDispatch(ref.read(pendingDeepLinkProvider));
+        final pending = ref.read(pendingDeepLinkProvider);
+        // A link whose wait was answered while dispatch was off follows the
+        // list as it is now.
+        if (pending != null &&
+            identical(_parked, pending) &&
+            _membershipWait == null) {
+          _resumeWaited(pending);
+          return;
+        }
+        _maybeDispatch(pending);
       });
     }
   }
@@ -498,16 +507,37 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         // Dropped meanwhile ([_unpark] cancels the wait).
         if (!mounted || !identical(_membershipWait, wait)) return;
         _membershipWait = null;
-        // Hosted setup is showing. Stop waiting but keep the link: when
-        // dispatch resumes it is dispatched afresh against the list as it
-        // is then, not this answer.
-        if (!widget.dispatchMessageLinks) {
-          _unpark();
-          return;
-        }
+        // Hosted setup is showing. The link stays waited, with its notice
+        // and Cancel, but this answer isn't kept: when dispatch resumes, the
+        // link follows the list as it is then ([_resumeWaited]).
+        if (!widget.dispatchMessageLinks) return;
         _settle(link, channelId, membership);
       }),
     );
+  }
+
+  /// Follows the published membership for a waited [link] once dispatch
+  /// resumes: waits again while it is unsettled, else settles on it.
+  void _resumeWaited(BuzzDeepLink link) {
+    final channelId = switch (link) {
+      MessageDeepLink(:final channelId) => channelId,
+      ChannelDeepLink(:final channelId) => channelId,
+      ShareDeepLink() => _shares[link]?.target?.channelId,
+      _ => null,
+    };
+    if (channelId == null) {
+      _unpark();
+      _maybeDispatch(link);
+      return;
+    }
+    final membership = ref
+        .read(channelsProvider.notifier)
+        .membershipOf(channelId);
+    if (membership == Membership.unconfirmed) {
+      _wait(link, channelId);
+      return;
+    }
+    _settle(link, channelId, membership);
   }
 
   /// Follows a settled [membership] for a parked [link], unless it was
