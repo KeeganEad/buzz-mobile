@@ -251,20 +251,42 @@ class ActivityPage extends HookConsumerWidget {
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
+    // A roster read here stays watched while its channel is listed, so a
+    // change of sender filter reads none again.
+    final held = useRef(<String>{}).value
+      ..retainWhere(
+        {
+          for (final i in allItems)
+            for (final e in i.groupItems) e.channelId,
+          for (final g in groups ?? const <AttentionGroup>[])
+            for (final e in g.events) e.channelId,
+        }.contains,
+      );
+    Set<String> roster(String channelId) =>
+        channelAgents.putIfAbsent(channelId, () {
+          held.add(channelId);
+          return ref.watch(agentMentionPubkeysProvider(channelId));
+        });
+    held.toList().forEach(roster);
     // [read] false uses only rosters already read, so it reads none; [owner]
     // false ignores a saved owner, which a newer profile may have dropped.
     bool isAgent(FeedItem e, {bool read = true, bool owner = true}) {
       final pk = e.pubkey.toLowerCase();
-      // A channel's agent set always holds directory agents: read no roster.
-      if (agents.contains(pk)) return true;
       final channelId = e.channelId;
+      // A channel's agent set always holds directory agents, so none is read
+      // for one; a roster its shown row already reads is kept, though.
+      if (agents.contains(pk)) {
+        if (channelId != null &&
+            read &&
+            ref.exists(agentMentionPubkeysProvider(channelId))) {
+          roster(channelId);
+        }
+        return true;
+      }
       final known = channelId == null
           ? agents
           : read
-          ? channelAgents.putIfAbsent(
-              channelId,
-              () => ref.watch(agentMentionPubkeysProvider(channelId)),
-            )
+          ? roster(channelId)
           : channelAgents[channelId] ?? agents;
       return known.contains(pk) || (owner && profiles[pk]?.ownerPubkey != null);
     }

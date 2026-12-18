@@ -2559,6 +2559,16 @@ void main() {
     expect(find.textContaining('body p1'), findsOneWidget);
     expect(find.textContaining('body d1'), findsNothing);
     expect(find.textContaining('body b1'), findsNothing);
+
+    // Agents shows d1, whose roster is then read once and stays watched
+    // through People and back.
+    for (final next in ['Agents', 'People', 'Agents']) {
+      sender.value = next;
+      await tester.pumpAndSettle();
+    }
+    expect(rosterReads, {'ch1': 1, 'ch2': 1});
+    expect(find.textContaining('body d1'), findsOneWidget);
+    expect(find.textContaining('body b1'), findsOneWidget);
   });
 
   testWidgets('Unread section keeps read history visible without a chip', (
