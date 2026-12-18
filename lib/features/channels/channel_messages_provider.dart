@@ -86,7 +86,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   ChannelPageCursor? _searchFloor;
   bool _resumeAfterPage = false;
   Completer<void>? _noticeWait;
-  int _visibleTimelines = 0;
+  final _visibleTimelines = <bool Function()>{};
   int _reservedNotices = 0;
   final _liveFloorIds = <String>{};
 

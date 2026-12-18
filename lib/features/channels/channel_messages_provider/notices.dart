@@ -77,10 +77,11 @@ extension ChannelNoticeVisibility on ChannelMessagesNotifier {
   }
 
   /// A thread can watch this channel while covering its timeline.
-  VoidCallback registerVisibleTimeline() {
-    _visibleTimelines++;
+  VoidCallback registerVisibleTimeline({bool Function()? isCurrent}) {
+    bool visible() => isCurrent?.call() ?? true;
+    _visibleTimelines.add(visible);
     _wakeNoticeReader();
-    return () => _visibleTimelines--;
+    return () => _visibleTimelines.remove(visible);
   }
 }
 
@@ -133,7 +134,8 @@ extension _ChannelNotices on ChannelMessagesNotifier {
     // A warm return continues the same read. Detach and disposal retire it.
     Future<List<NostrEvent>> query(List<NostrFilter> filters) async {
       while (_isCurrentInit(initVersion) &&
-          (!_hasListeners || (expanding && _visibleTimelines == 0))) {
+          (!_hasListeners ||
+              (expanding && !_visibleTimelines.any((visible) => visible())))) {
         await (_noticeWait ??= Completer<void>()).future;
       }
       if (!_isCurrentInit(initVersion)) throw _RetiredWindow();

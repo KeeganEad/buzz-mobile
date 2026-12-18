@@ -36,6 +36,8 @@ void main() {
   for (final (burst, leave) in [
     (17, 'stay'),
     (17, 'back'),
+    (17, 'immediate back'),
+    (17, 'other timeline'),
     (17, 'thread'),
     (120, 'stay'),
     (120, 'latest'),
@@ -261,20 +263,33 @@ void main() {
           await tester.pump();
         }
         expect(reads(), 2);
+        final otherVisible = leave == 'other timeline';
+        if (otherVisible) {
+          final container = ProviderScope.containerOf(
+            navigator.context,
+            listen: false,
+          );
+          final notifier = container.read(
+            channelMessagesProvider(_channelId).notifier,
+          );
+          addTearDown(notifier.registerVisibleTimeline());
+        }
         if (covered) {
           await cover(navigator);
         } else {
           navigator.pop();
-          await tester.pump();
-          await tester.pump(route.reverseTransitionDuration ~/ 2);
-          expect(route.animation!.status, AnimationStatus.reverse);
+          if (leave == 'back') {
+            await tester.pump();
+            await tester.pump(route.reverseTransitionDuration ~/ 2);
+            expect(route.animation!.status, AnimationStatus.reverse);
+          }
           expect(find.byType(ChannelDetailPage), findsOneWidget);
         }
         held.complete();
-        await tester.pump();
-        expect(noticeReads(), 1);
+        await tester.idle();
+        expect(noticeReads(), otherVisible ? 2 : 1);
         await tester.pumpAndSettle();
-        expect(noticeReads(), 1);
+        expect(noticeReads(), otherVisible ? 2 : 1);
         if (covered) {
           navigator.pop();
         } else {

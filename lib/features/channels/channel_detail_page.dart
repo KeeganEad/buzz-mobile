@@ -584,11 +584,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
 
     // A page covered by another route is paused, so it isn't shown.
     final shown = TickerMode.valuesOf(context).enabled;
-    // Back leaves tickers running until the pop animation finishes.
-    final showNotices = shown && (ModalRoute.isCurrentOf(context) ?? true);
+    // A pop changes route ownership before the next build disables notices.
+    final route = ModalRoute.of(context);
+    bool isCurrent() => route?.isCurrent ?? true;
+    final showNotices = shown && isCurrent();
     useEffect(
-      () => showNotices ? messagesNotifier.registerVisibleTimeline() : null,
-      [messagesNotifier, showNotices],
+      () => showNotices
+          ? messagesNotifier.registerVisibleTimeline(isCurrent: isCurrent)
+          : null,
+      [messagesNotifier, route, showNotices],
     );
     useEffect(() {
       if (!shown) return null;
