@@ -706,16 +706,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// past what its own query read: older than its last page that loaded, or
   /// any when even its first page failed. Each keeps no more rows than its
   /// own limit allows, counting what [next] loaded that it would return
-  /// too, so failing again and again never grows the feed. The result
+  /// too, so failing again and again never grows the feed. A row the channel
+  /// list saw deleted fills no place, since the Inbox hides it. The result
   /// reports the read incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final reads = _reads[next];
     if (next.complete || reads == null) return next;
-    final channels = ref.read(channelsProvider.notifier);
-    bool live(FeedItem item) =>
-        !channels.isUnreadDeleted(item.id, channelId: item.channelId);
-    final loaded = next.all.where(live).toList();
-    final loadedIds = {for (final item in loaded) item.id};
+    final loadedIds = {for (final item in next.all) item.id};
     bool supplies(int source, FeedItem item) =>
         _supplies(source, item, reads.dmChannels);
     bool missingFromRead(FeedItem item) => reads.reach.entries.any(
@@ -726,16 +723,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     );
     final missed = [
       for (final item in shown.all)
-        if (!loadedIds.contains(item.id) &&
-            live(item) &&
-            !missingFromRead(item))
-          item,
+        if (!loadedIds.contains(item.id) && !missingFromRead(item)) item,
     ];
+    final channels = ref.read(channelsProvider.notifier);
     final keptIds = <String>{};
     for (final source in reads.failed) {
       final window = [
-        for (final item in [...loaded, ...missed])
-          if (supplies(source, item)) item,
+        for (final item in [...next.all, ...missed])
+          if (supplies(source, item) &&
+              !channels.isUnreadDeleted(item.id, channelId: item.channelId))
+            item,
       ]..sort(_feedOrder);
       keptIds.addAll([
         for (final item in window.take(reads.limits[source]))
@@ -743,7 +740,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ]);
     }
     final rows = [
-      ...loaded,
+      ...next.all,
       for (final item in missed)
         if (keptIds.contains(item.id)) item,
     ]..sort(_feedOrder);
