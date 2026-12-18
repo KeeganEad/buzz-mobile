@@ -226,43 +226,69 @@ class BuilderlabAccountClient {
 
   /// Concurrent callers share one restore, so a second one cannot replace the
   /// account the first adopted while its callers still hold that session.
-  Future<BuilderlabAccount?> restore() =>
-      _restoring ??= _restore().whenComplete(() => _restoring = null);
-  Future<BuilderlabAccount?>? _restoring;
-  Future<BuilderlabAccount?> _restore() => _serial(() async {
-    // Read behind any sign-out still clearing, so this never adopts the
-    // session it is deleting.
-    final (epoch, rejections, record) = await _storageQueue.run(
-      () async => (_sessionEpoch, _rejections, await _readRecord()),
-    );
-    if (record == null) {
-      // Retries a removal that failed after an earlier sign-out.
-      await _unshare();
-      return null;
+  Future<BuilderlabAccount?> restore() {
+    final active = _currentIssuer ?? () => true;
+    final pending = _restoring;
+    if (pending != null) {
+      pending.callers.add(active);
+      return pending.result;
     }
-    try {
-      final verified = await _verify(record.credential);
-      // Signed out while the check was pending.
-      if (epoch != _sessionEpoch) return null;
-      if (rejections != _rejections) {
-        // The session was rejected while the check was pending. Waits for
-        // that clear and retries it if it failed, so a signed-out answer
-        // never leaves the rejected session behind.
-        await _clearSince(epoch, credential: record.credential);
-        return null;
-      }
-      if (verified.subject != record.subject) {
-        throw AccountFailure.invalidResponse;
-      }
-      return _adopt(record.credential, verified);
-    } on AccountFailure catch (failure) {
-      if (failure == AccountFailure.signedOut) {
-        await _clearSince(epoch);
-        return null;
-      }
-      rethrow;
-    }
-  });
+    final callers = [active];
+    final result = _restore(
+      () => callers.any((caller) => caller()),
+    ).whenComplete(() => _restoring = null);
+    _restoring = (callers: callers, result: result);
+    return result;
+  }
+
+  // Like refusal evidence, a grant's lifetime follows its issuance through
+  // the session queue. A direct restore can still keep verification alive.
+  static Future<T> whileActive<T>(
+    bool Function() active,
+    Future<T> Function() operation,
+  ) => runZoned(operation, zoneValues: {_issuerActive: active});
+
+  static final _issuerActive = Object();
+  bool Function()? get _currentIssuer =>
+      Zone.current[_issuerActive] as bool Function()?;
+  ({List<bool Function()> callers, Future<BuilderlabAccount?> result})?
+  _restoring;
+  Future<BuilderlabAccount?> _restore(bool Function() active) =>
+      _serial(() async {
+        // Read behind any sign-out still clearing, so this never adopts the
+        // session it is deleting.
+        final (epoch, rejections, record) = await _storageQueue.run(
+          () async => (_sessionEpoch, _rejections, await _readRecord()),
+        );
+        if (record == null) {
+          // Retries a removal that failed after an earlier sign-out.
+          await _unshare();
+          return null;
+        }
+        try {
+          if (!active()) throw AccountFailure.unavailable;
+          final verified = await _verify(record.credential);
+          // Signed out while the check was pending.
+          if (epoch != _sessionEpoch) return null;
+          if (rejections != _rejections) {
+            // The session was rejected while the check was pending. Waits for
+            // that clear and retries it if it failed, so a signed-out answer
+            // never leaves the rejected session behind.
+            await _clearSince(epoch, credential: record.credential);
+            return null;
+          }
+          if (verified.subject != record.subject) {
+            throw AccountFailure.invalidResponse;
+          }
+          return _adopt(record.credential, verified);
+        } on AccountFailure catch (failure) {
+          if (failure == AccountFailure.signedOut) {
+            await _clearSince(epoch);
+            return null;
+          }
+          rethrow;
+        }
+      });
 
   /// Receives a one-use code only from a validated browser callback. PKCE is
   /// verified by Builderlab; state and callback origin are checked by the caller.
@@ -486,10 +512,16 @@ class BuilderlabAccountClient {
         'not an allowed Builderlab route',
       );
     }
+    final active = _currentIssuer;
+    void checkActive() {
+      if (active?.call() == false) throw AccountFailure.unavailable;
+    }
+
     // Only the session snapshot waits in the queue. The request itself runs
     // outside it, so a slow call (an agent listing) never delays a relay's
     // sign-in assertion queued behind it.
     return _serial(() async {
+      checkActive();
       final credential = _credential;
       if (credential == null) throw AccountFailure.signedOut;
       _share();
@@ -498,6 +530,7 @@ class BuilderlabAccountClient {
       }
       return (epoch: _sessionEpoch, credential: credential);
     }).then((session) async {
+      checkActive();
       try {
         return await _request(
           path,
@@ -516,6 +549,7 @@ class BuilderlabAccountClient {
       // Routes also answer 401 for authorization failures, so only a rejected
       // session check ends the session.
       try {
+        checkActive();
         await _verify(session.credential);
       } on AccountFailure catch (failure) {
         if (failure == AccountFailure.signedOut) {

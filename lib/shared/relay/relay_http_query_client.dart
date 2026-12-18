@@ -57,6 +57,7 @@ class RelayHttpQueryClient {
     required Map<String, String> headers,
     required List<int> body,
     required Duration timeout,
+    Future<void>? cancel,
     http.Client Function(http.Client, bool Function())? decorate,
   }) async {
     final callSite = StackTrace.current;
@@ -68,6 +69,12 @@ class RelayHttpQueryClient {
     // Retiring a generation cannot stop a request on a shared session, so a
     // timed-out request is aborted rather than left holding bandwidth.
     final abort = Completer<void>();
+    cancel?.then((_) {
+      if (active && !abort.isCompleted) {
+        active = false;
+        abort.complete();
+      }
+    });
     final request =
         http.AbortableRequest('POST', url, abortTrigger: abort.future)
           ..followRedirects = false

@@ -174,7 +174,7 @@ void main() {
   test('the refresh can tell when the run has ended, so it starts no read '
       'for a grant that is gone', () {
     fakeAsync((async) {
-      late bool Function() stopped;
+      late RefreshStop stopped;
       final refreshing = Completer<bool>();
       final refresh = BackgroundRefresh(
         prepare: () async => true,
@@ -198,7 +198,7 @@ void main() {
 
   test('a refresh that finished reads as stopped too', () {
     fakeAsync((async) {
-      late bool Function() stopped;
+      late RefreshStop stopped;
       final refresh = BackgroundRefresh(
         prepare: () async => true,
         refresh: (value) async {

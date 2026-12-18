@@ -249,23 +249,39 @@ extension _UnreadCatchUp on ChannelsNotifier {
             muted: mutedChannelIds.contains(channel.id),
           ),
       };
+      // Reserve at most one history window per channel across grants.
+      // Never advance past replies that the foreground must still resolve.
+      final pendingCounts = <String, int>{};
+      if (fence.forBackgroundRun) {
+        for (final event in _homeRoots.pending.values) {
+          final id = event.channelId!;
+          if (event.createdAt > (readAtByChannel[id] ?? 0)) {
+            pendingCounts[id] = (pendingCounts[id] ?? 0) + 1;
+          }
+        }
+      }
+      final failedChannelIds = {
+        for (final entry in pendingCounts.entries)
+          if (entry.value >= _unreadCatchUpLimit) entry.key,
+      };
       final filters = [
         for (final channel in activeChannels)
-          for (final (kinds, since) in [
-            (EventKind.channelMessageEventKinds, sinceByChannel[channel.id]!),
-            (
-              [EventKind.deletion, EventKind.nip29DeleteEvent],
-              _deletionsSince(channel.id, sinceByChannel[channel.id]!),
-            ),
-          ])
-            NostrFilter(
-              kinds: kinds,
-              tags: {
-                '#h': [channel.id],
-              },
-              since: since,
-              limit: _unreadCatchUpLimit,
-            ),
+          if (!failedChannelIds.contains(channel.id))
+            for (final (kinds, since) in [
+              (EventKind.channelMessageEventKinds, sinceByChannel[channel.id]!),
+              (
+                [EventKind.deletion, EventKind.nip29DeleteEvent],
+                _deletionsSince(channel.id, sinceByChannel[channel.id]!),
+              ),
+            ])
+              NostrFilter(
+                kinds: kinds,
+                tags: {
+                  '#h': [channel.id],
+                },
+                since: since,
+                limit: _unreadCatchUpLimit,
+              ),
       ];
       // A gap only matters to the Active filter, and only when a post in it
       // could be newer than the activity already known. A channel no Active
@@ -298,8 +314,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       if (_activity.noteCatchUp(unknownGaps, unknownGaps)) {
         _publishUnreadCatchUp(const {});
       }
-      final failedChannelIds = <String>{};
-      final events = await _fetchChannelHistoryBatch(
+      var events = await _fetchChannelHistoryBatch(
         session,
         filters,
         operation: 'unread catch-up',
@@ -323,6 +338,23 @@ extension _UnreadCatchUp on ChannelsNotifier {
         return;
       }
 
+      if (fence.forBackgroundRun) {
+        for (final event in events) {
+          final id = event.channelId;
+          if (id == null ||
+              _homeRoots.pending.containsKey(event.id) ||
+              event.threadReference.rootId == null) {
+            continue;
+          }
+          final count = pendingCounts[id] = (pendingCounts[id] ?? 0) + 1;
+          if (count > _unreadCatchUpLimit) failedChannelIds.add(id);
+        }
+        if (failedChannelIds.isNotEmpty) {
+          events = events
+              .where((event) => !failedChannelIds.contains(event.channelId))
+              .toList();
+        }
+      }
       _recordUnreadCaughtUp(
         readAtByChannel,
         requestedAt,
@@ -448,7 +480,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
           }
           continue;
         }
-        if (fence.forBackgroundRun) _deferredQuietSenders = true;
         if (!_recordUnreadEvent(
           channel,
           event,

@@ -175,7 +175,12 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   ]);
   final bool Function()? stopped;
   bool historyComplete = false;
-  bool _throttled = false;
+  final _abort = Completer<void>();
+  void abort() {
+    if (!_abort.isCompleted) _abort.complete();
+  }
+
+  bool get _aborted => _abort.isCompleted;
   bool get forBackgroundRun => stopped != null;
 
   Future<List<NostrEvent>> query(
@@ -185,9 +190,13 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
     ensureCurrent();
     if (!forBackgroundRun) return session.queryRelay(filters);
     try {
-      return await session.queryInBackground(filters, () => isCurrent);
+      return await session.queryInBackground(
+        filters,
+        () => isCurrent,
+        cancel: _abort.future,
+      );
     } on RelayQueryException catch (error) {
-      if (error.statusCode == 429) _throttled = true;
+      if (error.statusCode == 429) abort();
       rethrow;
     }
   }
@@ -201,7 +210,7 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
 
   /// Whether the refresh still owns the active scope and generation.
   bool get isCurrent =>
-      !_throttled &&
+      !_aborted &&
       !(stopped?.call() ?? false) &&
       _coordinator.isMounted() &&
       _generation == _coordinator.generation &&
@@ -210,7 +219,7 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   /// [isCurrent] without the scope, which is read from providers: whether no
   /// newer refresh has started. Enough to stop work early, not to write.
   bool get isNewest =>
-      !_throttled &&
+      !_aborted &&
       !(stopped?.call() ?? false) &&
       _coordinator.isMounted() &&
       _generation == _coordinator.generation;
@@ -346,18 +355,33 @@ class _ChannelRefreshCoordinator {
         authorities: () => ref.read(membershipAuthorityStoreProvider),
       );
 
+  _ChannelRefreshFence? _grant;
+  void watchGrant(_ChannelRefreshFence grant, RefreshStop stop) {
+    _grant?.abort();
+    _grant = grant;
+    unawaited(stop.whenStopped.then((_) => grant.abort()));
+  }
+
+  void endGrant(_ChannelRefreshFence grant) {
+    grant.abort();
+    if (identical(_grant, grant)) _grant = null;
+  }
+
   /// Retires any in-flight request without starting a new one.
   ///
   /// Called when the relay or identity changes so a response already on the
   /// wire cannot be written into the new scope.
-  void retireInFlight() => _generation++;
+  void retireInFlight() {
+    _grant?.abort();
+    _generation++;
+  }
 
   /// Retires every in-flight request, directory-only loads included, for a
   /// relay or identity change. A directory-only load survives ordinary list
   /// refreshes, but not a scope change: its loading status must not look
   /// owned when the user returns to the old scope.
   void retireScope() {
-    _generation++;
+    retireInFlight();
     _directoryGeneration++;
     _directoryOnlyGeneration = null;
   }
@@ -371,7 +395,8 @@ class _ChannelRefreshCoordinator {
     required bool fetchesDirectory,
   }) async {
     final scope = currentScope();
-    final generation = ++_generation;
+    retireInFlight();
+    final generation = _generation;
     final fence = _ChannelRefreshFence(this, scope, generation);
     // Acquire ownership synchronously, but let the provider finish building
     // before changing another provider's directory status.
@@ -575,7 +600,17 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       if (_isQuiet(event, channel, classifier)) {
         return (recorded: false, inserted: false);
       }
-      if (loadSender) _loadUnknownSender(event, channel, classifier);
+      if (loadSender) {
+        _loadUnknownSender(event, channel, classifier);
+      } else {
+        _deferredQuietSenders.addAll(
+          classifier.unknownSenders(
+            event,
+            channelType: channel.channelType,
+            channelId: channel.id,
+          ),
+        );
+      }
     }
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.

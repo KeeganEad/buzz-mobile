@@ -10,6 +10,43 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('retiring a grant aborts only its own download', () async {
+    final cancel = Completer<void>();
+    final aborted = Completer<void>();
+    final response = Completer<void>();
+    final transport = RelayHttpQueryClient(
+      client: MockClient.streaming((request, _) async {
+        if (request.url.path == '/grant') {
+          await (request as http.Abortable).abortTrigger!;
+          aborted.complete();
+          throw http.RequestAbortedException(request.url);
+        }
+        (request as http.Abortable).abortTrigger!.then(
+          (_) => fail('peer aborted'),
+        );
+        await response.future;
+        return http.StreamedResponse(const Stream.empty(), 200);
+      }),
+    );
+    Future<http.Response> read(String path, {Future<void>? stop}) =>
+        transport.post(
+          Uri.parse('https://relay.example/$path'),
+          headers: const {},
+          body: const [],
+          timeout: const Duration(seconds: 5),
+          cancel: stop,
+        );
+    final grant = expectLater(
+      read('grant', stop: cancel.future),
+      throwsA(isA<http.RequestAbortedException>()),
+    );
+    final peer = read('peer');
+    cancel.complete();
+    await aborted.future.timeout(const Duration(seconds: 2));
+    response.complete();
+    await grant;
+    expect((await peer).statusCode, 200);
+  });
   test('the default transport honors http.runWithClient', () async {
     final requests = <http.Request>[];
     final response = await http.runWithClient(

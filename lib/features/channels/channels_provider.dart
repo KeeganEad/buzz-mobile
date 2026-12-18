@@ -9,6 +9,8 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/activity/thread_participation.dart';
+import '../../shared/background_refresh/background_refresh.dart'
+    show RefreshStop;
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
@@ -156,7 +158,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
   int _ordinaryListReads = 0;
-  bool _deferredQuietSenders = false;
+  final _deferredQuietSenders = <String>{};
   bool _backgroundRefreshInFlight = false;
   bool _backgroundRefreshQueued = false;
   int _buildGeneration = 0;
@@ -293,9 +295,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     });
     _listenQuietAgentMessages();
     ref.listen(appLifecycleProvider, (_, next) {
-      if (next != AppLifecycleState.resumed || !_deferredQuietSenders) return;
-      _deferredQuietSenders = false;
-      _requiet(_quietAgents);
+      if (next != AppLifecycleState.resumed || _deferredQuietSenders.isEmpty) {
+        return;
+      }
+      _requestProfiles(_deferredQuietSenders.toList());
+      _deferredQuietSenders.clear();
     });
     _saveSnapshot = pubkey == null
         ? null
@@ -372,6 +376,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _completeWindows.clear();
       _fullUnreadWindows.clear();
       _homeRoots.clear();
+      _deferredQuietSenders.clear();
       _unreadDeletedIdsByChannel.clear();
       _unscopedUnreadDeletedIds.clear();
       _cancelListRead();
@@ -698,7 +703,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // part of the provider's readiness path. Every refresh queues a generation;
     // a later refresh or scope switch retires older queued/in-flight work.
     if (subscribeLive) {
-      unawaited(_subscribeLive(channels, fence));
+      _ordinaryListReads++;
+      unawaited(
+        _subscribeLive(channels, fence).whenComplete(() {
+          _ordinaryListReads--;
+        }),
+      );
     }
     // Guard the provider-state write in `retryDirectory` and `build`: the
     // caller assigns whatever this returns, so the last check belongs here.

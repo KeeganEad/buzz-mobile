@@ -68,7 +68,14 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
 
         settle();
         expect(names(), ['general']);
+        final history = relay.holdQuery(match: (f) => f['limit'] == 1000);
+        unawaited(container.read(channelsProvider.notifier).refresh());
+        settle();
         leave();
+        runRefresh();
+        expect(outcome, BackgroundRefreshOutcome.incomplete);
+        history.complete();
+        settle();
         async.elapse(const Duration(minutes: 3));
         now = now.add(const Duration(minutes: 3));
         expect(status(), SessionStatus.disconnected);

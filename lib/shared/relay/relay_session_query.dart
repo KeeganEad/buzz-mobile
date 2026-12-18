@@ -7,6 +7,7 @@ extension _SessionQuery on RelaySessionNotifier {
     String path,
     Object payload, {
     bool Function()? canSend,
+    Future<void>? cancel,
     required Duration timeout,
   }) async {
     if (_disposed || _ageRestricted) {
@@ -32,10 +33,12 @@ extension _SessionQuery on RelaySessionNotifier {
       },
       body: bodyBytes,
       timeout: timeout,
+      cancel: cancel,
       decorate: (client, active) => HostedRelayHttpClient(
         _snapshotAuth,
         config,
         inner: client,
+        refreshOnly: canSend != null,
         canSend: () =>
             active() &&
             !_disposed &&

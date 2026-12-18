@@ -210,12 +210,14 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   /// Check the grant again after hosted authentication, just before sending.
   Future<List<NostrEvent>> queryInBackground(
     List<NostrFilter> filters,
-    bool Function() canSend,
-  ) => _postForEvents(
+    bool Function() canSend, {
+    Future<void>? cancel,
+  }) => _postForEvents(
     '/query',
     filters.map((f) => f.toJson()).toList(),
     timeout: const Duration(seconds: 8),
     canSend: canSend,
+    cancel: cancel,
   );
 
   RelayConfig get _snapshotConfig => ref.read(relayConfigProvider);

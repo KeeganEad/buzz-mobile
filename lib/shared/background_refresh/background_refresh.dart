@@ -36,6 +36,14 @@ enum BackgroundRefreshOutcome {
   signedOut,
 }
 
+/// The same stop bounds both synchronous writes and outstanding downloads.
+class RefreshStop {
+  RefreshStop._(this._stop);
+  final Completer<BackgroundRefreshOutcome> _stop;
+  bool call() => _stop.isCompleted;
+  Future<void> get whenStopped => _stop.future;
+}
+
 /// One read-only refresh bounded by the time iOS grants.
 class BackgroundRefresh {
   BackgroundRefresh({
@@ -50,7 +58,7 @@ class BackgroundRefresh {
   /// returns whether reading the history succeeded throughout. Once
   /// `stopped` returns true the run has ended, and the refresh starts no
   /// further read.
-  final Future<bool> Function(bool Function() stopped) refresh;
+  final Future<bool> Function(RefreshStop stopped) refresh;
 
   final Duration softDeadline;
 
@@ -77,8 +85,11 @@ class BackgroundRefresh {
       () => stopWith(BackgroundRefreshOutcome.deadline),
     );
     try {
-      return await Future.any([_work(stop), stop.future]);
+      final outcome = await Future.any([_work(stop), stop.future]);
+      stopWith(outcome);
+      return outcome;
     } finally {
+      stopWith(BackgroundRefreshOutcome.incomplete);
       deadline.cancel();
       _stop = null;
     }
@@ -103,8 +114,7 @@ class BackgroundRefresh {
     final signedIn = await prepare();
     if (stop.isCompleted) return stop.future;
     if (!signedIn) return BackgroundRefreshOutcome.signedOut;
-    bool stopped() => stop.isCompleted || !identical(_stop, stop);
-    final complete = await refresh(stopped);
+    final complete = await refresh(RefreshStop._(stop));
     if (stop.isCompleted) return stop.future;
     return complete
         ? BackgroundRefreshOutcome.completed

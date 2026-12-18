@@ -110,7 +110,12 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     }
 
     fence.ensureCurrent();
-    _unreadCatchUp = _catchUpUnreadEvents(channels, fence, subscriptionVersion);
+    // Setup completes independently, but its history still owns the list.
+    _ordinaryListReads++;
+    _unreadCatchUp = _catchUpUnreadEvents(channels, fence, subscriptionVersion)
+        .whenComplete(() {
+          _ordinaryListReads--;
+        });
     _notifyUnreadReadinessChanged();
     unawaited(_unreadCatchUp);
   }
@@ -611,7 +616,7 @@ class _LatestWindowUnavailable implements Exception {
 extension BackgroundChannelRead on ChannelsNotifier {
   /// The foreground owns the generation. A grant only borrows its current
   /// value, so a later foreground read always wins, even during expiry.
-  Future<bool> refreshForBackgroundRun(bool Function() stopped) async {
+  Future<bool> refreshForBackgroundRun(RefreshStop stopped) async {
     // Ordinary reads can publish after a grant borrowing their generation.
     if (stopped() || _ordinaryListReads != 0 || _backgroundRefreshInFlight) {
       return false;
@@ -621,8 +626,9 @@ extension BackgroundChannelRead on ChannelsNotifier {
       coordinator,
       coordinator.currentScope(),
       coordinator.generation,
-      stopped,
+      stopped.call,
     );
+    coordinator.watchGrant(fence, stopped);
     try {
       final save = _saveSnapshot;
       final channels = await _fetchChannels(
@@ -642,6 +648,8 @@ extension BackgroundChannelRead on ChannelsNotifier {
       return false;
     } on StaleChannelRefresh {
       return false;
+    } finally {
+      coordinator.endGrant(fence);
     }
   }
 }

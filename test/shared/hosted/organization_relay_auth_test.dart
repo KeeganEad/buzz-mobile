@@ -50,13 +50,17 @@ void main() {
 
     BuilderlabAccountClient organizationClient({
       Future<void> Function()? onIdentity,
+      bool rejectIdentity = false,
       Future<void> Function(String?)? onSessionChanged,
     }) => BuilderlabAccountClient(
       accountOrigin: organization,
       onSessionChanged: onSessionChanged,
       httpClient: MockClient((request) async {
         requests.add(request);
-        if (request.url.path.endsWith('/current')) await onIdentity?.call();
+        if (request.url.path.endsWith('/current')) {
+          await onIdentity?.call();
+          if (rejectIdentity) return http.Response('{}', 401);
+        }
         expect(request.url.origin, organization.origin);
         expect(request.headers['X-BB-Session-Credential'], 'org-secret');
         return switch (request.url.path) {
@@ -152,6 +156,27 @@ void main() {
       },
     );
 
+    test(
+      'a late identity rejection cannot start another session check',
+      () async {
+        await saveSession();
+        var active = true;
+        final auth = relayAuth(
+          organizationClient(
+            onIdentity: () async {
+              active = false;
+            },
+            rejectIdentity: true,
+          ),
+        );
+        await expectLater(
+          auth.headers(relay, canSend: () => active),
+          throwsStateError,
+        );
+        expect(requests.where((r) => r.url.path.endsWith('/me')), hasLength(1));
+      },
+    );
+
     for (final shared in [false, true]) {
       test(
         'expiry during identity lookup preserves only active callers (shared $shared)',
@@ -227,6 +252,21 @@ void main() {
       final auth = relayAuth(organizationClient());
       expect(await auth.headers(relay), contains('Nostr-Federated-Identity'));
     });
+
+    test(
+      'ordinary authentication picks up a grant’s deferred key backup once',
+      () async {
+        await saveSession();
+        final account = organizationClient();
+        final backup = _RecordingKeyBackup(account);
+        final auth = relayAuth(account, backup: backup);
+        final grant = await auth.headers(relay, refreshOnly: true);
+        expect(backup.backedUp, isEmpty);
+        expect(await auth.headers(relay), grant);
+        expect(await auth.headers(relay), grant);
+        expect(backup.backedUp, [keys.public]);
+      },
+    );
 
     test('an issued assertion serves cached reads for the relay', () async {
       await saveSession();
