@@ -1,6 +1,8 @@
 import '../../shared/widgets/buzz_switch.dart';
 import '../../shared/extensions/extension_registry.dart';
 import '../../shared/extensions/extension_visibility.dart';
+import '../../shared/settings/name_preference.dart';
+import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/settings/follow_up_behavior.dart';
 import '../../shared/widgets/buzz_setting_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -124,7 +126,7 @@ class SettingsPage extends HookConsumerWidget {
       ('Appearance', BuzzIcons.sunMoon, const ThemePickerPage()),
       if (_notificationsVisible(ref))
         ('Notifications', BuzzIcons.bell, const _NotificationsSection()),
-      ('Chats', BuzzIcons.messageCircle, const _FollowUpSetting()),
+      ('Chats', BuzzIcons.messageCircle, const _ChatSettings()),
       if (hasKey || HostedEnvironment.enabled)
         (
           'Identity',
@@ -392,6 +394,40 @@ class _RowChevron extends StatelessWidget {
       BuzzIcons.chevronRight,
       size: 18,
       color: context.colors.onSurfaceVariant,
+    );
+  }
+}
+
+class _ChatSettings extends ConsumerWidget {
+  const _ChatSettings();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final verified = ref.watch(verifiedNamesEnabledProvider);
+    final full = verified && ref.watch(showFullNamesProvider);
+    return Column(
+      children: [
+        const _FollowUpSetting(),
+        if (verified)
+          AppListCard(
+            verticalPadding: Grid.twelve,
+            children: [
+              BuzzSettingMenu<bool>(
+                controlKey: const ValueKey('show-people-by'),
+                grouped: true,
+                enabled: true,
+                label: 'Show people by',
+                value: full,
+                valueLabel: full ? 'Full name' : 'Username',
+                options: const [
+                  BuzzSettingMenuOption(label: 'Username', value: false),
+                  BuzzSettingMenuOption(label: 'Full name', value: true),
+                ],
+                onSelected: ref.read(showFullNamesProvider.notifier).select,
+              ),
+            ],
+          ),
+      ],
     );
   }
 }

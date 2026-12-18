@@ -466,6 +466,7 @@ void main() {
     h.start([subjectA]);
     expect(h.profiles, isNotEmpty);
 
+    expect(h.container.read(verifiedNamesEnabledProvider), isTrue);
     h.discovery = const FormatException('garbled');
     h.async.elapse(const Duration(minutes: 5));
     expect(h.profiles[subjectA], isNotNull);
@@ -474,6 +475,7 @@ void main() {
     h.discovery = <String, Object>{};
     h.async.elapse(const Duration(minutes: 5));
     expect(h.profiles, isEmpty);
+    expect(h.container.read(verifiedNamesEnabledProvider), isFalse);
 
     h.discovery = discoveryDocument(authority);
     h.async.elapse(const Duration(minutes: 5));
