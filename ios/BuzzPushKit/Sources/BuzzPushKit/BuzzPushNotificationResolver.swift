@@ -237,19 +237,58 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       completion([], nil)
       return
     }
+    // A lease that opted into group push is woken for mentions of a group the reader is
+    // in, which name no `p`, so no policy's query finds them. They come from a read of
+    // mentions of the reader, alongside the policies' query.
+    let reader = community.pubkey?.lowercased() ?? ""
+    let mentionsBody =
+      community.optsIntoGroups
+      ? try? JSONSerialization.data(withJSONObject: [
+        Self.mentionsFilter(reader: reader, since: Int(now().timeIntervalSince1970))
+      ])
+      : nil
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
-      (assertion, finish: @escaping ((Data?, URLResponse?, Error?), Bool) -> Void) in
+      (assertion, finish: @escaping (((Data?, URLResponse?, Error?), Data?), Bool) -> Void) in
+      let canRetry = {
+        self.matchingPrivateKey(for: community) == privateKey && self.isCurrent(assertion)
+      }
+      let group = DispatchGroup()
+      let lock = NSLock()
+      var policies: (Data?, URLResponse?, Error?) = (nil, nil, nil)
+      var mentions: Data?
+      group.enter()
       self.send(
         url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header,
-        session: self.session,
-        canRetry: {
-          self.matchingPrivateKey(for: community) == privateKey && self.isCurrent(assertion)
-        }
+        session: self.session, canRetry: canRetry
       ) { data, response, error in
-        finish((data, response, error), BuzzRelayAssertionIssuer.isChallenge(response))
+        lock.lock()
+        policies = (data, response, error)
+        lock.unlock()
+        group.leave()
+      }
+      if let mentionsBody {
+        group.enter()
+        self.send(
+          url: url, body: mentionsBody, privateKey: privateKey,
+          federatedIdentity: assertion?.header, session: self.session, canRetry: canRetry
+        ) { data, response, _ in
+          // A failed or refused read is no events, so the push resolves as without it.
+          if let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) {
+            lock.lock()
+            mentions = data
+            lock.unlock()
+          }
+          group.leave()
+        }
+      }
+      group.notify(queue: .global(qos: .userInitiated)) {
+        lock.lock()
+        let result = (policies, mentions)
+        lock.unlock()
+        finish(result, BuzzRelayAssertionIssuer.isChallenge(result.0.1))
       }
     } completion: { result, assertion in
-      let (data, response, error) = result
+      let ((data, response, error), mentionsData) = result
       guard self.matchingPrivateKey(for: community) != nil, self.isCurrent(assertion),
         let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
         let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
@@ -258,11 +297,19 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         completion([], assertion)
         return
       }
+      let mentioned =
+        mentionsData.flatMap { try? JSONDecoder().decode([VerifiedNostrEvent].self, from: $0) }
+        ?? []
+      let mentionIDs = Set(mentioned.map(\.id))
+      var seen = Set<String>()
       let candidates = Self.messages(
-        events: events.filter { event in
-          event.hasValidIDAndSignature()
+        events: (events + mentioned).filter { event in
+          seen.insert(event.id).inserted && event.hasValidIDAndSignature()
             && community.policies.contains { policy in
-              PushLeaseMatcher.matches(event: event, policy: policy)
+              // A mention of the reader matches as the relay matched it.
+              mentionIDs.contains(event.id)
+                ? PushLeaseMatcher.matchesMentioning(event: event, reader: reader, policy: policy)
+                : PushLeaseMatcher.matches(event: event, policy: policy)
             }
         },
         community: community
@@ -274,6 +321,17 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       self.eligible(candidates, installation: installation, community: community,
         relayURL: relayURL, privateKey: privateKey, assertion: assertion, completion: completion)
     }
+  }
+
+  /// The read for a lease that opted into group push: mentions of `reader` that tag it
+  /// with `p` or a group it is in with `g` (NIP-LM, `buzz:mentions-groups`), alone in a
+  /// request. It looks back the hour the relay keeps a wake deliverable, so the message
+  /// that caused this push is in it, and takes the policies' query limit.
+  static func mentionsFilter(reader: String, since now: Int) -> [String: Any] {
+    [
+      "#t": ["buzz:mentions", "buzz:mentions-groups"], "#p": [reader],
+      "since": now - 3_600, "limit": 10,
+    ]
   }
 
   /// Runs `attempt` with the relay's NIP-FI assertion, if any. A hosted relay is tried without

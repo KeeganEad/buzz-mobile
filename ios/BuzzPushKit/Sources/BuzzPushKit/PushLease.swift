@@ -20,6 +20,11 @@ public struct PushLeaseCommunity: Codable, Equatable, Sendable {
   public var eligibilityInstallationId: String?
   public let policies: [PushResolutionPolicy]
 
+  /// Whether this community's lease opted into group push: every policy carries `groups`.
+  public var optsIntoGroups: Bool {
+    !policies.isEmpty && policies.allSatisfy { $0.groups == true }
+  }
+
   public init(
     id: String,
     name: String,
@@ -43,15 +48,20 @@ public struct PushResolutionPolicy: Codable, Equatable, Sendable {
   public let filter: PushLeaseFilter
   public let ignore: [PushLeaseFilter]
   public let suppress: PushLeaseSuppression?
+  /// Whether the lease subscription opted into group mentions (`buzz-push-groups`).
+  /// Absent in snapshots written before group push.
+  public let groups: Bool?
 
   public init(
     filter: PushLeaseFilter,
     ignore: [PushLeaseFilter] = [],
-    suppress: PushLeaseSuppression? = nil
+    suppress: PushLeaseSuppression? = nil,
+    groups: Bool? = nil
   ) {
     self.filter = filter
     self.ignore = ignore
     self.suppress = suppress
+    self.groups = groups
   }
 }
 
@@ -129,6 +139,28 @@ public enum PushLeaseMatcher {
       return false
     }
     return true
+  }
+}
+
+extension PushLeaseMatcher {
+  /// Whether `policy` selects `event` as the relay's group matcher would for `reader`
+  /// (`buzz-push-groups`): it counts each member of a group the event mentions as
+  /// `p`-tagged, under the same filters, ignore filters (mutes, the reader's own
+  /// messages) and `p_tags_max`. So the event is matched as if it also tagged `reader`
+  /// with `p`. The relay counts every member the group adds; the phone only knows
+  /// itself, so its count can only be lower. Port of `pushSubscriptionMatchesMentioning`.
+  public static func matchesMentioning(
+    event: VerifiedNostrEvent,
+    reader: String,
+    policy: PushResolutionPolicy
+  ) -> Bool {
+    guard !event.hasAnyTag(named: "p", values: [reader]) else {
+      return matches(event: event, policy: policy)
+    }
+    let tagged = VerifiedNostrEvent(
+      id: event.id, pubkey: event.pubkey, createdAt: event.createdAt, kind: event.kind,
+      tags: event.tags + [["p", reader]], content: event.content, sig: event.sig)
+    return matches(event: tagged, policy: policy)
   }
 }
 
