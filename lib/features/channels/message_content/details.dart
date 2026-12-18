@@ -9,7 +9,7 @@ const _briefLines = 4;
 const _previewLimit = 1000;
 final _leadingHeading = RegExp(r'^(#{1,6})[ \t]+[^\n]+\n\s*');
 
-class _DetailsBody extends HookWidget {
+class _DetailsBody extends HookConsumerWidget {
   const _DetailsBody({
     super.key,
     required this.id,
@@ -35,12 +35,12 @@ class _DetailsBody extends HookWidget {
   final bool edited;
   final Widget child;
 
-  String plain(String source) =>
+  String plain(String source, Map<String, String> labels) =>
       messagePreviewPieces(
             source,
             maxLines: _briefLines,
             mentionNames: mentionNames,
-            mentionLabels: mentionLabels,
+            mentionLabels: labels,
             mentionBindings: mentionBindings,
           )
           .map(
@@ -61,7 +61,7 @@ class _DetailsBody extends HookWidget {
           .join();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final storage = PageStorage.maybeOf(context);
     final key = ('message-details', id);
     final choice = useState<bool?>(
@@ -91,7 +91,26 @@ class _DetailsBody extends HookWidget {
     final body = source.substring(heading?.end ?? 0);
     final split = body.indexOf(RegExp(r'\n[ \t\r]*\n'));
     final opening = split < 0 ? body : body.substring(0, split);
-    final brief = plain(opening);
+    // Identity links name their own keys. Resolve just the preview's links
+    // for display without turning them into bindings for plain mentions.
+    final title = heading?[0]?.trim();
+    final channel = IdentityLinkChannel.of(context);
+    final linked = channel == null
+        ? const <String, String>{}
+        : watchChannelIdentityLabels(
+            ref,
+            channel,
+            const [],
+            linkedPubkeys: {
+              if (title != null)
+                ...messagePreviewIdentityKeys(title, maxLines: 1),
+              ...messagePreviewIdentityKeys(opening, maxLines: _briefLines),
+            },
+          );
+    final labels = linked.isEmpty
+        ? mentionLabels
+        : {...mentionLabels, ...linked};
+    final brief = plain(opening, labels);
     final textStyle = DefaultTextStyle.of(
       context,
     ).style.merge(style).copyWith(color: ink);
@@ -127,7 +146,7 @@ class _DetailsBody extends HookWidget {
               Semantics(
                 headingLevel: heading[1]!.length,
                 child: Text(
-                  plain(heading[0]!.trim()),
+                  plain(title!, labels),
                   style: textStyle.copyWith(fontWeight: FontWeight.bold),
                 ),
               ),

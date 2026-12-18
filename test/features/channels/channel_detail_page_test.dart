@@ -20087,6 +20087,17 @@ void main() {
                   '${link('Previous', unknown)}',
               createdAt: 1100,
             ),
+            _textMsg(
+              id: 'details-links',
+              pubkey: 'alice',
+              content:
+                  '# ${link('Wes', mallory)}\n\n'
+                  '${link('Scout', scoutA)}\n${link('Scout', scoutB)}\n\nMore',
+              createdAt: 1150,
+              extraTags: const [
+                ['audience', 'details'],
+              ],
+            ),
             // buzz-app writes a tagged mention as a link too.
             _textMsg(
               id: 'tagged-link',
@@ -20129,6 +20140,22 @@ void main() {
       // A key with no name here, tagged or not, keeps the label written
       // into its link.
       expect([pills.first, pills.last], ['Tagged', 'Previous']);
+
+      expect(find.text('@Mallory'), findsOneWidget);
+      final brief = '@${pills[2]}\n@${pills[3]}';
+      expect(find.text(brief), findsOneWidget);
+      for (final name in pills.sublist(1, 4)) {
+        expect(
+          find.bySemanticsLabel(RegExp(RegExp.escape('@$name'))),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(find.text('Show more'));
+      await tester.pumpAndSettle();
+      final expanded = tester
+          .widgetList<MessageMentionPill>(find.byType(MessageMentionPill))
+          .map((pill) => pill.label);
+      expect(expanded, unorderedEquals([...pills, ...pills.sublist(1, 4)]));
     });
 
     testWidgets('an identity link pill catches up after restart and reconnect', (
