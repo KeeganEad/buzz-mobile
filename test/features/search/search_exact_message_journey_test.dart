@@ -1,6 +1,7 @@
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -144,14 +145,19 @@ void main() {
         ['h', _channelId],
       ],
     );
-    // Two hits older than the newest window of 50 rows, and a recent one.
-    final oldHit = message('old hit', now - 9000);
+    // With 49 newer posts, the first window splits this second by ID.
+    final pair = [message('one', now - 1000), message('two', now - 1000)]
+      ..sort((a, b) => a.id.compareTo(b.id));
+    // A tall pinned unread keeps the viewport from fitting the oldest row.
+    final oldHit = message('old hit\n' * 24, now - 9000);
     final oldHit2 = message('second old hit', now - 8000);
     final recentHit = message('recent hit', now - 30);
     relay.seed([
       oldHit,
       oldHit2,
       for (var i = 0; i < 60; i++) message('filler $i', now - 7000 + i * 100),
+      ...pair,
+      for (var i = 0; i < 48; i++) message('new $i', now - 900 + i),
       recentHit,
     ]);
     int idReads() =>
@@ -210,8 +216,31 @@ void main() {
     expect(idReads(), 1);
     admitted.complete();
     await tester.pumpAndSettle();
-    expect(find.text('old hit'), findsOneWidget);
+    expect(find.textContaining('old hit'), findsOneWidget);
     expect(idReads(), 1);
+
+    // A detached hit cannot fetch nearby history. Keep it pinned as an
+    // unread while opening the oldest hit in the window.
+    int olderReads() => relay.queries
+        .expand((q) => q)
+        .where((f) => f.containsKey('before_id') && f['top_level'] == true)
+        .length;
+    expect(olderReads(), 0);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChannelDetailPage)),
+      listen: false,
+    );
+    expect(
+      container
+          .read(readStateProvider.notifier)
+          .markContextUnread('msg:${oldHit.id}', channelId: _channelId),
+      isTrue,
+    );
+    await show(hit(pair.first));
+    await tester.pumpAndSettle();
+    expect(find.text(pair.first.content), findsOneWidget);
+    expect(find.text(pair.last.content), findsOneWidget);
+    expect(olderReads(), 1);
 
     // An open abandoned while offline sends nothing once back online.
     final authenticated = relay.holdAuth();

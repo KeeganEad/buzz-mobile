@@ -110,6 +110,7 @@ bool _historyFits(
   required Iterable<ItemPosition> positions,
   required List<List<MainTimelineEntry>> rows,
   required ChannelMessagesNotifier notifier,
+  required String? searchHitId,
   required int? searchAnchor,
   required bool scrolled,
   required bool busy,
@@ -127,7 +128,8 @@ bool _historyFits(
       pages == 0 &&
       nearEdge &&
       !notifier.windowRefreshDue &&
-      !notifier.isDetachedTarget(rows.first.first.message.id) &&
+      searchHitId != null &&
+      !notifier.isDetachedTarget(searchHitId) &&
       positions.any((p) => p.index == searchAnchor);
   final stopped = paused || pages >= _maxAutoOlderPages;
   return (

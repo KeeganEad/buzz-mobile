@@ -318,12 +318,10 @@ class _MessageList extends HookConsumerWidget {
 
     int? reversedIndexOf(String? messageId) {
       if (messageId == null) return null;
-      final chronologicalIndex = displayEntries.indexWhere(
+      final index = displayEntries.indexWhere(
         (group) => group.any((entry) => entry.message.id == messageId),
       );
-      return chronologicalIndex < 0
-          ? null
-          : displayEntries.length - 1 - chronologicalIndex;
+      return index < 0 ? null : displayEntries.length - 1 - index;
     }
 
     double latestAlignment({double? inset}) {
@@ -588,6 +586,7 @@ class _MessageList extends HookConsumerWidget {
           final (:fetch, :offerLoadEarlier) = _viewportFill(
             positions: positions,
             rows: displayEntries,
+            searchHitId: initialMessageId,
             notifier: notifier,
             searchAnchor: searchHit ? initialMessageAnchor.value : null,
             scrolled: hasUserScrolled.value,
@@ -636,6 +635,7 @@ class _MessageList extends HookConsumerWidget {
         channelId,
         searchHit,
         displayEntries,
+        initialMessageId,
         itemPositionsListener,
         appBarTitleContentHeight,
         composerDockHeight,
