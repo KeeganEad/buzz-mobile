@@ -716,9 +716,11 @@ void main() {
     );
     final container = ProviderContainer(
       overrides: [
-        _unsignedAdmits,
         relaySessionProvider.overrideWith(() => session),
         // Parses at once, so admission ends before the batch timer fires.
+        admittedProfileParserProvider.overrideWithValue(
+          (events) async => [for (final e in events) parseProfileEvent(e)],
+        ),
         profileEventBatchParserProvider.overrideWithValue(
           (events) async => [for (final e in events) parseProfileEvent(e)],
         ),

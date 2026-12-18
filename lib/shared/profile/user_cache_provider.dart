@@ -335,12 +335,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   /// Stores profiles another reader fetched with the batch filter, checked
-  /// and admitted as a batch's are, and counts their keys as answered, so
-  /// they aren't downloaded again. Returns whether they were stored.
+  /// and admitted as a batch's are, and counts as answered each key whose
+  /// verified event is the one now stored, so it isn't downloaded again.
+  /// Returns whether they were stored.
   Future<bool> admit(List<NostrEvent> events) async {
     if (events.isEmpty) return true;
     final generation = _generation;
-    final malformed = <String>{};
+    final answered = <String>{};
     final keys = {for (final event in events) event.pubkey.toLowerCase()};
     // A profile the snapshot would save, such as one it restored, keeps
     // its place there, though its verified name is still tracked on view.
@@ -353,7 +354,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       generation,
       background: true,
       verify: true,
-      malformed: malformed,
+      answered: answered,
     )) {
       return false;
     }
@@ -361,7 +362,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _savedUntracked.addAll(saved.where(_untracked.contains));
     // A foreground lookup of them that hasn't gone out is answered too, so
     // it downloads none of them again and holds up no other avatar.
-    final answered = keys.difference(malformed).where(state.containsKey);
     _pending.removeAll(answered);
     // Its waiting batch, timed or queued behind one in flight, is done.
     if (_pending.isEmpty && _batchCompleter != null) {
@@ -371,14 +371,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _batchCompleter = null;
       _scheduleBackgroundBatch();
     }
-    // A name whose record couldn't be read or verified is still looked up,
-    // or checked again if restored.
-    final read = keys.difference(malformed);
-    _unrevalidated.removeAll(read);
-    _linkedUnanswered.removeAll(read);
-    _retriedLive.removeAll(read);
-    _background.removeAll(read);
-    _backgroundPending.removeAll(read);
+    // A name whose record couldn't be read or verified, or was older than
+    // the stored one, is still looked up, or checked again if restored.
+    _unrevalidated.removeAll(answered);
+    _linkedUnanswered.removeAll(answered);
+    _retriedLive.removeAll(answered);
+    _background.removeAll(answered);
+    _backgroundPending.removeAll(answered);
     return true;
   }
 
@@ -742,6 +741,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     bool background = false,
     bool verify = false,
     Set<String>? malformed,
+    Set<String>? answered,
   }) {
     // Both refresh and preload share one worker slot. Keep this queue across
     // community changes so an old worker cannot overlap a new community's job.
@@ -798,6 +798,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       }
       if (!_isCurrent(generation)) return false;
       _mergeParsedProfiles(profiles);
+      answered?.addAll([
+        for (final p in profiles)
+          if (_profileEventOrders[p.profile.pubkey]?.eventId == p.eventId)
+            p.profile.pubkey,
+      ]);
       return true;
     });
     // Callers receive the original error; only the sequencing tail recovers so

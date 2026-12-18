@@ -55,15 +55,16 @@ void main() {
   ProviderContainer cacheScope(
     _ProfileSession session, {
     bool verifyAdmits = false,
+    Future<List<ParsedProfileEvent>> Function(List<NostrEvent>)? admits,
   }) {
     final container = ProviderContainer(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(_Config.new),
         relaySessionProvider.overrideWith(() => session),
-        if (!verifyAdmits)
+        if (!verifyAdmits || admits != null)
           admittedProfileParserProvider.overrideWithValue(
-            parseProfileEventBatchSkippingMalformed,
+            admits ?? parseProfileEventBatchSkippingMalformed,
           ),
       ],
     );
@@ -210,6 +211,51 @@ void main() {
     );
     expect(cache.state[agent]?.displayName, 'Late');
     expect(cache.state[agent]?.ownerPubkey, isNull);
+  });
+
+  test('an older directory profile cancels no queued revalidation of a '
+      'restored owner missing its signed copy', () async {
+    final agent = derivePublicKeyHex(_agentSecret);
+    final owner = derivePublicKeyHex(_ownerSecret);
+    final attested = _signedProfile(name: 'Helper', createdAt: 10);
+    await prefs.setString(
+      ProfileSnapshotStorage.key(pubkeyFromNsec(_nsec)!, _relay),
+      jsonEncode({
+        'v': 1,
+        'profiles': [
+          {
+            'pubkey': agent,
+            'event_id': attested.id,
+            'created_at': attested.createdAt,
+            'display_name': 'Helper',
+            'owner': owner,
+          },
+        ],
+      }),
+    );
+    final held = Completer<List<NostrEvent>>();
+    final session = _ProfileSession([held.future]);
+    final scope = cacheScope(
+      session,
+      // Checks at once, so admission ends before the batch timer fires.
+      admits: (events) async => [
+        for (final e in events) parseProfileEvent(e, verified: true),
+      ],
+    );
+    final cache = scope.read(userCacheProvider.notifier);
+    final preloaded = cache.preload([agent]);
+    expect(
+      await cache.admit([_signedProfile(name: 'Old', createdAt: 5)]),
+      isTrue,
+    );
+    expect(cache.state[agent]?.displayName, 'Helper');
+
+    expect(await preloaded, isTrue);
+    // The revalidation still goes out, and fills in the signed copy.
+    held.complete([attested]);
+    await _settled(scope, (p) => p[agent]?.ownerEvidence != null);
+    expect(session.requests, 1);
+    expect(scope.read(verifiedProfileOwnerProvider(agent)), owner);
   });
 
   test('signed owner evidence persists, backfills and is replaced', () async {
