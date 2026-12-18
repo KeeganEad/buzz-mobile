@@ -124,6 +124,29 @@ void main() {
     expect(isQuiet(_relayed(3, signer: helper, agent: _agent)), isFalse);
   });
 
+  test('a relayed message whose agent\'s checked profile names the signer '
+      'asks for no sender profile', () async {
+    final sub = container.listen(quietAgentMessagesProvider, (_, _) {});
+    addTearDown(sub.close);
+    checked.complete([_owner]);
+    name(const [QuietAgentConversation.channel(_channel)]);
+    // Loads and checks _agent's profile, which names _owner.
+    container
+        .read(quietAgentMessagesProvider)
+        .isQuiet(_message(1), channelType: 'stream');
+    await pumpEventQueue();
+
+    final relayed = _relayed(2, signer: _owner, agent: _agent);
+    expect(isQuiet(relayed), isTrue);
+    expect(
+      container
+          .read(quietAgentMessagesProvider)
+          .unknownSenders(relayed, channelType: 'stream'),
+      isEmpty,
+      reason: 'the agent\'s profile already proves the relay',
+    );
+  });
+
   test('a message found quiet stays quiet after switching identity and '
       'back, though no conversation is named any more', () async {
     final sub = container.listen(quietAgentMessagesProvider, (_, _) {});

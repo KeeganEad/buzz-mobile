@@ -152,8 +152,9 @@ class QuietAgentMessages {
 
   /// The identities whose profiles would say whether [event], in a named
   /// conversation, is an agent's: its signer when nothing says yet that it is
-  /// an agent, and the agent its `relayed-from` tag names when that agent's
-  /// owner isn't known yet. Each is returned once per community and identity.
+  /// an agent or that it relayed this message for an agent it owns, and the
+  /// agent its `relayed-from` tag names when that agent's owner isn't known
+  /// yet. Each is returned once per community and identity.
   List<String> unknownSenders(
     NostrEvent event, {
     required String? channelType,
@@ -162,8 +163,9 @@ class QuietAgentMessages {
     if (!_inScope(event, channelId, channelType)) return const [];
     final signer = event.pubkey.toLowerCase();
     final relayed = _relayedFrom(event, signer);
+    final verified = relayed != null && _profileOwners[relayed] == signer;
     return [
-      if (!_isAgent(signer) && _hex64.hasMatch(signer)) signer,
+      if (!verified && !_isAgent(signer) && _hex64.hasMatch(signer)) signer,
       if (relayed != null && !_profileOwners.containsKey(relayed)) relayed,
     ].where(_memo.asked.add).toList();
   }
