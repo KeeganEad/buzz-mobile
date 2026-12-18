@@ -216,6 +216,11 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
         () => isCurrent,
         cancel: _abort.future,
       );
+    } on RelayResponseTooLarge {
+      // Even an optional lookup must not turn a truncated reply into a
+      // successful grant. Stop siblings before they issue another request.
+      abort();
+      throw const StaleChannelRefresh();
     } on RelayQueryException catch (error) {
       if (error.statusCode == 429) abort();
       rethrow;

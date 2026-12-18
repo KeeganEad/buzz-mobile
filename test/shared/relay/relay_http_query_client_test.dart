@@ -35,6 +35,7 @@ void main() {
           body: const [],
           timeout: const Duration(seconds: 5),
           cancel: stop,
+          maxBytes: stop == null ? null : 1024,
         );
     final grant = expectLater(
       read('grant', stop: cancel.future),

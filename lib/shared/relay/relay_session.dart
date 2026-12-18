@@ -58,7 +58,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     Future<void> Function(Duration) replayDelay = Future.delayed,
     RelayTimerFactory reconnectTimerFactory = Timer.new,
     Random? random,
-    RelayQueryDecoder queryDecoder = decodeRelayQueryResponse,
+    RelayQueryDecoder? queryDecoder,
     ReadStateSnapshotDecoder snapshotDecoder = decodeReadStateSnapshot,
     AppLifecycleState? Function() lifecycleState = _noLifecycleState,
   }) : _httpQueryClient = RelayHttpQueryClient(
@@ -87,7 +87,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   final Future<void> Function(Duration) _replayDelay;
   final RelayTimerFactory _reconnectTimerFactory;
   final Random _random;
-  final RelayQueryDecoder _queryDecoder;
+  final RelayQueryDecoder? _queryDecoder;
   final ReadStateSnapshotDecoder _snapshotDecoder;
 
   static const _baseReconnectDelayMs = relayReconnectBaseDelayMs;

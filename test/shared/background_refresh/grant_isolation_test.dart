@@ -1,4 +1,11 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:buzz/shared/auth/auth_provider.dart';
+import 'package:buzz/shared/relay/relay_query_response.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -10,6 +17,42 @@ import '../../helpers/fake_relay.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final status in [200, 503]) {
+    for (final compressed in [false, true]) {
+      test(
+        'grant rejects oversized body (status $status, gzip $compressed)',
+        () async {
+          final chunk = Uint8List(64 * 1024)..fillRange(0, 64 * 1024, 32);
+          final body = Stream<List<int>>.fromIterable([
+            for (var i = 0; i < 64; i++) chunk,
+            [91, 93],
+          ]);
+          final client = MockClient.streaming(
+            (_, _) async => http.StreamedResponse(
+              compressed ? body.transform(gzip.encoder) : body,
+              status,
+            ),
+          );
+          final container = ProviderContainer(
+            overrides: [
+              relayConfigProvider.overrideWith(_Config.new),
+              authProvider.overrideWith(_PendingAuth.new),
+              relaySessionProvider.overrideWith(
+                () => RelaySessionNotifier(httpClient: client),
+              ),
+            ],
+          );
+          addTearDown(container.dispose);
+          final session = container.read(relaySessionProvider.notifier);
+          await expectLater(
+            session.queryInBackground(const [], () => true),
+            throwsA(isA<RelayResponseTooLarge>()),
+          );
+        },
+      );
+    }
+  }
+
   test('a throttled grant leaves foreground delivery available', () async {
     final relay = FakeRelay();
     final container = ProviderContainer(overrides: relay.overrides);
@@ -85,4 +128,17 @@ void main() {
       expect(cache.state[grant.pubkey], isNull);
     },
   );
+}
+
+class _Config extends RelayConfigNotifier {
+  @override
+  RelayConfig build() => RelayConfig(
+    baseUrl: 'https://relay.example',
+    nsec: nostr.Keys.generate().nsec,
+  );
+}
+
+class _PendingAuth extends AuthNotifier {
+  @override
+  Future<AuthState> build() => Completer<AuthState>().future;
 }

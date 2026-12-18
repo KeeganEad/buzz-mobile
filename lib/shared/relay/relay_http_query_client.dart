@@ -58,51 +58,21 @@ class RelayHttpQueryClient {
     required List<int> body,
     required Duration timeout,
     Future<void>? cancel,
+    int? maxBytes,
     http.Client Function(http.Client, bool Function())? decorate,
   }) async {
-    final callSite = StackTrace.current;
-    final generation = _injectedClient == null
-        ? (_currentGeneration ??= _createGeneration())
-        : null;
-    generation?.acquire();
-    var active = true;
-    // Retiring a generation cannot stop a request on a shared session, so a
-    // timed-out request is aborted rather than left holding bandwidth.
-    final abort = Completer<void>();
-    cancel?.then((_) {
-      if (active && !abort.isCompleted) {
-        active = false;
-        abort.complete();
-      }
-    });
-    final request =
-        http.AbortableRequest('POST', url, abortTrigger: abort.future)
-          ..followRedirects = false
-          ..headers['Accept-Encoding'] = 'gzip'
-          ..headers.addAll(headers)
-          ..bodyBytes = body;
-    try {
-      final transport = _injectedClient ?? generation!.client;
-      final client = decorate?.call(transport, () => active) ?? transport;
-      return await client
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(timeout);
-    } on TimeoutException {
-      noteHttpDeadline(request);
-      if (!abort.isCompleted) abort.complete();
-      if (identical(_currentGeneration, generation)) {
-        _currentGeneration = null;
-      }
-      generation?.retire();
-      Error.throwWithStackTrace(
-        _timedOut(timeout, RelayCall.query),
-        trimCallSite(callSite),
-      );
-    } finally {
-      active = false;
-      generation?.release();
-    }
+    final request = http.Request('POST', url)
+      ..headers['Accept-Encoding'] = 'gzip'
+      ..headers.addAll(headers)
+      ..bodyBytes = body;
+    return _send(
+      request,
+      maxBytes: maxBytes,
+      timeout: timeout,
+      call: RelayCall.query,
+      cancel: cancel,
+      decorate: decorate,
+    );
   }
 
   /// Sends a non-redirecting request, bounding bytes before buffering or parsing.
@@ -114,9 +84,23 @@ class RelayHttpQueryClient {
     required Duration timeout,
     required RelayCall? call,
     http.Client Function(http.Client, bool Function())? decorate,
+  }) => _send(
+    request,
+    maxBytes: maxBytes,
+    timeout: timeout,
+    call: call,
+    decorate: decorate,
+  );
+
+  Future<http.Response> _send(
+    http.Request request, {
+    required int? maxBytes,
+    required Duration timeout,
+    required RelayCall? call,
+    Future<void>? cancel,
+    http.Client Function(http.Client, bool Function())? decorate,
   }) async {
     final callSite = StackTrace.current;
-    // As in [post], a timed-out request on a shared session is aborted.
     final abort = Completer<void>();
     final sent =
         http.AbortableRequest(
@@ -133,18 +117,25 @@ class RelayHttpQueryClient {
     generation?.acquire();
     StreamIterator<List<int>>? iterator;
     var finished = false;
+    cancel?.then((_) {
+      if (!finished && !abort.isCompleted) {
+        finished = true;
+        abort.complete();
+      }
+    });
     Future<http.Response> receive() async {
       final transport = _injectedClient ?? generation!.client;
       final client = decorate?.call(transport, () => !finished) ?? transport;
       final response = await client.send(sent);
       if (finished) {
         await response.stream.listen(null).cancel();
-        throw StateError('Relay request already timed out');
+        throw http.RequestAbortedException(request.url);
       }
-      iterator = StreamIterator(response.stream);
+      if (maxBytes == null) return http.Response.fromStream(response);
       if ((response.contentLength ?? 0) > maxBytes) {
         throw const RelayResponseTooLarge('Relay response exceeds byte limit');
       }
+      iterator = StreamIterator(response.stream);
       // Copy each chunk as it arrives. Holding the transport's chunks would
       // keep their read buffers alive until the body ends, which [maxBytes]
       // does not bound. toBytes() returns exactly the body, so neither the
@@ -183,9 +174,9 @@ class RelayHttpQueryClient {
       );
     } finally {
       finished = true;
-      // Cancelling an iterator that never listened leaves the body
+      // Rejecting the declared size before listening leaves the body
       // downloading on a shared session, so abort on every exit.
-      if (!abort.isCompleted) abort.complete();
+      if (maxBytes != null && !abort.isCompleted) abort.complete();
       if (iterator != null) await iterator!.cancel();
       generation?.release();
     }

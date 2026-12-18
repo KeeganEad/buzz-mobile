@@ -19,6 +19,9 @@ extension _SessionQuery on RelaySessionNotifier {
     final bodyBytes = utf8.encode(jsonEncode(payload));
     // Reuse the session transport on success. A timeout rotates immediately
     // for new queries, then closes the retired client after its peers finish.
+    // Up to four grant queries can overlap. Cap each before buffering and
+    // again during gzip expansion, including non-success responses.
+    final maxBytes = canSend == null ? null : 4 * 1024 * 1024;
     final response = await _httpQueryClient.post(
       Uri.parse(url),
       headers: {
@@ -34,6 +37,7 @@ extension _SessionQuery on RelaySessionNotifier {
       body: bodyBytes,
       timeout: timeout,
       cancel: cancel,
+      maxBytes: maxBytes,
       decorate: (client, active) => HostedRelayHttpClient(
         _snapshotAuth,
         config,
@@ -58,6 +62,7 @@ extension _SessionQuery on RelaySessionNotifier {
       final body = relayResponseText(
         response.bodyBytes,
         response.headers['content-type'],
+        maxInflatedBytes: maxBytes,
       );
       if (canSend == null) _activateRateLimitGateFromHttpError(body);
       throw RelayQueryException(response.statusCode, body);
@@ -66,7 +71,9 @@ extension _SessionQuery on RelaySessionNotifier {
     // A retired session reports that, not whatever its bytes decoded to.
     final List<NostrEvent> events;
     try {
-      events = await _queryDecoder(response);
+      events =
+          await (_queryDecoder?.call(response) ??
+              decodeRelayQueryResponse(response, maxInflatedBytes: maxBytes));
     } catch (error, stackTrace) {
       if (retired()) {
         throw StateError('Relay query belongs to a retired session');

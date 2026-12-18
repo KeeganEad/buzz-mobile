@@ -159,6 +159,59 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
           ),
         );
 
+        // Oversize is not an empty window. Keep the saved head and read
+        // from the same boundary next time, even as the clock advances.
+        bool historyForGeneral(Map<String, dynamic> f) =>
+            f['limit'] == 1000 &&
+            (f['#h'] as List?)?.contains(_channel) == true &&
+            (f['kinds'] as List?)?.contains(9) == true;
+        int startAt(int index) =>
+            relay.queries
+                    .skip(index)
+                    .expand((q) => q)
+                    .firstWhere(historyForGeneral)['since']
+                as int;
+        String? savedTime() =>
+            ChannelListSnapshotStorage(prefs)
+                    .read(relay.pubkey, 'https://relay.test')!
+                    .channels
+                    .singleWhere(
+                      (row) => row['name'] == 'general',
+                    )['last_message_at']
+                as String?;
+        final previous = savedTime();
+        relay.seed([
+          relay.sign(
+            kind: 9,
+            tags: [
+              ['h', _channel],
+            ],
+            createdAt: sent + 5,
+            content: 'next',
+          ),
+        ]);
+        final oversized = relay.queries.length;
+        relay.failQuery(
+          historyForGeneral,
+          status: 200,
+          body: ' ' * (4 * 1024 * 1024) + '[]',
+        );
+        runRefresh();
+        expect(outcome, BackgroundRefreshOutcome.incomplete);
+        expect(savedTime(), previous);
+        final retry = relay.queries.length;
+        now = now.add(const Duration(minutes: 2));
+        runRefresh();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(startAt(retry), startAt(oversized));
+        expect(
+          savedTime(),
+          DateTime.fromMillisecondsSinceEpoch(
+            (sent + 5) * 1000,
+            isUtc: true,
+          ).toIso8601String(),
+        );
+
         bool metadata(Map<String, dynamic> f) =>
             (f['kinds'] as List?)?.contains(39000) == true;
         addChannel(_third, 'third');

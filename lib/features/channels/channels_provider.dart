@@ -13,6 +13,8 @@ import '../../shared/background_refresh/background_refresh.dart'
     show RefreshStop;
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/relay_query_response.dart'
+    show RelayResponseTooLarge;
 import '../../shared/channels/channel_list_snapshot.dart';
 import '../../shared/channels/open_channel_directory_storage.dart';
 import '../../shared/channels/saved_message_store.dart';
