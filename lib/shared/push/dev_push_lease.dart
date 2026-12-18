@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:buzz/shared/http/app_http_client.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -328,6 +329,11 @@ class BuzzPushLeasePublication {
     required this.expiration,
     required this.plaintext,
   });
+
+  /// Whether the lease the relay took carries `groups`.
+  bool get groups =>
+      ((jsonDecode(plaintext) as Map<String, dynamic>)['subscriptions'] as List)
+          .any((s) => s is Map && s['groups'] == true);
 }
 
 /// Whether a lease for [descriptor]'s relay opts into group push. The phone
@@ -335,7 +341,24 @@ class BuzzPushLeasePublication {
 /// only where the relay advertises both. The lease is otherwise main's: it
 /// never turns on `skip_aware` for this.
 bool buzzPushLeaseWantsGroups(BuzzPushLeaseDescriptor descriptor) =>
+    buzzPushLeaseAdvertisesGroups(descriptor) &&
+    !_groupsRefused.contains(_groupsRelay(descriptor));
+
+/// Whether [descriptor]'s relay advertises what group push needs, whether or
+/// not it has refused a `groups` lease.
+bool buzzPushLeaseAdvertisesGroups(BuzzPushLeaseDescriptor descriptor) =>
     descriptor.pushGroups && descriptor.pushEligible;
+
+/// Relays (by origin and push key) that refused a `groups` lease in this
+/// process. Each descriptor is fetched afresh, so this outlives them; a new
+/// push key or a restart asks again.
+final _groupsRefused = <String>{};
+
+String _groupsRelay(BuzzPushLeaseDescriptor descriptor) =>
+    '${descriptor.origin}|${descriptor.executorKeyId}|${descriptor.executorPubkey}';
+
+@visibleForTesting
+void resetBuzzPushGroupsRefusals() => _groupsRefused.clear();
 
 typedef BuzzPushLeaseSubmit =
     Future<NostrEvent> Function({
@@ -396,7 +419,10 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
     throw const FormatException('Endpoint grant is already expired');
   }
 
-  Future<BuzzPushLeasePublication> publish(bool aware) async {
+  Future<BuzzPushLeasePublication> publish(
+    bool aware,
+    List<BuzzPushSubscription> subscriptions,
+  ) async {
     final plaintextMap = <String, dynamic>{
       'v': aware ? 2 : 1,
       if (aware) 'skip_aware': true,
@@ -445,23 +471,42 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
     );
   }
 
-  if (!eligibilityReady || !descriptor.supportsEligibility) {
-    return publish(false);
-  }
-  try {
-    return await publish(true);
-  } on RelayEventRejectedException catch (error) {
-    final detail = error.message.replaceFirst(
-      RegExp(r'^Relay rejected event: '),
-      '',
-    );
-    if (detail != 'invalid: unsupported version' &&
-        detail != 'invalid: unknown field' &&
-        detail != 'invalid: unknown field: skip_aware') {
-      rethrow;
+  Future<BuzzPushLeasePublication> versioned(
+    List<BuzzPushSubscription> subscriptions,
+  ) async {
+    if (!eligibilityReady || !descriptor.supportsEligibility) {
+      return publish(false, subscriptions);
     }
-    BuzzPushLeaseDescriptor._rejected[descriptor] = true;
-    return publish(false);
+    try {
+      return await publish(true, subscriptions);
+    } on RelayEventRejectedException catch (error) {
+      final detail = error.message.replaceFirst(
+        RegExp(r'^Relay rejected event: '),
+        '',
+      );
+      if (detail != 'invalid: unsupported version' &&
+          detail != 'invalid: unknown field' &&
+          detail != 'invalid: unknown field: skip_aware') {
+        rethrow;
+      }
+      BuzzPushLeaseDescriptor._rejected[descriptor] = true;
+      return publish(false, subscriptions);
+    }
+  }
+
+  if (!subscriptions.any((s) => s.groups)) return versioned(subscriptions);
+  try {
+    return await versioned(subscriptions);
+  } on RelayEventRejectedException {
+    // A relay that advertises group push may still refuse `groups` (one
+    // without its eligibility support, say: "invalid: groups requires
+    // buzz-push-groups"). Whatever it names, the same lease without them is
+    // what main sends, and this relay isn't asked for groups again this run.
+    _groupsRefused.add(_groupsRelay(descriptor));
+    return versioned([
+      for (final subscription in subscriptions)
+        BuzzPushSubscription.fromJson(subscription.toJson()..remove('groups')),
+    ]);
   }
 }
 

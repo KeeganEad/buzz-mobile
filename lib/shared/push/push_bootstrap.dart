@@ -138,7 +138,7 @@ String buzzPushPublicationAttemptKey({
   if (defaultTargetPlatform == TargetPlatform.android)
     descriptor.relayMetadataPubkey ?? '',
   // A relay that starts or stops advertising group push gets a new lease.
-  if (buzzPushLeaseWantsGroups(descriptor)) 'groups',
+  if (buzzPushLeaseAdvertisesGroups(descriptor)) 'groups',
   descriptor.hGrammar,
   buzzPushSubscriptionsFingerprint(subscriptions),
 ].join('|');
@@ -654,24 +654,27 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     final leased = groups
         ? [for (final subscription in desired) subscription.withGroups()]
         : desired;
+    BuzzPushLeasePublication? published;
     await publishBuzzPushLeaseRecoverably(
       reserveGeneration: () =>
           notifier.reservePushLeaseGeneration(community.id),
-      publish: (leaseGeneration) => publishBuzzDevPushLeaseThroughRelay(
-        grant: grant,
-        leaseInstallationId: community.pushLeaseInstallationId,
-        leaseGeneration: leaseGeneration,
-        descriptor: descriptor,
-        nsec: config.nsec!,
-        memberPubkey: memberPubkey,
-        subscriptions: leased,
-        relay: relay,
-      ),
+      publish: (leaseGeneration) async =>
+          published = await publishBuzzDevPushLeaseThroughRelay(
+            grant: grant,
+            leaseInstallationId: community.pushLeaseInstallationId,
+            leaseGeneration: leaseGeneration,
+            descriptor: descriptor,
+            nsec: config.nsec!,
+            memberPubkey: memberPubkey,
+            subscriptions: leased,
+            relay: relay,
+          ),
       markAccepted: (leaseGeneration) => notifier.markPushLeaseAccepted(
         community.id,
         subscriptions: desired,
-        leased: leased,
-        groupsInstallationId: groups
+        // A relay that refused `groups` took the plain lease instead.
+        leased: published?.groups ?? false ? leased : null,
+        groupsInstallationId: published?.groups ?? false
             ? community.pushLeaseInstallationId ?? grant.installationId
             : null,
         generation: leaseGeneration,

@@ -51,6 +51,7 @@ void main() {
     ('still active', null),
     ('scaled', null),
     ('unset preference', null),
+    ('groups refused', null),
   ]) {
     final suffix = timing == null ? '' : ' (failure ${timing.name})';
     testWidgets('off then on remains usable with $outcome cleanup$suffix', (
@@ -88,7 +89,10 @@ void main() {
       // One run's relay takes group push with preview eligibility; the
       // others' don't.
       final groups = outcome == 'accepted';
-      final session = _Connected();
+      final session = _Connected()
+        // A relay that advertises group push without taking it yet.
+        ..refuseGroups = outcome == 'groups refused';
+      resetBuzzPushGroupsRefusals();
       apnsDeviceToken.value = 'test-apns-token';
       addTearDown(() => apnsDeviceToken.value = null);
       final grant = <String, Object>{
@@ -213,7 +217,7 @@ void main() {
             buzzPushDescriptorFetcherProvider.overrideWithValue((_) async {
               discoveries++;
               return switch (outcome) {
-                'accepted' => _groupsDescriptor,
+                'accepted' || 'groups refused' => _groupsDescriptor,
                 // Group push without preview eligibility is not opted into.
                 'scaled' => _groupsOnlyDescriptor,
                 _ => _descriptor,
@@ -352,7 +356,8 @@ void main() {
       expect(discoveries, 2);
       if (outcome != 'accepted' &&
           outcome != 'scaled' &&
-          outcome != 'unset preference') {
+          outcome != 'unset preference' &&
+          outcome != 'groups refused') {
         // A failed opt-out shows the confirmed On, with the warning.
         expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
         expect(find.text(warning), findsOneWidget);
@@ -530,6 +535,17 @@ void main() {
             're-enabling must publish an active lease before the renewal timer',
       );
       expect(session.leases.last['generation'], greaterThan(tombstones.last!));
+      // A relay that refused `groups` got the plain lease each time, and was
+      // asked for groups only once.
+      if (outcome == 'groups refused') {
+        expect(session.refusals, 1);
+        expect(
+          session.leases.where((lease) => lease['active'] == true).last,
+          containsPair('subscriptions', [
+            for (final subscription in subscriptions) subscription.toJson(),
+          ]),
+        );
+      }
       if (outcome == 'unanswered') {
         cleanup.complete();
         await tester.pumpAndSettle();
@@ -620,6 +636,8 @@ class _Auth extends AuthNotifier {
 
 class _Connected extends RelaySessionNotifier {
   final leases = <Map<String, dynamic>>[];
+  bool refuseGroups = false;
+  int refusals = 0;
 
   @override
   Future<NostrEvent> publish(
@@ -632,7 +650,17 @@ class _Connected extends RelaySessionNotifier {
       getConversationKey('2' * 64, event.pubkey),
       event.content,
     );
-    leases.add(jsonDecode(plaintext) as Map<String, dynamic>);
+    final lease = jsonDecode(plaintext) as Map<String, dynamic>;
+    if (refuseGroups &&
+        (lease['subscriptions'] as List? ?? const []).any(
+          (s) => (s as Map)['groups'] == true,
+        )) {
+      refusals++;
+      throw const RelayEventRejectedException(
+        'Relay rejected event: invalid: groups requires buzz-push-groups',
+      );
+    }
+    leases.add(lease);
     return event;
   }
 
