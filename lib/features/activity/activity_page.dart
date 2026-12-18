@@ -251,18 +251,24 @@ class ActivityPage extends HookConsumerWidget {
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
-    bool includesSender(FeedItem e) {
-      if (sender.value == 'Anyone') return true;
+    // [read] false uses only rosters already read, so it reads none.
+    bool isAgent(FeedItem e, {bool read = true}) {
       final pk = e.pubkey.toLowerCase();
       final channelId = e.channelId;
       final known = channelId == null
           ? agents
-          : channelAgents.putIfAbsent(
+          : read
+          ? channelAgents.putIfAbsent(
               channelId,
               () => ref.watch(agentMentionPubkeysProvider(channelId)),
-            );
-      final isAgent = known.contains(pk) || profiles[pk]?.ownerPubkey != null;
-      return sender.value == 'Agents' ? isAgent : !isAgent;
+            )
+          : channelAgents[channelId] ?? agents;
+      return known.contains(pk) || profiles[pk]?.ownerPubkey != null;
+    }
+
+    bool includesSender(FeedItem e) {
+      if (sender.value == 'Anyone') return true;
+      return sender.value == 'Agents' ? isAgent(e) : !isAgent(e);
     }
 
     // Mentions, Threads and sender filters apply to each event before
@@ -399,11 +405,13 @@ class ActivityPage extends HookConsumerWidget {
     );
 
     // Preload sender profiles for visible rows, and for every author while a
-    // sender filter needs their agent ownership.
+    // sender filter needs their agent ownership, except agents People hides.
     final preloadPubkeys = {
       if (sender.value != 'Anyone')
         for (final item in allItems)
-          for (final e in item.groupItems) e.pubkey.toLowerCase(),
+          for (final e in item.groupItems)
+            if (sender.value == 'Agents' || !isAgent(e, read: false))
+              e.pubkey.toLowerCase(),
       for (final item in visibleItems) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
         ...mentionedPubkeysFromTags(item.item.tags),

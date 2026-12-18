@@ -1566,6 +1566,49 @@ void main() {
     expect(cache.preloaded, contains('owned_agent_pk'));
   });
 
+  testWidgets('People preloads no author it hides as an agent', (tester) async {
+    final cache = _RecordingUserCacheNotifier(testUsers);
+    FeedItem threadEvent(String id, String pubkey, int age) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey: pubkey,
+      content: 'body $id',
+      createdAt: now - age,
+      channelId: 'ch1',
+      channelName: 'general',
+      tags: const [
+        ['e', threadIdRoot1, '', 'root'],
+        ['e', threadIdRoot1, '', 'reply'],
+      ],
+      category: 'mention',
+    );
+
+    await tester.pumpWidget(
+      await buildTestable(
+        feed: HomeFeedResponse(
+          mentions: [
+            threadEvent('g1', 'owned_agent_pk', 300),
+            threadEvent('p1', 'bob_pk', 200),
+          ],
+          needsAction: const [],
+          activity: const [],
+          agentActivity: const [],
+        ),
+        knownAgentPubkeys: const {'owned_agent_pk'},
+        userCache: () => cache,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('activity-sender-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('People').last);
+    await tester.pumpAndSettle();
+
+    expect(cache.preloaded, contains('bob_pk'));
+    expect(cache.preloaded, isNot(contains('owned_agent_pk')));
+  });
+
   testWidgets('Unread heading precedes unread rows and read rows follow', (
     tester,
   ) async {
