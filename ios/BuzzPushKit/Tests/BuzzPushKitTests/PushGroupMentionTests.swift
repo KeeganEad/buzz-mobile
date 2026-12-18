@@ -131,20 +131,41 @@ extension BuzzPushNotificationResolverTests {
     XCTAssertEqual(push(), "Everyone", "an unqueued candidate stays unclaimed")
   }
 
-  func testMentionNearTheHellthreadLimitShowsWhenTheRelayQueuedIt() throws {
-    // Twenty named besides the reader: over the literal limit, within the relay's decision.
+  func testOrdinaryAlertsOnAnOptedInLeaseAreAsOnMain() throws {
+    let mention = try message("You", secondsAgo: 20, tags: [["p", Self.ownPubkey]])
+    // Twenty named besides the reader: over the hellthread limit, which still counts for a
+    // message the policies' query found.
     let crowd = (0..<20).map { ["p", String(format: "%064x", $0)] }
     let crowded = try message("Crowded", secondsAgo: 10, tags: crowd + [["p", Self.ownPubkey]])
-    _ = serve(policies: [crowded]) { (200, [crowded]) }
-    XCTAssertEqual(try pushes(groupCommunity(groups: true))(), "Crowded")
-  }
-
-  func testFailedEligibilityShowsNothingAsOnMain() throws {
-    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
-    var status = 503
-    _ = serve(policies: [], eligibleStatus: { status }) { (200, [group]) }
+    let lock = NSLock()
+    var asked = 0
+    // The relay would refuse them all, but ordinary alerts never ask it.
+    _ = serve(
+      policies: [crowded, mention],
+      queued: {
+        lock.lock()
+        asked += 1
+        lock.unlock()
+        return []
+      }
+    ) { (200, [crowded, mention]) }
     let push = try pushes(groupCommunity(groups: true))
 
+    XCTAssertEqual(push(), "You")
+    XCTAssertNil(push())
+    lock.lock()
+    defer { lock.unlock() }
+    XCTAssertEqual(asked, 0)
+  }
+
+  func testFailedEligibilityDropsOnlyTheGroupMentions() throws {
+    let mention = try message("You", secondsAgo: 20, tags: [["p", Self.ownPubkey]])
+    let group = try message("The team", secondsAgo: 10, tags: [["g", "team"]])
+    var status = 503
+    _ = serve(policies: [mention], eligibleStatus: { status }) { (200, [group, mention]) }
+    let push = try pushes(groupCommunity(groups: true))
+
+    XCTAssertEqual(push(), "You")
     XCTAssertNil(push())
     status = 200
     XCTAssertEqual(push(), "The team")

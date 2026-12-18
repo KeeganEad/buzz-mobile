@@ -302,16 +302,18 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       let mentioned =
         mentionsData.flatMap { try? JSONDecoder().decode([VerifiedNostrEvent].self, from: $0) }
         ?? []
-      let mentionIDs = Set(mentioned.map(\.id))
+      // Group candidates: mentions of the reader that no policy's query found.
+      let groupOnly = Set(mentioned.map(\.id)).subtracting(events.map(\.id))
       var seen = Set<String>()
       let candidates = Self.messages(
         events: (events + mentioned).filter { event in
           seen.insert(event.id).inserted && event.hasValidIDAndSignature()
             && community.policies.contains { policy in
-              // A mention of the reader matches as the relay matched it.
-              mentionIDs.contains(event.id)
+              // A group candidate matches as a `p` mention does, but the relay's count of each
+              // group's members decides the hellthread limit, and eligibility carries it.
+              groupOnly.contains(event.id)
                 ? PushLeaseMatcher.matchesMentioning(event: event, reader: reader, policy: policy)
-                : PushLeaseMatcher.matches(event: event, policy: policy, countingPTags: !groups)
+                : PushLeaseMatcher.matches(event: event, policy: policy)
             }
         },
         community: community
@@ -320,8 +322,24 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         completion(candidates, assertion)
         return
       }
-      self.eligible(candidates, installation: installation, community: community,
-        relayURL: relayURL, privateKey: privateKey, assertion: assertion, completion: completion)
+      guard groups else {
+        self.eligible(candidates, installation: installation, community: community,
+          relayURL: relayURL, privateKey: privateKey, assertion: assertion, completion: completion)
+        return
+      }
+      // Group push: only group candidates need the relay's word, and without it they alone
+      // are dropped. What the policies' query found shows as it would without group push.
+      let ordinary = candidates.filter { !groupOnly.contains($0.id) }
+      let group = candidates.filter { groupOnly.contains($0.id) }
+      guard !group.isEmpty else {
+        completion(ordinary, assertion)
+        return
+      }
+      self.eligible(group, installation: installation, community: community,
+        relayURL: relayURL, privateKey: privateKey, assertion: assertion
+      ) { allowed, assertion in
+        completion(Self.messages(events: ordinary + allowed, community: community), assertion)
+      }
     }
   }
 
