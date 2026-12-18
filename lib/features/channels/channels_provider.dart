@@ -777,13 +777,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     Set<String>? failedChannelIds,
     bool optional = false,
     required _ChannelRefreshFence fence,
+    int maxChannels = kMaxExplicitChannelValues,
   }) async {
     final requests = <List<NostrFilter>>[];
     var channelValues = 0;
     for (final filter in filters) {
       final values = filter.tags['#h']?.length ?? 0;
-      if (requests.isEmpty ||
-          channelValues + values > kMaxExplicitChannelValues) {
+      if (requests.isEmpty || channelValues + values > maxChannels) {
         requests.add([]);
         channelValues = 0;
       }

@@ -93,9 +93,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // A suspended refresh can change membership. Defer ordinary reads
     // (which share foreground send limits) until the app is back.
     _pendingFeed = false;
+    var rebuildOnResume = false;
     void refreshWhenForeground() {
-      _pendingFeed = !ref.read(appForegroundProvider);
-      if (!_pendingFeed) refreshFeed();
+      rebuildOnResume = !ref.read(appForegroundProvider);
+      if (!rebuildOnResume) refreshFeed();
     }
 
     // Read again once per new connection, for what it missed and for live
@@ -154,12 +155,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             ref.read(relaySessionProvider).status != SessionStatus.connected) {
           return;
         }
-        if (_pendingFeed) {
-          _pendingFeed = false;
-          refreshFeed();
-        } else {
-          requiet();
-        }
+        if (rebuildOnResume) return refreshFeed();
+        requiet();
+        if (!_pendingFeed) return;
+        _pendingFeed = false;
+        _liveRefreshTimer?.cancel();
+        unawaited(_queueRefresh(generation));
       });
     });
 

@@ -27,6 +27,12 @@ import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+class _Foreground extends AppForegroundNotifier {
+  @override
+  bool build() => true;
+  void set(bool value) => state = value;
+}
+
 /// Records subscriptions and DM history queries for Activity projection tests.
 class _RecordingSessionNotifier extends RelaySessionNotifier {
   final List<List<String>> dmQueries = [];
@@ -305,18 +311,19 @@ Channel _dmChannel(String id) => Channel(
   isMember: true,
 );
 
-NostrEvent _mentionEvent(String id, int createdAt) => NostrEvent(
-  id: id,
-  pubkey: 'other_pk',
-  createdAt: createdAt,
-  kind: 40002,
-  tags: const [
-    ['p', 'me_pk'],
-    ['h', 'channel-1'],
-  ],
-  content: 'Hello from the live relay',
-  sig: '',
-);
+NostrEvent _mentionEvent(String id, int createdAt, {int kind = 40002}) =>
+    NostrEvent(
+      id: id,
+      pubkey: 'other_pk',
+      createdAt: createdAt,
+      kind: kind,
+      tags: const [
+        ['p', 'me_pk'],
+        ['h', 'channel-1'],
+      ],
+      content: 'Hello from the live relay',
+      sig: '',
+    );
 
 Future<void> _waitFor(bool Function() predicate) async {
   for (var attempt = 0; attempt < 100; attempt++) {
@@ -1963,6 +1970,41 @@ void main() {
     );
 
     expect(session.maxActiveMentionFetches, 1);
+  });
+
+  test('a deferred live read keeps loaded rows on failed resume', () async {
+    final session = _RecordingSessionNotifier()
+      ..seed(_mentionEvent('existing', 1700000001, kind: 46010))
+      ..replayOnSubscribe = true;
+    final foreground = _Foreground();
+    final container = ProviderContainer(
+      overrides: [
+        appForegroundProvider.overrideWith(() => foreground),
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(() => _FixedChannelsNotifier(const [])),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final feed = container.listen(activityProvider, (_, _) {});
+    await container.read(activityProvider.future);
+    await Future<void>.delayed(Duration.zero);
+    expect(feed.read().requireValue.needsAction.single.id, 'existing');
+    final reads = session.queries.length;
+    session.emit(
+      _mentionEvent('later', clock.now().millisecondsSinceEpoch ~/ 1000),
+    );
+    foreground.set(false);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    session.failHistory = true;
+    expect(session.queries, hasLength(reads));
+    foreground.set(true);
+    await _waitFor(() => feed.read().asData?.value.complete == false);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(session.queries, hasLength(reads + 1));
+    expect(feed.read().requireValue.needsAction.single.id, 'existing');
   });
 
   test('recovers a live refresh through websocket history fallback', () async {

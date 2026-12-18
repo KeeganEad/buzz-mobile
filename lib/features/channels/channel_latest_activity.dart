@@ -365,6 +365,9 @@ extension _ChannelLatestMessages on ChannelsNotifier {
       session,
       filters,
       operation: 'latest-message query',
+      maxChannels: fence.forBackgroundRun
+          ? _backgroundChannelsPerRequest
+          : kMaxExplicitChannelValues,
       failedChannelIds: failedChannelIds,
       fence: fence,
     );

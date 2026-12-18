@@ -1,5 +1,7 @@
 part of 'channels_provider.dart';
 
+const _backgroundChannelsPerRequest = 16;
+
 // Channels per gap-head deletion filter: half the relay's per-request `#h`
 // cap, so two such filters fit in one request.
 const _headDeletionChannels = kMaxExplicitChannelValues ~/ 2;
@@ -269,7 +271,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
 
     // Each channel has a message and a deletion filter. Apply a completed
     // request without waiting for any other request in its wave.
-    const size = 16;
+    const size = _backgroundChannelsPerRequest;
     const wave = size * _historyRequestConcurrency;
     fence.historyComplete = true;
     for (var start = 0; start < active.length; start += wave) {

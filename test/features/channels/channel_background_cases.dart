@@ -493,6 +493,17 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
       runRefresh();
       expect(outcome, BackgroundRefreshOutcome.completed);
       expect(names(), hasLength(257));
+      final latest = relay.queries
+          .skip(before)
+          .where(
+            (batch) => batch.any((f) => f['limit'] == 20 && f['since'] == null),
+          );
+      expect(latest, isNotEmpty);
+      expect(latest.map((q) => q.length), everyElement(lessThanOrEqualTo(16)));
+      expect(
+        latest.expand((q) => q).expand((f) => f['#h'] as List).toSet(),
+        hasLength(256),
+      );
     });
   });
 
