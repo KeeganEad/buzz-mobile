@@ -10,6 +10,14 @@ When iOS resumes a suspended app for a refresh, the app reads memberships, metad
 
 On a cold background launch for a `BGAppRefreshTask`, the app registers the task handler but does not start Flutter for the refresh. Without an attached engine the task completes as failed. If another action has started Flutter, the refresh still requires a previous foreground session and a loaded channel list.
 
+## Activity freshness
+
+Refresh the Activity feed when iOS gives the app a background refresh opportunity and check again when the app returns to the foreground. The first read improves what the user sees immediately. The second catches changes since that read, including anything missed if iOS skipped or interrupted it. For example, if a mention arrives after the background refresh, show the saved feed immediately and add the mention when the foreground check completes.
+
+Keep the feed and its progress together for each account and community. After the initial load, request a bounded batch of changes, including updates and removals. Advance progress only through changes saved successfully. If the app falls behind, continue from that point. A missing or invalid checkpoint calls for a bounded initial load. A background read must yield to foreground work, and a rate limit on that read must not delay a send.
+
+This is the intended behavior. The scheduled refresh currently updates the channel list and unread history. Channel activity times alone do not update the Activity feed.
+
 ## Considered options
 
 - **A second, lightweight engine for background work.** Rejected because it runs in its own isolate. While the app is also open, both would hold their own relay session and caches for the same community, for example its channel list and local pending messages, and could race, and avoiding that needs cross-engine coordination.
