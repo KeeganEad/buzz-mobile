@@ -410,7 +410,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<bool> preload(List<String> pubkeys) {
     _trackVerified(pubkeys);
     final normalized = pubkeys.map((pk) => pk.toLowerCase()).toSet();
-    final shared = normalized.where(_hasCheck).toList();
+    final shared = normalized.where(_hasForegroundCheck).toList();
     if (shared.isNotEmpty) {
       final remaining = normalized.difference(shared.toSet());
       return Future.wait([
@@ -628,8 +628,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       ? _scheduleBackground(pubkey)
       : _scheduleFetch(pubkey);
 
+  // A Solo check may be waiting on a speculative read. Only share
+  // foreground work with someone who needs a visible name now.
+  bool _hasForegroundCheck(String key) =>
+      !_backgroundInFlight.contains(key) && _hasCheck(key);
+
   void _scheduleFetch(String pubkey) {
-    if (_hasCheck(pubkey) ||
+    if (_hasForegroundCheck(pubkey) ||
         _isCached(pubkey) ||
         _pending.contains(pubkey) ||
         _inFlight.contains(pubkey)) {

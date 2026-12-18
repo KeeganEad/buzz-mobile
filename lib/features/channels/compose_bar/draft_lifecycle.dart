@@ -444,7 +444,18 @@ _ComposerOutbox _useComposeDraftLifecycle({
   );
   return (
     cleanup: () => attachments.drafts.cleanupAfterSend(draftKey),
-    claim: (text, prefix) => claimOutboxSend.value(text, prefix),
+    claim: (text, prefix) async {
+      if (prefix != 'ordered-') return claimOutboxSend.value(text, prefix);
+      final scope = ref.read(textOutboxScopeProvider);
+      if (scope == null) throw StateError('Outbox unavailable.');
+      final claim = claimOutboxSend.value;
+      return ref.read(textOutboxStoreProvider).reserveOrder(scope, () async {
+        if (!context.mounted || ref.read(textOutboxScopeProvider) != scope) {
+          throw ActiveCommunityChangedError('Community changed.');
+        }
+        return claim(text, prefix);
+      });
+    },
     behindRecovery: (keys) async {
       final scope = ref.read(textOutboxScopeProvider);
       if (scope == null) throw StateError('Outbox unavailable.');

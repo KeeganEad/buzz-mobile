@@ -397,6 +397,29 @@ void main() {
     },
   );
 
+  test('a visible name promotes a background lookup joined by Solo', () async {
+    final first = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(
+      results: [first.future, Future.value([])],
+    );
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground(['a']);
+    await session.firstRequest.future;
+    final check = cache.verifyQueueNames(['a']);
+    cache.requestLinked(['a']);
+    expect(
+      await cache.preload(['a']).timeout(const Duration(seconds: 3)),
+      isTrue,
+    );
+    expect(session.requestCount, 2);
+    first.complete([]);
+    expect(await check, isTrue);
+  });
+
   for (final background in [false, true]) {
     test(
       'queue joins linked lookup and retries after timeout (background=$background)',

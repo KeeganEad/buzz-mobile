@@ -381,6 +381,9 @@ final channelMembersProvider = FutureProvider.autoDispose
 
 Duration? recoveryRosterRetry(int count, Object error) {
   if (error is RelayClosedException &&
+      !error.message.trim().toLowerCase().startsWith(
+        'error: too many subscriptions',
+      ) &&
       classifyRelayClosed(error.message) == RelayClosedClass.terminal) {
     return null;
   }

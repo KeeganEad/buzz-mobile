@@ -239,13 +239,13 @@ class _RecoveryDirectory {
   }
 }
 
-List<Set<String>> _resolveEdits(
-  (List<QueueRow>, List<MentionCandidate>) input,
+List<Set<String>?> _resolveEdits(
+  (List<QueueRow>, List<MentionCandidate>, bool) input,
 ) {
-  final (edits, candidates) = input;
-  return [
-    for (final row in edits)
-      recoveredSoloRecipients((
+  final (edits, candidates, bindingsOnly) = input;
+  return edits.map((row) {
+    try {
+      return recoveredSoloRecipients((
         row['text'] as String,
         row['bindings'] as List? ?? const [],
         (row['editToolbar'] as List? ??
@@ -256,8 +256,11 @@ List<Set<String>> _resolveEdits(
             .whereType<String>()
             .toList(),
         candidates,
-      )),
-  ];
+      ), bindingsOnly: bindingsOnly);
+    } on FormatException {
+      return null;
+    }
+  }).toList();
 }
 
 /// Runs the outbox across conversations while the signed-in app is active.
@@ -454,6 +457,25 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                     queue.revision == revision &&
                     directory.version == version;
                 try {
+                  // Picked chips carry stable keys. If every edit is fully
+                  // bound, a slow roster cannot change this decision.
+                  if (edits.every(
+                    (edit) => (edit['bindings'] as List?)?.isNotEmpty == true,
+                  )) {
+                    final fixed = await compute(_resolveEdits, (
+                      edits,
+                      const <MentionCandidate>[],
+                      true,
+                    ));
+                    if (!valid()) return;
+                    if (fixed.every((keys) => keys != null)) {
+                      for (final (index, edit) in edits.indexed) {
+                        resolutions[edit] = (revision, version, fixed[index]);
+                      }
+                      retryChecks();
+                      return;
+                    }
+                  }
                   final members = await ref.read(
                     recoveryMembersProvider(channel).future,
                   );
@@ -471,12 +493,11 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                         m.pubkey,
                   ];
                   directory.missing = missing;
-                  if (missing.isNotEmpty &&
+                  final bindingsOnly =
+                      missing.isNotEmpty &&
                       !await ref
                           .read(userCacheProvider.notifier)
-                          .verifyQueueNames(missing)) {
-                    return;
-                  }
+                          .verifyQueueNames(missing);
                   if (!valid()) return;
                   final profiles = ref.read(userCacheProvider);
                   final answers = await compute(_resolveEdits, (
@@ -489,6 +510,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                           ownerByAgentPubkey: const {},
                         ),
                     ],
+                    bindingsOnly,
                   ));
                   if (!valid()) return;
                   for (final (index, edit) in edits.indexed) {

@@ -28,9 +28,22 @@ final class OutboxReceipts {
   bool _disposed = false;
 
   int _failures = 0;
+  int _pauseSeconds = 2;
+  final _manual = <String>{};
+  final _triedChannels = <String>{};
+
+  void _accepted() {
+    _failures = 0;
+    _pauseSeconds = 2;
+    _triedChannels.clear();
+    _cooldown?.cancel();
+    _cooldown = null;
+  }
+
   Timer? _cooldown;
 
   void retry(String row) {
+    _manual.add(row);
     _timers.remove(row)?.cancel();
     _failed.removeWhere((id, failedRow) {
       if (row != failedRow) return false;
@@ -60,6 +73,7 @@ final class OutboxReceipts {
   }
 
   void retainRows(Set<String> rows) {
+    _manual.retainAll(rows);
     _seconds.removeWhere((id, _) {
       if (rows.contains(id)) return false;
       _timers.remove(id)?.cancel();
@@ -185,7 +199,21 @@ final class TextOutboxDelivery {
         }
       }
 
-      for (final message in rows) {
+      // Give untried chats the next burst, preserving order within a chat.
+      final tried = checks._triedChannels;
+      tried.retainAll(rows.map((row) => row.draft.channelId));
+      if (rows.every((row) => tried.contains(row.draft.channelId))) {
+        tried.clear();
+      }
+      final scheduled = tried.isEmpty
+          ? rows
+          : [
+              for (final row in rows)
+                if (!tried.contains(row.draft.channelId)) row,
+              for (final row in rows)
+                if (tried.contains(row.draft.channelId)) row,
+            ];
+      for (final message in scheduled) {
         if (!active()) return false;
         bool isCurrent() => active() && !stopped.contains((scope, message.id));
         if (message.status != TextOutboxStatus.pending) continue;
@@ -247,16 +275,17 @@ final class TextOutboxDelivery {
           }
         }
         // Still reconcile receipts during an outage. Only publishing pauses.
-        if (checks._cooldown != null) {
+        if (checks._cooldown != null && !checks._manual.contains(message.id)) {
           hold(channel, keys);
           continue;
         }
+        checks._manual.remove(message.id);
         final retry = await _send(scope, message, isCurrent, () {
           if (event != null) {
             checks._answers.remove(event.id);
             checks._failed.remove(event.id);
           }
-        });
+        }, checks._accepted);
         if (!isCurrent() || retry == null) {
           hold(channel, keys);
           continue;
@@ -266,16 +295,19 @@ final class TextOutboxDelivery {
           checks.defer(message.id, wake!);
           // One unhealthy chat must not stall the next. Two consecutive
           // failures pause the socket across runner wakes and chat changes.
-          if (++checks._failures >= 2 && !checks._disposed) {
-            checks._cooldown = checks._schedule(const Duration(seconds: 2), () {
+          tried.add(channel);
+          if (++checks._failures >= 2 &&
+              !checks._disposed &&
+              checks._cooldown == null) {
+            final delay = checks._pauseSeconds;
+            checks._pauseSeconds = (delay * 2).clamp(2, 60);
+            checks._cooldown = checks._schedule(Duration(seconds: delay), () {
               checks._cooldown = null;
               checks._failures = 0;
               wake!();
             });
           }
           hold(channel, keys);
-        } else {
-          checks._failures = 0;
         }
       }
       // Standalone callers await reconciliation. The app runner is woken
@@ -293,6 +325,7 @@ final class TextOutboxDelivery {
     TextOutboxMessage message,
     bool Function() isCurrent,
     VoidCallback publishing,
+    VoidCallback accepted,
   ) async {
     void validateScope() {
       if (!isCurrent() || store.isRetiring(scope.communityId)) {
@@ -380,6 +413,7 @@ final class TextOutboxDelivery {
         );
       });
       validateScope();
+      accepted();
       showAccepted(message, signed);
       await store.remove(scope, message.id);
       return false;

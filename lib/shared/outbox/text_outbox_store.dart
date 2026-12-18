@@ -10,8 +10,10 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../community/community_provider.dart';
+import '../drafts/compose_drafts_provider.dart';
+import '../relay/relay.dart';
 import '../mentions/mention_tags.dart';
-import '../relay/nostr_models.dart';
 
 /// A local community and its signing identity.
 typedef TextOutboxScope = ({String communityId, String pubkey});
@@ -116,6 +118,15 @@ final textOutboxDirectoryProvider = FutureProvider<Directory?>((ref) async {
 final textOutboxStoreProvider = Provider<TextOutboxStore>((ref) {
   final store = TextOutboxStore(
     directory: () => ref.read(textOutboxDirectoryProvider.future),
+    keepClaim: (scope) {
+      if (ref.read(activeCommunityProvider).value?.id != scope.communityId ||
+          ref.read(myPubkeyProvider) != scope.pubkey) {
+        return true;
+      }
+      return ref
+          .read(composeDraftsProvider)
+          .any((draft) => draft.outboxId?.startsWith('ordered-') ?? false);
+    },
   );
   ref.onDispose(store.close);
   return store;
@@ -123,10 +134,37 @@ final textOutboxStoreProvider = Provider<TextOutboxStore>((ref) {
 
 /// Stores user-generated text separately from the disposable message cache.
 final class TextOutboxStore {
-  TextOutboxStore({required Future<Directory?> Function() directory})
-    : _directory = directory;
+  TextOutboxStore({
+    required Future<Directory?> Function() directory,
+    this.keepClaim,
+  }) : _directory = directory;
 
   final Future<Directory?> Function() _directory;
+  final bool Function(TextOutboxScope)? keepClaim;
+  final _claiming = <TextOutboxScope, int>{};
+
+  // An older client can reuse the ID without writing an ordering marker.
+  // Fence cleanup from before the draft write until its snapshot settles.
+  Future<T> reserveOrder<T>(
+    TextOutboxScope scope,
+    Future<T> Function() save,
+  ) async {
+    _claiming.update(scope, (n) => n + 1, ifAbsent: () => 1);
+    try {
+      await _run<void>(
+        (db) {
+          if (db == null) throw StateError('Outbox unavailable.');
+        },
+        scope: scope,
+        create: true,
+        mayAddOrder: true,
+      );
+      return await save();
+    } finally {
+      if (_claiming.update(scope, (n) => n - 1) == 0) _claiming.remove(scope);
+    }
+  }
+
   final _changes = StreamController<int>.broadcast();
   int _revision = 0;
 
@@ -487,6 +525,11 @@ final class TextOutboxStore {
       final path = directory == null
           ? null
           : p.join(directory.path, 'outbox.sqlite');
+      final account = load ?? scope;
+      final retain =
+          account != null &&
+          (_claiming.containsKey(account) ||
+              ((write || load != null) && (keepClaim?.call(account) ?? false)));
       final (result, orders) = path == null
           ? (operation(null), null)
           : await _runOnDisk(
@@ -496,6 +539,7 @@ final class TextOutboxStore {
               load != null,
               load ?? scope,
               mayAddOrder,
+              retain,
               _withOrders(
                 operation,
                 scope,
@@ -599,6 +643,7 @@ Future<T> _runOnDisk<T>(
   bool orderingRead,
   TextOutboxScope? account,
   bool mayAddOrder,
+  bool retain,
   T Function(Database?) operation,
 ) => Isolate.run(() {
   if (!create && !File(path).existsSync()) {
@@ -621,6 +666,9 @@ Future<T> _runOnDisk<T>(
       db.execute(
         'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
       );
+      db.execute(
+        'CREATE INDEX IF NOT EXISTS outbox_stored_orders ON outbox(community_id, pubkey) WHERE $_storedOrder',
+      );
       // Older builds can retry even failed or unconfirmed rows without
       // updating sidecars. Index all stored orders on the first readable open.
       if (!migrated.existsSync()) {
@@ -638,13 +686,14 @@ Future<T> _runOnDisk<T>(
         possible.writeAsStringSync('1', flush: true);
       }
       final result = operation(db);
-      if ((write || orderingRead) &&
+      if (!retain &&
+          (write || orderingRead) &&
           possible != null &&
           account != null &&
           possible.existsSync()) {
         try {
           if (db.select(
-            'SELECT 1 FROM outbox WHERE community_id = ? AND pubkey = ? AND $_storedOrder LIMIT 1',
+            'SELECT 1 FROM outbox INDEXED BY outbox_stored_orders WHERE community_id = ? AND pubkey = ? AND $_storedOrder LIMIT 1',
             [account.communityId, account.pubkey],
           ).isEmpty) {
             possible.deleteSync();

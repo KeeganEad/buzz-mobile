@@ -443,6 +443,7 @@ void main() {
       final gate = Completer<void>();
       relay.gate = gate.future;
       final bo = 'a' * 64;
+      Future<List<ChannelMember>>? pendingRoster;
       final cache = _Cache({
         _reference: UserProfile(pubkey: _reference, displayName: 'Carol'),
       });
@@ -474,7 +475,9 @@ void main() {
           textOutboxStoreProvider.overrideWithValue(store),
           soloQueueStore(key).overrideWithValue(queue),
           userCacheProvider.overrideWith(() => cache),
-          recoveryMembersProvider('channel').overrideWith((_) async => members),
+          recoveryMembersProvider(
+            'channel',
+          ).overrideWith((_) async => pendingRoster ?? Future.value(members)),
           channelTypingProvider('channel').overrideWith(_Idle.new),
           observerRelayProvider.overrideWith(_Observer.new),
           composeDraftsProvider.overrideWith(_Drafts.new),
@@ -504,6 +507,36 @@ void main() {
       await sent.future.timeout(const Duration(seconds: 8));
       expect(relay.published.single.content, 'later');
       await store.changes.first.timeout(const Duration(seconds: 8));
+
+      // A picked recipient is known even if a refresh never answers.
+      queue.views.clear();
+      queue.rows
+        ..clear()
+        ..add({
+          'held': true,
+          'text': '@Bo ping',
+          'bindings': [
+            {'start': 0, 'end': 3, 'pubkey': bo},
+          ],
+          'implicit': <String>[],
+          'mentions': [bo],
+          'media': [],
+        });
+      await queue.save();
+      final stalled = Completer<List<ChannelMember>>();
+      pendingRoster = stalled.future;
+      container.invalidate(recoveryMembersProvider('channel'));
+      final independent = Completer<void>();
+      relay.onPublish = (_) => independent.complete();
+      await store.enqueue(
+        _scope,
+        'ordered-independent',
+        _draft('independent', recipients: [_reference]),
+      );
+      await independent.future.timeout(const Duration(seconds: 8));
+      expect(relay.published.last.content, 'independent');
+      await store.changes.first.timeout(const Duration(seconds: 8));
+      stalled.complete(members);
     },
   );
 
@@ -674,6 +707,42 @@ void main() {
     expect(checks.waiting('ordered-b'), isTrue);
   });
 
+  testWidgets(
+    'shared outage delay grows across chats and Retry targets one row',
+    (tester) async {
+      final checks = OutboxReceipts(schedule: Zone.current.createTimer);
+      addTearDown(checks.dispose);
+      final relay = _Relay(
+        List.generate(
+          8,
+          (_) => RelayEventRejectedException('error: unavailable'),
+        ),
+      );
+      final runner = delivery(relay, receipts: checks, wake: () {});
+      Future<void> pass() async {
+        await tester.runAsync(() async {
+          await runner.drain(_scope, () => true, retryDeferred: false);
+        });
+      }
+
+      await tester.runAsync(() async {
+        for (final chat in ['a', 'b', 'c', 'd', 'e']) {
+          await store.enqueue(_scope, chat, _draft(chat, channelId: chat));
+        }
+      });
+      await pass();
+      await tester.pump(const Duration(seconds: 2));
+      await pass();
+      await tester.pump(const Duration(seconds: 2));
+      await pass();
+      expect(relay.published.map((e) => e.content), ['a', 'b', 'c', 'd']);
+      checks.retry('e');
+      await pass();
+      expect(relay.published.map((e) => e.content), ['a', 'b', 'c', 'd', 'e']);
+      checks.dispose();
+    },
+  );
+
   testWidgets('independent retry timers preserve 2, 4, 8 seconds', (
     tester,
   ) async {
@@ -723,6 +792,35 @@ void main() {
     }
     expect(relay.published, hasLength(8));
     checks.dispose();
+  });
+
+  test('subscription capacity retries are bounded', () {
+    final error = RelayClosedException(
+      RelayCall.history,
+      'error: too many subscriptions',
+    );
+    expect(recoveryRosterRetry(0, error), isNotNull);
+    expect(recoveryRosterRetry(20, error), isNull);
+  });
+
+  test('a rollback can reuse a draft ID after an unrelated write', () async {
+    await store.enqueue(_scope, 'plain-before', _draft('before'));
+    await store.reserveOrder(_scope, () async {
+      await store.remove(_scope, 'plain-before');
+    });
+    store.close();
+    store = TextOutboxStore(
+      directory: () async => directory,
+      keepClaim: (_) => true,
+    );
+    expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+    final file = File(p.join(directory.path, 'outbox.sqlite'));
+    await file.writeAsString('damaged');
+    reopen();
+    await expectLater(
+      store.hasOrderedSend(_scope, 'channel'),
+      throwsA(isA<SqliteException>()),
+    );
   });
 
   test('a background roster stops on a terminal refusal', () {
@@ -2015,6 +2113,27 @@ void main() {
       ];
       Set<String> resolve(String text, [List bindings = const []]) =>
           recoveredSoloRecipients((text, bindings, ['scout'], members));
+      final picked = [
+        {'start': 0, 'end': 3, 'pubkey': bo},
+      ];
+      expect(
+        recoveredSoloRecipients((
+          '@Bo ping',
+          picked,
+          ['scout'],
+          members,
+        ), bindingsOnly: true),
+        {bo},
+      );
+      expect(
+        () => recoveredSoloRecipients((
+          '@Bo @Sam',
+          picked,
+          ['scout'],
+          members,
+        ), bindingsOnly: true),
+        throwsFormatException,
+      );
       expect(resolve('ask @Sam and @Bo'), {'scout', '1' * 64, '2' * 64, bo});
       expect(resolve('@Sam ping'), {'1' * 64, '2' * 64});
       expect(resolve('ask @Bo Smith [link](https://example.org)'), {

@@ -169,8 +169,9 @@ Set<int> _unresolvedOpeners(
 /// Reconstruct a saved editor with Send's chip, Markdown and longest-name rules.
 /// Runs off the UI isolate for closed conversations.
 Set<String> recoveredSoloRecipients(
-  (String, List, List<String>, List<MentionCandidate>) input,
-) {
+  (String, List, List<String>, List<MentionCandidate>) input, {
+  bool bindingsOnly = false,
+}) {
   final (text, bindings, toolbar, candidates) = input;
   final controller = _MarkdownEditingController();
   try {
@@ -182,7 +183,22 @@ Set<String> recoveredSoloRecipients(
             _ComposerMention.restored(binding, text),
       ],
     );
-    final members = _MemberMentions(candidates);
+    if (bindingsOnly) {
+      final fixed = {
+        for (final chip in controller.mentions)
+          if (!chip.legacy) chip.start: chip.end,
+      };
+      if (fixed.length != bindings.length ||
+          _unresolvedOpeners(
+            text,
+            fixed.keys.toSet(),
+            fixed,
+            controller._styledCodeRanges(text),
+          ).isNotEmpty) {
+        throw const FormatException('Queued name needs a complete roster');
+      }
+    }
+    final members = _MemberMentions(bindingsOnly ? const [] : candidates);
     controller.settleLegacyMentions(() => members, complete: true);
     final preview = _previewAudience(
       (text, controller.mentions, false, members),
