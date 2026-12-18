@@ -240,6 +240,8 @@ class _InboxPager extends HookWidget {
                         leadingSlots: pane.leadingSlots,
                         besideConversation: split || pane.besideConversation,
                         showsAdjacentConversation:
+                            visible &&
+                            !activitySelected &&
                             pane.showsAdjacentConversation,
                         contentInsets: split
                             ? EdgeInsets.only(left: left, right: right)

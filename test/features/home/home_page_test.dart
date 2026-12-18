@@ -2786,14 +2786,55 @@ void main() {
     expect(pinScroll().pixels, 300);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  List<Override> summaryCard() {
+    final CatchUpEntry item = (
+      id: 'summary-swipe',
+      channel: Channel(
+        id: 'channel',
+        name: 'General',
+        description: '',
+        createdBy: 'owner',
+        createdAt: DateTime(2026),
+        memberCount: 1,
+        visibility: 'open',
+        channelType: 'stream',
+        isMember: true,
+      ),
+      messageId: 'm',
+      messageKind: 9,
+      threadId: null,
+      replyHeadId: 'm',
+      replyRootId: 'm',
+      section: 'Mentions',
+      source: 'General',
+      title: 'General',
+      channelMessages: const [],
+      message: 'Swipe this card',
+      tags: const [],
+      author: 'f' * 64,
+      kind: 'Mentions',
+      at: 1700000000,
+      marks: const {},
+      mentionIds: const {'m'},
+    );
+    return [
+      catchUpFeedProvider.overrideWithValue([item]),
+      catchUpCountProvider.overrideWithValue(1),
+      catchUpCountReadyProvider.overrideWithValue(true),
+    ];
+  }
+
   group('open Duo with a Messages chat selected', () {
-    Future<void> openDuo(WidgetTester tester) async {
+    Future<void> openDuo(WidgetTester tester, {Widget? app}) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(951, 669);
       tester.view.viewPadding = const FakeViewPadding(right: 76);
       tester.view.padding = tester.view.viewPadding;
       addTearDown(tester.view.reset);
-      await pumpMessages(tester, await buildHome(disableAnimations: true));
+      await pumpMessages(
+        tester,
+        app ?? await buildHome(disableAnimations: true),
+      );
     }
 
     void selectTab(WidgetTester tester, MobileTab tab) => tester
@@ -2827,24 +2868,37 @@ void main() {
     testWidgets('Duo Messages selections leave hidden Summary idle', (
       tester,
     ) async {
-      await openDuo(tester);
+      await openDuo(tester, app: await buildHome(overrides: summaryCard()));
+      selectTab(tester, MobileTab.home);
+      await tester.pumpAndSettle();
+      expect(find.text('Swipe this card'), findsOneWidget);
+      selectTab(tester, MobileTab.messages);
+      await tester.pumpAndSettle();
       final pane = messagesPane(tester);
       pane.open('first', (_) => const Text('First'));
       await tester.pumpAndSettle();
-      final summary = tester.element(
-        find.byType(CatchUpPage, skipOffstage: false),
-      );
+      final hidden = <Element>{};
+      void collect(Element element) {
+        hidden.add(element);
+        element.visitChildren(collect);
+      }
+
+      collect(tester.element(find.byType(CatchUpPage, skipOffstage: false)));
       final rebuilt = <Element>{};
       final original = debugOnRebuildDirtyWidget;
       debugOnRebuildDirtyWidget = (element, _) => rebuilt.add(element);
       try {
+        pane.open('other', (_) => const Text('Other'));
+        await tester.pumpAndSettle();
+        pane.clear();
+        await tester.pumpAndSettle();
         pane.open('next', (_) => const Text('Next'));
         await tester.pumpAndSettle();
       } finally {
         debugOnRebuildDirtyWidget = original;
       }
       expect(find.text('Next'), findsOneWidget);
-      expect(rebuilt, isNot(contains(summary)));
+      expect(rebuilt.intersection(hidden), isEmpty);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
     testWidgets('taps beside the rail reach the conversation', (tester) async {
@@ -4691,45 +4745,7 @@ void main() {
       tester.view.physicalSize = const Size(420, 912);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final CatchUpEntry item = (
-        id: 'summary-swipe',
-        channel: Channel(
-          id: 'channel',
-          name: 'General',
-          description: '',
-          createdBy: 'owner',
-          createdAt: DateTime(2026),
-          memberCount: 1,
-          visibility: 'open',
-          channelType: 'stream',
-          isMember: true,
-        ),
-        messageId: 'm',
-        messageKind: 9,
-        threadId: null,
-        replyHeadId: 'm',
-        replyRootId: 'm',
-        section: 'Mentions',
-        source: 'General',
-        title: 'General',
-        channelMessages: const [],
-        message: 'Swipe this card',
-        tags: const [],
-        author: 'f' * 64,
-        kind: 'Mentions',
-        at: 1700000000,
-        marks: const {},
-        mentionIds: const {'m'},
-      );
-      await tester.pumpWidget(
-        await buildHome(
-          overrides: [
-            catchUpFeedProvider.overrideWithValue([item]),
-            catchUpCountProvider.overrideWithValue(1),
-            catchUpCountReadyProvider.overrideWithValue(true),
-          ],
-        ),
-      );
+      await tester.pumpWidget(await buildHome(overrides: summaryCard()));
       await tester.pumpAndSettle();
       final card = find
           .descendant(

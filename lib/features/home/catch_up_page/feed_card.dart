@@ -24,9 +24,14 @@ class _FeedCard extends HookConsumerWidget {
         defaultTargetPlatform == TargetPlatform.iOS &&
         DuoToolbarScope.maybeStripOf(context) != null &&
         DuoToolbarScope.besideConversationOf(context);
-    final pane = splitDuo && _HomeVisibility.of(context)
-        ? ConversationPaneScope.maybeOf(context)
-        : null;
+    // An inherited dependency would outlive the visit while the tab is mounted.
+    final pane = useListenable(
+      splitDuo && _HomeVisibility.of(context)
+          ? context
+                .getInheritedWidgetOfExactType<ConversationPaneScope>()
+                ?.notifier
+          : null,
+    );
     final duoRoute =
         !splitDuo &&
         defaultTargetPlatform == TargetPlatform.iOS &&
