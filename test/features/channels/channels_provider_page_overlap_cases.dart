@@ -61,7 +61,7 @@ void _pageOverlapCases() {
           _savedPageScope,
           windows,
           active: background ? () => !open : null,
-          onPage: (id, result) => trace.add('done $id'),
+          onPage: (id, result, _) => trace.add('done $id'),
         );
         expect(open, background);
         expect(
@@ -203,6 +203,81 @@ void _pageOverlapCases() {
         expect(outcome, BackgroundRefreshOutcome.incomplete);
       },
     );
+  }
+
+  for (final minutes in [15, 40, 45]) {
+    test('prior edit with a foreground read after $minutes minutes', () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'buzz-prior-edit',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final session = _GrantRelay();
+      var clock = DateTime.now();
+      final container = _containerWithSavedPages(
+        session,
+        directory,
+        clock: () => clock,
+      );
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      final now = clock.millisecondsSinceEpoch ~/ 1000;
+      session.memberships.add(_membership(_channelB, _activityPk));
+      session.metadata.add(_meta(id: _channelB, name: 'new'));
+      final old = _othersPost(_channelB, now - 3600, 'saved');
+      await _savePage(container, _channelB, [old]);
+      await notifier.refresh();
+      await notifier.waitForUnreadCatchUp();
+      final original = _othersPost(_channelB, now + 1, 'before edit');
+      // In the last case only the newer of two edits overlaps. The earliest
+      // skipped post still bounds how far the page can extend.
+      final edits = [
+        if (minutes == 45) _othersPost(_channelB, now + 1200, 'second edit'),
+        original,
+      ];
+      final store = container.read(savedMessageStoreProvider);
+      store.removeChannelEvents(_savedPageScope, _channelB, {
+        for (final event in edits) event.id,
+      }, edited: true);
+      expect(await _pageIds(container, _channelB), [old.id]);
+      clock = clock.add(Duration(minutes: minutes));
+      session.recentMessages = edits;
+      final run = BackgroundRefresh(
+        prepare: () async => true,
+        refresh: notifier.refreshForBackgroundRun,
+      );
+      expect(await run.run(), BackgroundRefreshOutcome.completed);
+      expect(session.starts[_channelB], greaterThan(old.createdAt));
+      expect(await _pageIds(container, _channelB), [old.id]);
+      final later = _othersPost(
+        _channelB,
+        clock.millisecondsSinceEpoch ~/ 1000 + 1,
+        'later',
+      );
+      clock = clock.add(const Duration(minutes: 1));
+      final overlaps = minutes == 15;
+      session.recentMessages = [...edits, later];
+      await notifier.refresh();
+      await notifier.waitForUnreadCatchUp();
+      final since = session.queryBatches
+          .expand((batch) => batch)
+          .lastWhere(
+            (f) =>
+                f.since != null &&
+                f.kinds.contains(9) &&
+                f.tags['#h']?.contains(_channelB) == true,
+          )
+          .since!;
+      expect(since, greaterThan(session.starts[_channelB]!));
+      expect(since <= original.createdAt, overlaps);
+      // Drain the detached span lookup and its queued write in order.
+      await _pageIds(container, _channelB);
+      final page = await store.readPage(
+        store.capture(_savedPageScope, _savedPageOf(_channelB)),
+      );
+      expect(page?.events.map((e) => e.id), [old.id, if (overlaps) later.id]);
+      if (overlaps) expect(page?.gapless, isFalse);
+    });
   }
 
   for (final scenario in _PageOverlap.values) {
@@ -469,7 +544,7 @@ void _pageOverlapCases() {
           _savedPageScope,
           windows,
           active: () => true,
-          onPage: (id, result) {
+          onPage: (id, result, _) {
             if (id == _channelB) pending = result;
             if (id == _channelA) {
               store.removeChannelEvents(_savedPageScope, _channelB, {

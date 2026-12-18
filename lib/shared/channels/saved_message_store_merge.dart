@@ -8,7 +8,7 @@ part of 'saved_message_store.dart';
 /// caller has also left out messages that deletions removed.
 typedef SavedCatchUpWindow = ({int coveredFrom, List<NostrEvent> events});
 
-typedef _PageAdditions = ({List<NostrEvent> rows, List<String> skipped});
+typedef _PageAdditions = ({List<NostrEvent> rows, List<NostrEvent> skipped});
 
 enum PageMerge { saved, ineligible, retry }
 
@@ -34,7 +34,8 @@ extension SavedMessageCatchUp on SavedMessageStore {
     Map<String, SavedCatchUpWindow> windows, {
     bool Function()? active,
     // Report each result before starting the next queued write.
-    void Function(String, PageMerge)? onPage,
+    // The last argument bounds the confirmed prefix when no write recorded a gap.
+    void Function(String, PageMerge, int? firstSkipped)? onPage,
   }) async {
     if (windows.isEmpty || active?.call() == false) return const {};
     final key = _scopeKey(scope);
@@ -60,16 +61,16 @@ extension SavedMessageCatchUp on SavedMessageStore {
     });
     if (active?.call() == false) return const {};
     final incorporated = <String>{};
-    void finish(String id, PageMerge result) {
+    void finish(String id, PageMerge result, [int? firstSkipped]) {
       // A live edit can retire the ticket at any point, even during a
       // reply-only check. Retry that interval with the last confirmed page
       // coverage intact. Ordinary reads already advanced their cursor.
       if (active != null && !isCurrent(tickets[id]!)) {
-        onPage?.call(id, PageMerge.retry);
+        onPage?.call(id, PageMerge.retry, null);
         return;
       }
       if (result == PageMerge.saved) incorporated.add(id);
-      onPage?.call(id, result);
+      onPage?.call(id, result, firstSkipped);
     }
 
     Future<void> write(String channelId, _PageAdditions additions) async {
@@ -89,7 +90,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
             channelIds: [channelId],
             coveredFrom: window.coveredFrom,
             rows: additions.rows,
-            skipped: additions.skipped,
+            skipped: [for (final event in additions.skipped) event.id],
             payloadBudget: payloadBudget,
             databasePageLimit: databasePageLimit,
           ),
@@ -124,11 +125,13 @@ extension SavedMessageCatchUp on SavedMessageStore {
       final (:rows, :skipped) = _rowsToAdd(ticket, window.events, span);
       // A skipped message is not on the page, so the window is not either.
       if (rows.isEmpty) {
+        final current = isCurrent(ticket);
         finish(
           channelId,
-          skipped.isEmpty && isCurrent(ticket)
-              ? PageMerge.saved
-              : PageMerge.ineligible,
+          skipped.isEmpty && current ? PageMerge.saved : PageMerge.ineligible,
+          skipped.isNotEmpty && current
+              ? skipped.map((event) => event.createdAt).reduce(min)
+              : null,
         );
         continue;
       }
@@ -175,7 +178,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
       ],
       skipped: [
         for (final event in candidates)
-          if (removed(event)) event.id,
+          if (removed(event)) event,
       ],
     );
   }

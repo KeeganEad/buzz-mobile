@@ -30,10 +30,10 @@ typedef _UnreadWindow = ({
   bool muted,
 });
 
-/// Per channel, the oldest `created_at` from which every event the relay
-/// stores was read by an unbroken run of unread catch-ups, and when the newest
-/// of them was sent. It restarts with the identity and the community.
-typedef _CatchUpCoverage = ({int from, int sentAt});
+/// A later read can extend the saved page when it starts no later than
+/// `joinThrough`. It must cover clock skew and any skipped post whose gap
+/// hasn't been recorded on disk.
+typedef _CatchUpCoverage = ({int from, int joinThrough});
 
 // Overlapping reads can share the same timestamp. Order their confirmations
 // by issue sequence, independently of when the store completes each one.
@@ -149,6 +149,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
     }
     final windows = <String, SavedCatchUpWindow>{};
     final pending = <String, (_PageRead, int)>{};
+    final overlap = sentAt - relayCrossDeviceSkewSeconds;
     for (final channelId in channelById.keys) {
       final window = messages[channelId] ?? const <NostrEvent>[];
       // A skipped or failed read did not move the cursor.
@@ -161,9 +162,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         continue;
       }
       final since = sinceByChannel[channelId]!;
-      final from =
-          previous != null &&
-              since <= previous.sentAt - relayCrossDeviceSkewSeconds
+      final from = previous != null && since <= previous.joinThrough
           ? min(previous.from, since)
           : since;
       final fresh = [
@@ -174,11 +173,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
             event,
       ];
       if (fresh.isEmpty) {
-        coverage[channelId] = _PageRead((from: from, sentAt: sentAt));
+        coverage[channelId] = _PageRead((from: from, joinThrough: overlap));
         onPage(channelId, PageMerge.ineligible);
       } else {
-        // Recorded once the page holds the window: coverage of messages that
-        // never reached the page would join a later window across them.
+        // Confirm only as far as the page accounts for every post. A skipped
+        // edit that has no gap on disk must fall within the next read.
         // Ordinary reads advance immediately. Break their chain until the
         // page is confirmed, so a concurrent read cannot bridge a gap.
         final read = coverage.putIfAbsent(channelId, () => _PageRead(null));
@@ -198,18 +197,21 @@ extension _UnreadCatchUp on ChannelsNotifier {
             scope,
             windows,
             active: fence.forBackgroundRun ? () => fence.isCurrent : null,
-            onPage: (id, result) {
+            onPage: (id, result, firstSkipped) {
               final (read, sequence) = pending[id]!;
               if (!_lifecycleRef.mounted ||
                   !identical(coverage[id], read) ||
                   (fence.forBackgroundRun && !fence.isCurrent)) {
                 return;
               }
-              if (result == PageMerge.saved && sequence > read.confirmed) {
+              if ((result == PageMerge.saved || firstSkipped != null) &&
+                  sequence > read.confirmed) {
                 read.confirmed = sequence;
                 read.coverage = (
                   from: windows[id]!.coveredFrom,
-                  sentAt: sentAt,
+                  joinThrough: firstSkipped == null
+                      ? overlap
+                      : min(overlap, firstSkipped),
                 );
               } else if (fence.forBackgroundRun &&
                   result == PageMerge.ineligible) {
