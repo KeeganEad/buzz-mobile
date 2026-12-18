@@ -40,6 +40,47 @@ extension _ChannelQuietAgents on ChannelsNotifier {
     if (senders.isNotEmpty) _requestProfiles(senders);
   }
 
+  void _deferSender(
+    NostrEvent event,
+    String id,
+    String? type,
+    QuietAgentMessages quiet,
+  ) {
+    if (quiet
+        .unknownSenders(
+          event,
+          channelId: id,
+          channelType: type,
+          markRequested: false,
+        )
+        .isNotEmpty) {
+      _deferredSenders.putIfAbsent(id, () => {})[event.id] = type;
+    }
+  }
+
+  void _requestDeferredSenders() {
+    if (!ref.mounted ||
+        !ref.read(appForegroundProvider) ||
+        _deferredSenders.isEmpty) {
+      return;
+    }
+    final quiet = _quietAgents;
+    final senders = <String>{};
+    for (final MapEntry(key: channel, value: pending)
+        in _deferredSenders.entries) {
+      final held = _observedUnreadEventsByChannel[channel];
+      for (final MapEntry(key: id, value: type) in pending.entries) {
+        final event = held?[id]?.recapEvent;
+        if (event == null) continue;
+        senders.addAll(
+          quiet.unknownSenders(event, channelId: channel, channelType: type),
+        );
+      }
+    }
+    _deferredSenders.clear();
+    if (senders.isNotEmpty) requestSenderProfiles(ref, senders.toList());
+  }
+
   /// Asks the user cache for [senders]' profiles after the current build.
   void _requestProfiles(List<String> senders) {
     scheduleMicrotask(() {
@@ -60,6 +101,7 @@ extension _ChannelQuietAgents on ChannelsNotifier {
   /// resolves them too. Each sender is asked for once per community and
   /// identity ([QuietAgentMessages.unknownSenders]).
   void _requiet(QuietAgentMessages quiet) {
+    final foreground = ref.read(appForegroundProvider);
     final removed = <String>{};
     final unknown = <String>{};
     final channels = {
@@ -84,7 +126,10 @@ extension _ChannelQuietAgents on ChannelsNotifier {
         )) {
           // A classification change can arrive while a grant is suspended.
           // Keep the resume pass responsible for those profile requests.
-          if (_checkQuietOnResume) return false;
+          if (!foreground) {
+            _deferSender(event, channelId, channelType, quiet);
+            return false;
+          }
           unknown.addAll(
             quiet.unknownSenders(
               event,
@@ -94,6 +139,7 @@ extension _ChannelQuietAgents on ChannelsNotifier {
           );
           return false;
         }
+        _deferredSenders[channelId]?.remove(id);
         removed.add(id);
         if (oldestRemoved == null ||
             event.createdAt < oldestRemoved!.createdAt) {

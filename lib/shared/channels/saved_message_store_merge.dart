@@ -27,8 +27,10 @@ extension SavedMessageCatchUp on SavedMessageStore {
   /// or identity retired after this call is left alone, as in [save].
   Future<Set<String>> mergeCatchUp(
     SavedMessageScope scope,
-    Map<String, SavedCatchUpWindow> windows,
-  ) async {
+    Map<String, SavedCatchUpWindow> windows, {
+    // A missing page or an incompatible window cannot benefit from retry.
+    Set<String>? retryable,
+  }) async {
     if (windows.isEmpty) return const {};
     final key = _scopeKey(scope);
     // Taken before any await, so a removal queued from now on retires them.
@@ -48,7 +50,10 @@ extension SavedMessageCatchUp on SavedMessageStore {
       if (result.reset) _reportReset();
       return result.newest;
     });
-    if (newest == null) return const {};
+    if (newest == null) {
+      retryable?.addAll(windows.keys.where((id) => isCurrent(tickets[id]!)));
+      return const {};
+    }
 
     final incorporated = <String>{};
     for (final MapEntry(key: channelId, value: window) in windows.entries) {
@@ -75,8 +80,9 @@ extension SavedMessageCatchUp on SavedMessageStore {
           ),
         );
         if (result.reset) _reportReset();
-        return result.written;
+        return result.retryable ? null : result.written;
       });
+      if (written == null && isCurrent(ticket)) retryable?.add(channelId);
       if (written == true) incorporated.add(channelId);
     }
     return incorporated;
@@ -161,6 +167,7 @@ final class _CatchUpResult {
   const _CatchUpResult({
     this.newest = const {},
     this.written = false,
+    this.retryable = false,
     this.reset = false,
   });
 
@@ -169,6 +176,7 @@ final class _CatchUpResult {
 
   /// Whether the page holds the merged rows.
   final bool written;
+  final bool retryable;
   final bool reset;
 }
 
@@ -284,7 +292,7 @@ _CatchUpResult _runCatchUp(_CatchUpRequest request) {
     } on SqliteException catch (error) {
       // Still full after evicting the pages it may: keep the page as it was.
       if (error.resultCode != SqlError.SQLITE_FULL) rethrow;
-      return const _CatchUpResult();
+      return const _CatchUpResult(retryable: true);
     }
     return const _CatchUpResult(written: true);
   } on SqliteException catch (error) {

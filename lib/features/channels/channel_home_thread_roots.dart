@@ -12,7 +12,12 @@ extension _HomeRootRecovery on ChannelsNotifier {
         _isCatchUpRetired(fence, subscriptionGeneration)) {
       return;
     }
-    if (!fence.forBackgroundRun) _homeRoots.retry.cancelPending();
+    if (!fence.forBackgroundRun) {
+      _homeRoots.retry.cancelPending();
+      // The ordinary list read can finish before this detached lookup.
+      // Its retries enter here too.
+      _ordinaryListReads++;
+    }
     void retryRoots() {
       if (!_lifecycleRef.mounted ||
           _isCatchUpRetired(fence, subscriptionGeneration)) {
@@ -61,25 +66,35 @@ extension _HomeRootRecovery on ChannelsNotifier {
           entry.key: entry.value.keys.toList(),
       };
       while (remaining.isNotEmpty) {
-        final batch = {
-          for (final entry in remaining.entries)
-            entry.key: entry.value.take(_unreadCatchUpLimit).toSet(),
-        };
+        final batch = <String, Set<String>>{};
+        final filters = <NostrFilter>[];
+        // The relay limits the entire JSON array to 1 MiB, separately
+        // from its per-filter event cap. Include brackets and separators.
+        var bytes = 2;
+        for (final entry in remaining.entries) {
+          final ids = entry.value.take(_unreadCatchUpLimit).toList();
+          final filter = NostrFilter(
+            kinds: EventKind.channelMessageEventKinds,
+            authors: [myPk],
+            ids: ids,
+            tags: {
+              '#h': [entry.key],
+            },
+            limit: ids.length,
+          );
+          bytes +=
+              utf8.encode(jsonEncode(filter.toJson())).length +
+              (filters.isEmpty ? 0 : 1);
+          if (bytes >= 1 << 20) break;
+          batch[entry.key] = ids.toSet();
+          filters.add(filter);
+          if (filters.length == kMaxExplicitChannelValues) break;
+        }
+        if (filters.isEmpty) break;
         final failed = <String>{};
         final roots = await _fetchChannelHistoryBatch(
           session,
-          [
-            for (final entry in batch.entries)
-              NostrFilter(
-                kinds: EventKind.channelMessageEventKinds,
-                authors: [myPk],
-                ids: entry.value.toList(),
-                tags: {
-                  '#h': [entry.key],
-                },
-                limit: entry.value.length,
-              ),
-          ],
+          filters,
           operation: 'thread root lookup',
           fence: fence,
           failedChannelIds: failed,
@@ -88,7 +103,13 @@ extension _HomeRootRecovery on ChannelsNotifier {
             _isCatchUpRetired(fence, subscriptionGeneration)) {
           return;
         }
-        if (roots == null) break;
+        if (roots == null) {
+          // Leave failed replies pending, but let unrelated requests finish.
+          for (final id in batch.keys) {
+            remaining.remove(id);
+          }
+          continue;
+        }
         for (final entry in batch.entries) {
           final ids = remaining[entry.key]!;
           ids.removeRange(0, entry.value.length);
@@ -119,11 +140,22 @@ extension _HomeRootRecovery on ChannelsNotifier {
           }
         }
         if (recoveredInterest) _writeThreadInterestStores(myPk);
-        _recordRecoveredReplies(completed, channelById, myPk, fence);
+        final changed = _recordRecoveredReplies(
+          completed,
+          channelById,
+          myPk,
+          fence,
+        );
+        if (changed &&
+            fence.forBackgroundRun &&
+            !await _saveGrantSnapshot(fence)) {
+          fence.historyComplete = false;
+        }
       }
     } catch (error) {
       debugPrint('[ChannelsNotifier] Home thread lookup failed: $error');
     } finally {
+      if (!fence.forBackgroundRun) _ordinaryListReads--;
       if (!fence.forBackgroundRun &&
           _lifecycleRef.mounted &&
           !_isCatchUpRetired(fence, subscriptionGeneration)) {
@@ -190,7 +222,7 @@ extension _HomeRootRecovery on ChannelsNotifier {
     }
   }
 
-  void _recordRecoveredReplies(
+  bool _recordRecoveredReplies(
     List<NostrEvent> candidates,
     Map<String, Channel> channelById,
     String myPk,
@@ -252,5 +284,6 @@ extension _HomeRootRecovery on ChannelsNotifier {
       }
     }
     if (changed.isNotEmpty) _publishUnreadCatchUp(changed);
+    return changed.isNotEmpty;
   }
 }

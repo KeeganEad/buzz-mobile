@@ -630,7 +630,6 @@ extension BackgroundChannelRead on ChannelsNotifier {
     );
     coordinator.watchGrant(fence, stopped);
     try {
-      final save = _saveSnapshot;
       final channels = await _fetchChannels(
         background: fence,
         fetchLastMessage: _needsSnapshotRevalidation,
@@ -640,7 +639,7 @@ extension BackgroundChannelRead on ChannelsNotifier {
       _listState = AsyncData(channels);
       await _catchUpUnreadEvents(channels, fence, _subscriptionVersion);
       fence.ensureCurrent();
-      await save?.call(_listState.requireValue, _hiddenDmIds);
+      if (!await _saveGrantSnapshot(fence)) return false;
       fence.ensureCurrent();
       return _channelListChangesRead >= _channelListChanges &&
           !_needsSnapshotRevalidation &&

@@ -51,8 +51,9 @@ NostrEvent _othersPost(
 /// positions the test sets.
 ProviderContainer _containerWithSavedPages(
   _FakeRelaySession session,
-  Directory directory,
-) {
+  Directory directory, {
+  Future<Directory?> Function()? root,
+}) {
   final container = _buildContainer(
     session: session,
     overrides: [
@@ -61,7 +62,7 @@ ProviderContainer _containerWithSavedPages(
       savedMessageScopeProvider.overrideWithValue(_savedPageScope),
       savedMessageStoreProvider.overrideWith(
         (ref) => SavedMessageStore(
-          root: () async => directory,
+          root: root ?? () async => directory,
           diagnostics: const NoopDiagnosticReporter(),
         ),
       ),
@@ -110,6 +111,20 @@ Future<void> _waitForPageLength(
   fail('$channelId never reached $length saved events');
 }
 
+class _GrantStorage extends ChannelListSnapshotStorage {
+  _GrantStorage(super.prefs);
+  final writes = <ChannelListSnapshot>[];
+  bool accept = true;
+  @override
+  Future<bool> write(
+    ChannelListSnapshotToken token,
+    ChannelListSnapshot snapshot,
+  ) {
+    writes.add(snapshot);
+    return accept ? super.write(token, snapshot) : Future.value(false);
+  }
+}
+
 class _GrantRelay extends _FakeRelaySession {
   _GrantRelay()
     : super(
@@ -120,6 +135,27 @@ class _GrantRelay extends _FakeRelaySession {
 
   final lookups = <List<String>>[];
   final history = <int>[];
+  Completer<void>? sibling;
+  NostrEvent? original;
+  final sizes = <int>[];
+  final batches = <List<String>>[];
+  Completer<void>? ordinary;
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (ordinary != null &&
+        filters.first.ids != null &&
+        filters.first.authors?.contains(_activityPk) == true) {
+      if (!started.isCompleted) started.complete();
+      await ordinary!.future;
+      return [];
+    }
+    return super.queryRelay(filters, timeout: timeout);
+  }
+
   final started = Completer<void>();
   Completer<void>? hold;
   final failedLookups = <int>{};
@@ -136,24 +172,227 @@ class _GrantRelay extends _FakeRelaySession {
     }
     if (filters.first.ids case final ids?
         when filters.first.authors?.contains(_activityPk) == true) {
+      sizes.add(
+        utf8.encode(jsonEncode([for (final f in filters) f.toJson()])).length,
+      );
+      batches.add([for (final f in filters) ...f.ids!]);
       lookups.add(ids);
       if (!started.isCompleted) started.complete();
       await hold?.future;
       if (failedLookups.contains(lookups.length)) {
         throw RelayException(503, 'unavailable');
       }
-      return const [];
+      return [?original];
     }
     if (filters.first.limit == 1000 &&
         filters.first.tags.containsKey('#h') &&
         filters.first.since != null) {
       history.add(filters.first.since!);
+      if (!filters.any((f) => f.tags['#h']?.contains(_channelA) == true)) {
+        await sibling?.future;
+      }
     }
     return queryRelay(filters);
   }
 }
 
 void _savedPageCatchUpCases() {
+  test(
+    'snapshot acknowledgment covers recovered replies before a sibling finishes',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = _GrantStorage(await SharedPreferences.getInstance());
+      final session = _GrantRelay();
+      for (var i = 0; i < 64; i++) {
+        final id = 'bbbbbbbb-0000-4000-8000-${i.toString().padLeft(12, '0')}';
+        session.memberships.add(_membership(id, _activityPk));
+        session.metadata.add(_meta(id: id, name: 'room $i'));
+      }
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          _testPubkeyProvider.overrideWith(_ActivityPubkey.new),
+          channelListSnapshotStorageProvider.overrideWithValue(storage),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      final run = BackgroundRefresh(
+        prepare: () async => true,
+        refresh: notifier.refreshForBackgroundRun,
+      );
+      storage.writes.clear();
+      storage.accept = false;
+      expect(await run.run(), BackgroundRefreshOutcome.incomplete);
+      expect(storage.writes, hasLength(1));
+      storage.accept = true;
+      storage.writes.clear();
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      session.original = _signedPost(now - 3600);
+      session.recentMessages = [
+        _othersPost(
+          _channelA,
+          now,
+          'reply',
+          tags: [
+            ['e', session.original!.id, '', 'reply'],
+          ],
+        ),
+      ];
+      session.sibling = Completer<void>();
+      final result = run.run();
+      try {
+        await _waitUntil(
+          () => storage.writes.any(
+            (s) => s.channels.any(
+              (c) =>
+                  c['name'] == 'general' &&
+                  c['last_message_at'] ==
+                      DateTime.fromMillisecondsSinceEpoch(
+                        now * 1000,
+                        isUtc: true,
+                      ).toIso8601String(),
+            ),
+          ),
+        );
+      } finally {
+        session.sibling!.complete();
+      }
+      expect(await result, BackgroundRefreshOutcome.completed);
+      expect(storage.writes, hasLength(2));
+    },
+  );
+
+  for (final ordinary in [true, false]) {
+    test(
+      ordinary
+          ? 'a grant skips an ordinary root lookup in flight'
+          : 'root requests fit the relay body and retry only failed channels',
+      () async {
+        final session = _GrantRelay();
+        final ids = [
+          for (var i = 0; i < (ordinary ? 1 : 16); i++)
+            'aaaaaaaa-0000-4000-8000-${i.toString().padLeft(12, '0')}',
+        ];
+        session.memberships = [
+          for (final id in ids) _membership(id, _activityPk),
+        ];
+        session.metadata = [for (final id in ids) _meta(id: id, name: id)];
+        final container = _buildContainer(
+          session: session,
+          overrides: [_testPubkeyProvider.overrideWith(_ActivityPubkey.new)],
+        );
+        addTearDown(container.dispose);
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        session.recentMessages = [
+          for (final (index, id) in ids.indexed)
+            for (var i = 0; i < (ordinary ? 1 : 1000); i++)
+              NostrEvent(
+                id: (100000 + index * 1000 + i)
+                    .toRadixString(16)
+                    .padLeft(64, '0'),
+                pubkey: 'another',
+                createdAt: now,
+                kind: 9,
+                tags: [
+                  ['h', id],
+                  [
+                    'e',
+                    (index * 1000 + i).toRadixString(16).padLeft(64, '0'),
+                    '',
+                    'reply',
+                  ],
+                ],
+                content: 'reply',
+                sig: '',
+              ),
+        ];
+        final messages = session.recentMessages;
+        if (ordinary) {
+          session.ordinary = Completer<void>();
+        } else {
+          session.recentMessages = [];
+        }
+        await container.read(channelsProvider.future);
+        final notifier = container.read(channelsProvider.notifier);
+        await notifier.waitForUnreadCatchUp();
+        final run = BackgroundRefresh(
+          prepare: () async => true,
+          refresh: notifier.refreshForBackgroundRun,
+        );
+        if (ordinary) {
+          await session.started.future.timeout(const Duration(seconds: 3));
+          await Future<void>.delayed(Duration.zero);
+          final outcome = await run.run();
+          session.ordinary!.complete();
+          expect(outcome, BackgroundRefreshOutcome.incomplete);
+          expect(session.lookups, isEmpty);
+          return;
+        }
+        session.recentMessages = messages;
+        session.failedLookups.add(1);
+        expect(await run.run(), BackgroundRefreshOutcome.incomplete);
+        expect(session.sizes, everyElement(lessThan(1 << 20)));
+        expect(session.batches.expand((ids) => ids).toSet(), hasLength(16000));
+        session.recentMessages = [];
+        final first = session.batches.first;
+        final count = session.batches.length;
+        await run.run();
+        expect(
+          session.batches.skip(count).expand((ids) => ids),
+          unorderedEquals(first),
+        );
+      },
+    );
+  }
+
+  test(
+    'a rejected page write recovers immediately on foreground refresh',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('buzz-retry');
+      addTearDown(() => directory.delete(recursive: true));
+      final session = _GrantRelay();
+      var operations = 0;
+      var reject = -1;
+      final container = _containerWithSavedPages(
+        session,
+        directory,
+        root: () async {
+          if (++operations == reject) {
+            throw const FileSystemException('write rejected');
+          }
+          return directory;
+        },
+      );
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final saved = _othersPost(_channelA, now - 3600, 'saved');
+      await _savePage(container, _channelA, [saved]);
+      (container.read(readStateProvider.notifier) as _ActivityReadState)
+          .markReadThrough(_channelA, saved.createdAt);
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      final post = _othersPost(_channelA, now - 30, 'retry me');
+      session.recentMessages = [post];
+      final run = BackgroundRefresh(
+        prepare: () async => true,
+        refresh: notifier.refreshForBackgroundRun,
+      );
+      // Let the store read the saved span, then fail the queued merge.
+      reject = operations + 2;
+      final outcome = await run.run();
+      expect(operations, reject);
+      expect(await _pageIds(container, _channelA), [saved.id]);
+      await notifier.refresh();
+      await notifier.waitForUnreadCatchUp();
+      await _waitForPageLength(container, _channelA, 2);
+      expect(await _pageIds(container, _channelA), [saved.id, post.id]);
+      expect(outcome, BackgroundRefreshOutcome.incomplete);
+    },
+  );
+
   test(
     'expiry during a root lookup keeps the badge, activity and saved page',
     () async {
@@ -330,6 +569,16 @@ void _savedPageCatchUpCases() {
     }
     lifecycle.resume();
     final quiet = container.read(quietAgentMessagesProvider);
+    // The lifecycle dispatch must be free to start reconnect first.
+    expect(
+      quiet.unknownSenders(
+        message(1199),
+        channelType: 'stream',
+        markRequested: false,
+      ),
+      [message(1199).pubkey],
+    );
+    await Future<void>.delayed(Duration.zero);
     expect(quiet.unknownSenders(message(0), channelType: 'stream'), [
       message(0).pubkey,
     ]);

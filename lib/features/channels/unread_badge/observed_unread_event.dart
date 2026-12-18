@@ -155,8 +155,9 @@ bool recordObservedUnreadEvent(
   Map<String, Map<String, ObservedUnreadEvent>> eventsByChannel,
   String channelId,
   ObservedUnreadEvent event,
-  int limit,
-) {
+  int limit, {
+  void Function(String)? onEvicted,
+}) {
   final eventsById = eventsByChannel.putIfAbsent(channelId, () => {});
   if (eventsById.containsKey(event.id)) return false;
 
@@ -173,6 +174,7 @@ bool recordObservedUnreadEvent(
   }
   if (oldestId != null) {
     eventsById.remove(oldestId);
+    onEvicted?.call(oldestId);
   }
   return true;
 }

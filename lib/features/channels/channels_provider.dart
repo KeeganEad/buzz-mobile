@@ -158,11 +158,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
   int _ordinaryListReads = 0;
-  bool _checkQuietOnResume = false;
+  final _deferredSenders = <String, Map<String, String?>>{};
   bool _backgroundRefreshInFlight = false;
   bool _backgroundRefreshQueued = false;
   int _buildGeneration = 0;
-  Future<void> Function(List<Channel>, Set<String>)? _saveSnapshot;
+  Future<bool> Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
@@ -295,12 +295,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     });
     _listenQuietAgentMessages();
     ref.listen(appLifecycleProvider, (_, next) {
-      if (next != AppLifecycleState.resumed || !_checkQuietOnResume) {
-        return;
+      if (next == AppLifecycleState.resumed && _deferredSenders.isNotEmpty) {
+        // The lifecycle listener starts reconnect after publishing resume.
+        scheduleMicrotask(_requestDeferredSenders);
       }
-      _checkQuietOnResume = false;
-      // Only surviving unread messages can still need a sender check.
-      _requiet(_quietAgents);
     });
     _saveSnapshot = pubkey == null
         ? null
@@ -377,7 +375,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _completeWindows.clear();
       _fullUnreadWindows.clear();
       _homeRoots.clear();
-      _checkQuietOnResume = false;
+      _deferredSenders.clear();
       _unreadDeletedIdsByChannel.clear();
       _unscopedUnreadDeletedIds.clear();
       _cancelListRead();
@@ -978,6 +976,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   void clearObservedUnreadForChannel(String channelId) {
     _latestObservedByChannel.remove(channelId);
     _fullUnreadWindows.remove(channelId);
+    _deferredSenders.remove(channelId);
     if (_observedUnreadEventsByChannel.remove(channelId) != null) {
       _observedUnreadRevisions.touch(channelId);
     }

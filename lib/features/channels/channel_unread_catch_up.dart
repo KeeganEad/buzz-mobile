@@ -113,7 +113,9 @@ extension _UnreadCatchUp on ChannelsNotifier {
     int sentAt,
     SavedMessageScope? scopeAtStart,
     Set<String> deletedIds,
-  ) async {
+    Set<String> retryable, {
+    required bool waitForWrite,
+  }) async {
     // The identity the response belongs to, not whichever is active now.
     final scope = _lifecycleRef.read(savedMessageScopeProvider);
     if (scope == null || scope != scopeAtStart) return;
@@ -133,12 +135,15 @@ extension _UnreadCatchUp on ChannelsNotifier {
     }
     final windows = <String, SavedCatchUpWindow>{};
     final pending = <String, _CatchUpCoverage>{};
+    final prior = <String, _CatchUpCoverage?>{};
     for (final channelId in channelById.keys) {
       final window = messages[channelId] ?? const <NostrEvent>[];
-      final previous = coverage.remove(channelId);
-      if (failedChannelIds.contains(channelId) ||
-          window.length >= _unreadCatchUpLimit ||
+      // A skipped or failed read did not move the cursor.
+      if (failedChannelIds.contains(channelId)) continue;
+      final previous = coverage[channelId];
+      if (window.length >= _unreadCatchUpLimit ||
           (deletionCounts[channelId] ?? 0) >= _unreadCatchUpLimit) {
+        coverage.remove(channelId);
         continue;
       }
       final since = sinceByChannel[channelId]!;
@@ -159,6 +164,10 @@ extension _UnreadCatchUp on ChannelsNotifier {
       } else {
         // Recorded once the page holds the window: coverage of messages that
         // never reached the page would join a later window across them.
+        // Ordinary reads advance immediately. Break their chain until the
+        // page is confirmed, so a concurrent read cannot bridge a gap.
+        if (!waitForWrite) coverage.remove(channelId);
+        prior[channelId] = coverage[channelId];
         windows[channelId] = (coveredFrom: from, events: fresh);
         pending[channelId] = (from: from, sentAt: sentAt);
       }
@@ -166,10 +175,16 @@ extension _UnreadCatchUp on ChannelsNotifier {
     if (windows.isEmpty) return;
     final incorporated = await _lifecycleRef
         .read(savedMessageStoreProvider)
-        .mergeCatchUp(scope, windows);
-    // A retired scope leaves its own map behind. Never overwrite newer coverage.
-    for (final id in incorporated) {
-      coverage.putIfAbsent(id, () => pending[id]!);
+        .mergeCatchUp(scope, windows, retryable: retryable);
+    // Keep the old evidence until a write settles. A foreground retry may
+    // already have advanced it while this grant was expiring.
+    for (final id in windows.keys) {
+      if (coverage[id] != prior[id] || retryable.contains(id)) continue;
+      if (incorporated.contains(id)) {
+        coverage[id] = pending[id]!;
+      } else {
+        coverage.remove(id);
+      }
     }
   }
 
@@ -421,6 +436,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       pruneHomeFeedTargets(_lifecycleRef, {...headDeletedIds, ...homeTargets});
 
       // After the deletions above, which retire the saved pages they change.
+      final retryPages = <String>{};
       final pages = _extendSavedPages(
         events,
         channelById,
@@ -429,6 +445,8 @@ extension _UnreadCatchUp on ChannelsNotifier {
         requestedAt,
         savedScopeAtStart,
         {...batchDeletedIds, ...headDeletedIds},
+        retryPages,
+        waitForWrite: fence.forBackgroundRun,
       );
 
       final me = myPk.toLowerCase();
@@ -638,9 +656,12 @@ extension _UnreadCatchUp on ChannelsNotifier {
         await Future.wait([pages, activity]);
         fence.ensureCurrent();
         // Keep the saved list current even if a sibling request stalls.
-        await _saveSnapshot?.call(_listState.requireValue, _hiddenDmIds);
+        final saved = await _saveGrantSnapshot(fence);
+        incomplete |= !saved;
+        failedChannelIds.addAll(retryPages);
+        incomplete |= retryPages.isNotEmpty;
         fence.ensureCurrent();
-        advanceHistory();
+        if (saved) advanceHistory();
         bool needsRoots() =>
             channelById.keys.any(_homeRoots.pending.containsKey);
         if (!needsRoots()) return;

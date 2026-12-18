@@ -174,6 +174,13 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
     this.stopped,
   ]);
   final bool Function()? stopped;
+  ({
+    List<Channel> channels,
+    Set<String> hidden,
+    Set<String> huddles,
+    Future<bool> result,
+  })?
+  lastSave;
   bool historyComplete = false;
   bool historyFailed = false;
   final _abort = Completer<void>();
@@ -604,7 +611,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       if (loadSender) {
         _loadUnknownSender(event, channel, classifier);
       } else {
-        _checkQuietOnResume = true;
+        _deferSender(event, channel.id, channel.channelType, classifier);
       }
     }
     // A counted quiet event is only a backlog marker: it never earns attention
@@ -649,6 +656,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
             : null,
       ),
       _unreadCatchUpLimit,
+      onEvicted: _deferredSenders[channel.id]?.remove,
     );
 
     // Refresh and reconnect replay history the registry already holds. Only

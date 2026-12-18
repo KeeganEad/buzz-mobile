@@ -158,14 +158,21 @@ class QuietAgentMessages {
     NostrEvent event, {
     required String? channelType,
     String? channelId,
+    // A suspended refresh can identify work without claiming the request.
+    bool markRequested = true,
   }) {
     if (!_inScope(event, channelId, channelType)) return const [];
     final signer = event.pubkey.toLowerCase();
     final relayed = _relayedFrom(event, signer);
     return [
-      if (!_isAgent(signer) && _hex64.hasMatch(signer)) signer,
-      if (relayed != null && !_profileOwners.containsKey(relayed)) relayed,
-    ].where(_memo.asked.add).toList();
+          if (!_isAgent(signer) && _hex64.hasMatch(signer)) signer,
+          if (relayed != null && !_profileOwners.containsKey(relayed)) relayed,
+        ]
+        .where(
+          (key) =>
+              markRequested ? _memo.asked.add(key) : !_memo.asked.contains(key),
+        )
+        .toList();
   }
 
   bool _inScope(NostrEvent event, String? channelId, String? channelType) {
