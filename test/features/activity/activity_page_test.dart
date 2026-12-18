@@ -1,3 +1,5 @@
+import 'package:buzz/features/channels/channel_messages_provider.dart';
+import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
@@ -153,6 +155,7 @@ void main() {
   };
 
   Future<Widget> buildTestable({
+    Provider<List<Channel>>? manualChannels,
     bool withPane = false,
     HomeFeedResponse? feed,
     ActivityNotifier Function()? activityNotifier,
@@ -219,6 +222,7 @@ void main() {
                 tabReselection: tabReselection,
                 // As a top-level tab, Activity gets the shared header.
                 showClose: !tab,
+                manualChannels: manualChannels,
                 attentionGroups: groups,
                 senderFilter: senderFilter,
                 segmentControl: segments,
@@ -240,6 +244,78 @@ void main() {
               ),
       ),
     );
+  }
+
+  for (final tap in [false, true]) {
+    testWidgets('manual Solo moves to Today on ${tap ? "tap" : "swipe"}', (
+      tester,
+    ) async {
+      final chat = Channel(
+        id: 'solo',
+        name: 'Trip planning',
+        channelType: 'stream',
+        visibility: 'private',
+        description: '',
+        createdBy: 'me_pk',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+        labels: const ['buzz.solo'],
+      );
+      final manual = Provider<List<Channel>>(
+        (ref) =>
+            ref.watch(readStateProvider).isForcedUnread(chat.id) ? [chat] : [],
+      );
+      await tester.pumpWidget(
+        await buildTestable(
+          channels: [chat],
+          manualChannels: manual,
+          forced: {chat.id: chat.id},
+          knownAgentPubkeys: const {'agent_pk'},
+          feed: HomeFeedResponse(
+            mentions: [],
+            needsAction: [],
+            activity: [],
+            agentActivity: [],
+          ),
+          overrides: [
+            meMessagesProvider(
+              chat.id,
+            ).overrideWith(() => _SoloMessages(chat.id, now)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = find.byKey(const ValueKey('inbox-row-solo-event'));
+      expect(row, findsOneWidget);
+      expect(find.text('Unread'), findsOneWidget);
+      expect(find.text('Scout'), findsOneWidget);
+      expect(find.text('Trip planning'), findsOneWidget);
+      expect(find.textContaining('Packing list ready'), findsOneWidget);
+      expect(
+        find.descendant(of: row, matching: find.byType(AvatarImage)),
+        findsOneWidget,
+      );
+      expect(find.text('Marked unread'), findsNothing);
+      expect(find.byTooltip('Mark read'), findsNothing);
+      if (tap) {
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        final page = tester.widget<ChannelDetailPage>(
+          find.byType(ChannelDetailPage),
+        );
+        expect(page.channel.id, chat.id);
+        expect(page.initialMessageId, 'solo-event');
+        expect(page.initialThreadRootId, isNull);
+        await tester.pageBack();
+      } else {
+        await tester.drag(row, const Offset(-600, 0));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Unread'), findsNothing);
+      expect(find.text('Today'), findsOneWidget);
+      expect(row, findsOneWidget);
+    });
   }
 
   testWidgets(
@@ -2604,7 +2680,47 @@ class _RecordingUserCacheNotifier extends _FakeUserCacheNotifier {
   }
 }
 
+class _SoloMessages extends ChannelMessagesNotifier {
+  _SoloMessages(super.channelId, this.now) : super(flatTimeline: true);
+  final int now;
+  @override
+  AsyncValue<List<NostrEvent>> build() => AsyncData([
+    NostrEvent(
+      id: 'quiet',
+      kind: 9,
+      pubkey: 'agent_pk',
+      createdAt: now + 1,
+      tags: const [
+        ['audience', 'agents'],
+      ],
+      content: 'Background progress',
+      sig: '',
+    ),
+    NostrEvent(
+      id: 'solo-event',
+      kind: 9,
+      pubkey: 'agent_pk',
+      createdAt: now,
+      tags: const [],
+      content: 'Packing list ready',
+      sig: '',
+    ),
+  ]);
+}
+
 class _FakeReadStateNotifier extends ReadStateNotifier {
+  @override
+  bool clearForcedUnread(String contextId) {
+    state = ReadStateState(
+      isReady: true,
+      pubkey: state.pubkey,
+      contexts: state.contexts,
+      version: state.version + 1,
+      forcedUnreadContexts: {...state.forcedUnreadContexts}..remove(contextId),
+    );
+    return true;
+  }
+
   final Map<String, int> _contexts;
   final Map<String, String> forced;
   _FakeReadStateNotifier(this._contexts, this.forced);
