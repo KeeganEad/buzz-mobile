@@ -42,6 +42,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
 
   void _forgetConfirmedMemberships() {
     _publishedOutcomes = const {};
+    _abandonMembershipWaits();
     _confirmedJoins.clear();
     _confirmedRemovals.clear();
     _replacedMemberLists.clear();

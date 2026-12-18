@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -290,7 +291,7 @@ void main() {
     }
 
     testWidgets('waits under a notice, then reaches the composer once the '
-        'retried list lists it', (tester) async {
+        'list settles it joined', (tester) async {
       final container = await pumpParked(tester);
 
       channels.answer([_channel, _private], Membership.joined);
@@ -308,15 +309,12 @@ void main() {
       expect(find.text('Opening conversation…'), findsNothing);
     });
 
-    testWidgets('reports a removed membership when the retry answers, and '
-        'keeps the items until the report is dismissed', (tester) async {
+    testWidgets('reports a removed membership, and keeps the items until the '
+        'report is dismissed', (tester) async {
       final container = await pumpParked(tester);
 
       channels.answer([_channel], Membership.removed);
-      await settleFiles(
-        tester,
-        () => find.text('Conversation not found here').evaluate().isNotEmpty,
-      );
+      await tester.pumpAndSettle();
 
       expect(find.text('Conversation not found here'), findsOneWidget);
       expect(find.text('Opening conversation…'), findsNothing);
@@ -329,64 +327,78 @@ void main() {
       expect(staged().existsSync(), isFalse);
     });
 
-    testWidgets('waits even when a directory row lists the channel', (
+    testWidgets('waits even when a directory row lists the channel, and a '
+        'removed answer is reported rather than opening that row', (
       tester,
     ) async {
-      final container = await pumpParked(
-        tester,
-        rows: [
-          Channel(
-            id: _private.id,
-            name: 'open',
-            channelType: 'stream',
-            visibility: 'open',
-            description: '',
-            createdBy: 'creator',
-            createdAt: DateTime(2026),
-            memberCount: 2,
-            isMember: false,
-          ),
-        ],
+      final directoryRow = Channel(
+        id: _private.id,
+        name: 'open',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'creator',
+        createdAt: DateTime(2026),
+        memberCount: 2,
+        isMember: false,
       );
+      final container = await pumpParked(tester, rows: [directoryRow]);
+      expect(find.textContaining('opened'), findsNothing);
+
+      channels.answer([_channel, directoryRow], Membership.removed);
+      await tester.pumpAndSettle();
 
       expect(find.textContaining('opened'), findsNothing);
+      expect(find.text('Conversation not found here'), findsOneWidget);
       expect(container.read(composerShareInboxProvider), isEmpty);
     });
 
-    testWidgets('a failed lookup after the retry keeps it waiting with its '
-        'items', (tester) async {
-      final container = await pumpParked(tester);
-
-      channels.failFetch = () async => throw StateError('503');
-      channels.answer([_channel], Membership.removed);
-      await settleFiles(tester, () => false);
-
-      expect(find.text('Opening conversation…'), findsOneWidget);
-      expect(find.text('Conversation not found here'), findsNothing);
-      expect(find.text('That conversation isn’t available'), findsNothing);
-      expect(container.read(pendingDeepLinkProvider), isNotNull);
-      expect(staged().existsSync(), isTrue);
-    });
-
-    testWidgets('joined before the channel row arrives keeps waiting', (
+    testWidgets('no list naming the user takes the ordinary path', (
       tester,
     ) async {
       final container = await pumpParked(tester);
 
-      channels.answer([_channel], Membership.joined);
-      await settleFiles(tester, () => false);
+      channels.answer([_channel], null);
+      await settleFiles(tester, () => !staged().existsSync());
 
-      expect(find.text('Opening conversation…'), findsOneWidget);
+      expect(find.text('Opening conversation…'), findsNothing);
       expect(find.text('Conversation not found here'), findsNothing);
-      expect(container.read(pendingDeepLinkProvider), isNotNull);
+      expect(find.text('That conversation isn’t available'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      expect(staged().existsSync(), isFalse);
+    });
 
-      channels.answer([_channel, _private], Membership.joined);
+    Future<void> expectNotSentThenGone(
+      WidgetTester tester,
+      ProviderContainer container,
+    ) async {
       await tester.pumpAndSettle();
-      expect(find.text('opened ${_private.id}'), findsOneWidget);
+      expect(
+        container.read(pendingDeepLinkProvider),
+        isNot(isA<ShareDeepLink>()),
+      );
+      expect(find.text('Opening conversation…'), findsNothing);
+      expect(find.text('Share not sent'), findsOneWidget);
+      await settleFiles(tester, () => false);
+      expect(staged().existsSync(), isTrue, reason: 'kept until dismissed');
+      await tester.tap(find.text('Dismiss'));
+      await settleFiles(tester, () => !staged().existsSync());
+      expect(staged().existsSync(), isFalse);
+    }
+
+    testWidgets('a community switch stops the wait; the items go once "Share '
+        'not sent" is dismissed', (tester) async {
+      final container = await pumpParked(tester);
+
+      container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'https://second.example');
+
+      await expectNotSentThenGone(tester, container);
     });
 
     testWidgets('leaving a conversation that was already open stops the wait '
-        'at once and keeps the items', (tester) async {
+        'at once', (tester) async {
       final container = await pumpParked(
         tester,
         openPages: (navigator) => navigator.push(
@@ -398,28 +410,123 @@ void main() {
 
       tester.state<NavigatorState>(find.byType(Navigator)).pop();
       await tester.pump();
-
       expect(container.read(pendingDeepLinkProvider), isNull);
-      await tester.pumpAndSettle();
-      expect(find.text('Opening conversation…'), findsNothing);
-      await settleFiles(tester, () => false);
-      expect(staged().existsSync(), isTrue);
+
+      await expectNotSentThenGone(tester, container);
     });
 
-    testWidgets('a community switch stops the wait and keeps the items', (
-      tester,
-    ) async {
+    for (final change in ['replace', 'remove']) {
+      testWidgets('a page $change on a nested navigator stops the wait', (
+        tester,
+      ) async {
+        final nestedKey = GlobalKey<NavigatorState>();
+        final nestedObserver = appRouteObserver.createNestedObserver();
+        final container = await pumpParked(
+          tester,
+          openPages: (navigator) => navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => Scaffold(
+                body: Navigator(
+                  key: nestedKey,
+                  observers: [nestedObserver],
+                  onGenerateRoute: (_) => MaterialPageRoute<void>(
+                    builder: (_) => const Text('pane root'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final nested = nestedKey.currentState!;
+        final first = MaterialPageRoute<void>(
+          builder: (_) => const Text('pane page'),
+        );
+        unawaited(nested.push(first));
+        await tester.pumpAndSettle();
+        // Pushing that page already stopped the wait; park again to test the
+        // change itself.
+        if (container.read(pendingDeepLinkProvider) == null) {
+          await expectNotSentThenGone(tester, container);
+          writeShare({
+            'version': 1,
+            'target': shareConversationIdentifier(
+              communityId: _community.id,
+              channelId: _private.id,
+            ),
+            'text': ['hello'],
+            'files': <String>[],
+          });
+          container
+              .read(pendingDeepLinkProvider.notifier)
+              .open(Uri.parse('buzz://share?id=$_shareId'));
+          await settleFiles(
+            tester,
+            () => find.text('Opening conversation…').evaluate().isNotEmpty,
+          );
+          expect(find.text('Opening conversation…'), findsOneWidget);
+        }
+
+        if (change == 'replace') {
+          nested.replace(
+            oldRoute: first,
+            newRoute: MaterialPageRoute<void>(
+              builder: (_) => const Text('another pane page'),
+            ),
+          );
+        } else {
+          nested.removeRoute(first);
+        }
+        await tester.pump();
+
+        expect(container.read(pendingDeepLinkProvider), isNull);
+      });
+    }
+
+    testWidgets('a later link stops the wait', (tester) async {
       final container = await pumpParked(tester);
 
       container
-          .read(relayConfigProvider.notifier)
-          .update(baseUrl: 'https://second.example');
+          .read(pendingDeepLinkProvider.notifier)
+          .open(
+            Uri.parse('buzz://channel/11111111-1111-4111-8111-111111111111'),
+          );
+
+      await expectNotSentThenGone(tester, container);
+    });
+
+    testWidgets('a Home tab change stops the wait', (tester) async {
+      final container = await pumpParked(tester);
+
+      appRouteObserver.notifyNavigation();
+
+      await expectNotSentThenGone(tester, container);
+    });
+
+    testWidgets('a dialog or bottom sheet keeps the wait', (tester) async {
+      final container = await pumpParked(tester);
+      final context = tester.element(find.byType(Scaffold).first);
+
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (_) => const AlertDialog(content: Text('a dialog')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.text('a dialog'))).pop();
+      await tester.pumpAndSettle();
+      unawaited(
+        showModalBottomSheet<void>(
+          context: context,
+          builder: (_) => const Text('a sheet'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.text('a sheet'))).pop();
       await tester.pumpAndSettle();
 
-      expect(container.read(pendingDeepLinkProvider), isNull);
-      expect(find.text('Opening conversation…'), findsNothing);
-      await settleFiles(tester, () => false);
-      expect(staged().existsSync(), isTrue);
+      expect(container.read(pendingDeepLinkProvider), isA<ShareDeepLink>());
+      expect(find.text('Opening conversation…'), findsOneWidget);
     });
 
     testWidgets('sign-out drops it, its notice and its items', (tester) async {
@@ -531,7 +638,6 @@ class _UncheckedChannelsNotifier extends ChannelsNotifier {
   final List<Channel> rows;
 
   Map<String, Membership> outcomes;
-  Future<void> Function()? failFetch;
 
   @override
   Future<List<Channel>> build() async => rows.isEmpty ? [_channel] : rows;
@@ -543,10 +649,7 @@ class _UncheckedChannelsNotifier extends ChannelsNotifier {
   Future<List<Channel>> fetchFresh({
     bool fetchDirectory = false,
     bool fetchLastMessage = true,
-  }) async {
-    await failFetch?.call();
-    return state.value!;
-  }
+  }) async => state.value!;
 
   @override
   Future<Channel?> fetchOpenChannel(
@@ -554,10 +657,25 @@ class _UncheckedChannelsNotifier extends ChannelsNotifier {
     bool strong = false,
   }) async => null;
 
-  /// Publishes a read that decided [membership] for the private channel.
+  final _waits = <Completer<Membership?>>[];
+
+  @override
+  Future<Membership?> settledMembership(String channelId) {
+    final membership = outcomes[channelId];
+    if (membership != Membership.unconfirmed) return Future.value(membership);
+    final wait = Completer<Membership?>();
+    _waits.add(wait);
+    return wait.future;
+  }
+
+  /// Publishes a read that settled the private channel as [membership].
   void answer(List<Channel> channels, Membership? membership) {
     outcomes = {_private.id: ?membership};
     state = AsyncData(channels);
+    for (final wait in _waits) {
+      wait.complete(membership);
+    }
+    _waits.clear();
   }
 }
 

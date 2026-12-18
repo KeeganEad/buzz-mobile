@@ -355,55 +355,60 @@ void main() {
     expect(find.text('Conversation not found here'), findsNothing);
   });
 
-  testWidgets('a tap on a channel whose membership check failed waits and '
-      'opens after the retry with no second tap', (tester) async {
-    const target = '77777777-7777-4777-8777-777777777777';
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    final relay = FakeRelay();
-    relay
-      ..seed([
+  for (final joinedWithoutRow in [false, true]) {
+    final what = joinedWithoutRow
+        ? 'joined before its row can be read'
+        : 'whose membership check failed';
+    testWidgets('a tap on a channel $what offers a retry instead of reporting '
+        'it gone or queueing it', (tester) async {
+      const target = '77777777-7777-4777-8777-777777777777';
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final relay = FakeRelay();
+      relay.seed([
         relay.sign(
           kind: 39002,
           author: nostr.Keys.generate(),
           createdAt: 1700000001,
           tags: [
             ['d', target],
-            ['membership_authority', 'b' * 64],
+            if (!joinedWithoutRow) ['membership_authority', 'b' * 64],
             ['p', relay.pubkey, '', 'member'],
           ],
         ),
-        relay.sign(
-          kind: 39000,
-          createdAt: 1700000002,
-          tags: [
-            ['d', target],
-            ['name', 'secret'],
-            ['t', 'stream'],
-            ['private'],
+        if (!joinedWithoutRow)
+          relay.sign(
+            kind: 39000,
+            createdAt: 1700000002,
+            tags: [
+              ['d', target],
+              ['name', 'secret'],
+              ['t', 'stream'],
+              ['private'],
+            ],
+          ),
+      ]);
+      if (!joinedWithoutRow) {
+        relay.failQuery(
+          (filter) =>
+              filter.containsKey('#d') &&
+              !filter.containsKey('#p') &&
+              ((filter['kinds'] as List?)?.contains(39002) ?? false),
+        );
+      }
+      final opened = <Channel?>[];
+      late ProviderContainer container;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
           ],
-        ),
-      ])
-      ..failQuery(
-        (filter) =>
-            filter.containsKey('#d') &&
-            !filter.containsKey('#p') &&
-            ((filter['kinds'] as List?)?.contains(39002) ?? false),
-      );
-    final opened = <Channel?>[];
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          ...relay.overrides,
-          savedPrefsProvider.overrideWithValue(prefs),
-        ],
-        child: MaterialApp(
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) =>
-                _CapturedDestination(channel: channel, link: link),
-            child: Scaffold(
+          child: MaterialApp(
+            home: Scaffold(
               body: Consumer(
                 builder: (context, ref, _) {
+                  container = ProviderScope.containerOf(context);
                   ref.watch(channelsProvider);
                   return TextButton(
                     onPressed: () async => opened.add(
@@ -416,17 +421,79 @@ void main() {
             ),
           ),
         ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('link'));
+      await tester.pumpAndSettle();
+
+      expect(opened, [null]);
+      expect(find.text('Conversation not found here'), findsNothing);
+      expect(find.text('Could not open the conversation'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+    });
+  }
+
+  testWidgets('a link to a channel joined before its row can be read waits '
+      'for the list read\'s own retry, then opens', (tester) async {
+    const target = '99999999-9999-4999-8999-999999999999';
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    final links = StreamController<Uri>();
+    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+    addTearDown(() async {
+      PendingDeepLinkNotifier.debugUriStreamOverride = null;
+      await links.close();
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('link'));
+
+    // The viewer was added; their member list is readable, the channel's
+    // kind:39000 isn't yet.
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        author: nostr.Keys.generate(),
+        createdAt: 1700000001,
+        tags: [
+          ['d', target],
+          ['p', relay.pubkey, '', 'member'],
+        ],
+      ),
+    ]);
+    links.add(Uri.parse('buzz://channel/$target'));
     await tester.pumpAndSettle();
-
-    expect(opened, [null]);
     expect(find.text('Opening conversation…'), findsOneWidget);
+    expect(find.byType(_CapturedDestination), findsNothing);
     expect(find.text('Conversation not found here'), findsNothing);
-    expect(find.text('Could not open the conversation'), findsNothing);
 
+    // The row becomes readable; nothing else happens but the list's backoff.
+    relay.seed([
+      relay.sign(
+        kind: 39000,
+        createdAt: 1700000002,
+        tags: [
+          ['d', target],
+          ['name', 'secret'],
+          ['t', 'stream'],
+          ['private'],
+        ],
+      ),
+    ]);
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(seconds: 1));
     }

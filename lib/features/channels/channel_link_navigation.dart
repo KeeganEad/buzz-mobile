@@ -1,5 +1,3 @@
-import 'package:buzz/shared/deeplink/deep_link.dart';
-import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -94,15 +92,11 @@ Future<Channel?> _resolve(
       if (!context.mounted || !sameScope()) return null;
       channel = notifier.channelForLink(channelId);
     }
-    // A membership the list couldn't check may be joined. Unless a member
-    // row kept from before opens, the tap waits for the answer with the
-    // links the dispatcher holds, and opens when it comes.
-    if (notifier.membershipOf(channelId) == Membership.unconfirmed &&
-        !(channel?.isMember ?? false)) {
-      ref
-          .read(pendingDeepLinkProvider.notifier)
-          .enqueue(ChannelDeepLink(channelId: channelId));
-      return null;
+    // A membership the list hasn't settled may be joined: the tap fails like
+    // a failed lookup, so it can be tried again, rather than reporting it
+    // gone. The same rule holds links back ([ChannelMembershipWaits]).
+    if (notifier.awaitsMembership(channelId, channel)) {
+      throw StateError('membership of $channelId not settled');
     }
     channel ??= await notifier.fetchOpenChannel(channelId);
   } catch (error) {

@@ -353,17 +353,19 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     // listener re-attempts once data arrives.
     if (channels == null) return;
 
+    // Waiting on the list's answer ([_wait]); a list change doesn't settle it.
+    if (identical(_parked, link)) return;
     // Cached channels stay usable while the session reconnects.
     final listed = channels.where((c) => c.id == channelId).firstOrNull;
-    final membership = ref
+    if (ref
         .read(channelsProvider.notifier)
-        .membershipOf(channelId);
-    if (_waitsForMembership(membership, listed)) {
-      _park(link);
+        .awaitsMembership(channelId, listed)) {
+      _wait(link, channelId);
       return;
     }
     if (listed != null) {
-      _open(listed, link);
+      _pushChannel(listed, link);
+      ref.read(pendingDeepLinkProvider.notifier).consume();
       return;
     }
     // Keep the link parked; the session listener re-attempts on connect.
@@ -404,7 +406,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       // not read again; a newly listed one still gets its latest message.
       final members = await notifier.fetchFresh(fetchLastMessage: false);
       channel = members.where((c) => c.id == channelId).firstOrNull;
-      wait = _waitsForMembership(notifier.membershipOf(channelId), channel);
+      wait = notifier.awaitsMembership(channelId, channel);
       if (!wait) channel ??= await notifier.fetchOpenChannel(channelId);
     } catch (error) {
       failure = error;
@@ -419,22 +421,17 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       _maybeDispatch(ref.read(pendingDeepLinkProvider));
       return;
     }
-    // The list couldn't answer for this membership yet. Keep the link: the
-    // list read is retried, and its next list re-attempts it.
+    // The list couldn't answer for this membership yet: wait for it.
     if (wait) {
-      _park(link);
+      _wait(link, channelId);
       return;
     }
-    final wasParked = identical(_parked, link);
     if (failure is StaleChannelRefresh) {
       // A newer list request, such as the one a cold start makes on connect,
       // owns the refresh. Retry against its list instead of dropping the link.
       _maybeDispatch(link);
       return;
     }
-    // A waiting link outlasts a failed lookup: it isn't an answer, and the
-    // list read's retry re-attempts it.
-    if (failure != null && wasParked) return;
     if (failure != null) {
       final connected = _watchSession().status == SessionStatus.connected;
       if (!connected || _lookupInterrupted) {
@@ -445,33 +442,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       }
     }
     if (channel != null) {
-      _open(channel, link);
+      _pushChannel(channel, link);
+      ref.read(pendingDeepLinkProvider.notifier).consume();
       return;
     }
     ref.read(pendingDeepLinkProvider.notifier).consume();
-    if (link is ShareDeepLink && wasParked) {
-      // It waited, and the answer is that the user isn't a member. Its items
-      // are kept until the user has seen why.
-      debugPrint('share: channel $channelId not joined after its check');
-      final share = _shares.remove(link);
-      final notice = ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
-        SnackBar(
-          content: const Text('Conversation not found here'),
-          duration: const Duration(days: 1),
-          action: SnackBarAction(label: 'Dismiss', onPressed: () {}),
-        ),
-        kind: ToastKind.error,
-      );
-      final drop = share == null
-          ? null
-          : () => unawaited(deletePendingShare(link.shareId));
-      if (notice == null) {
-        drop?.call();
-      } else if (drop != null) {
-        unawaited(notice.closed.then((_) => drop()));
-      }
-      return;
-    }
     if (link is ShareDeepLink) {
       debugPrint('share: channel $channelId unavailable: $failure');
       _rejectShare(link);
@@ -494,25 +469,77 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
   }
 
-  /// Whether a link to a channel waits for its membership answer: unchecked
-  /// with no member row (a row kept from before the failed check opens, and
-  /// a directory row doesn't count), or joined before its row has arrived.
-  bool _waitsForMembership(Membership? membership, Channel? row) =>
-      switch (membership) {
-        Membership.unconfirmed => !(row?.isMember ?? false),
-        Membership.joined => row == null,
-        _ => false,
-      };
-
-  /// Opens [channel] for [link] and consumes it.
-  void _open(Channel channel, BuzzDeepLink link) {
-    // Settled: the push below isn't the user leaving the wait.
-    if (identical(_parked, link)) _unpark();
-    _pushChannel(channel, link);
-    ref.read(pendingDeepLinkProvider.notifier).consume();
+  /// Parks [link] under the waiting notice until the list settles
+  /// [channelId]'s membership, then follows the answer before any row or
+  /// metadata fallback: removed is reported, joined opens the published row,
+  /// and no answer (not named) takes the ordinary path.
+  void _wait(BuzzDeepLink link, String channelId) {
+    _park(link);
+    final notifier = ref.read(channelsProvider.notifier);
+    unawaited(
+      notifier.settledMembership(channelId).then((membership) {
+        // Dropped meanwhile, or another link took its place.
+        if (!mounted ||
+            !identical(_parked, link) ||
+            !identical(ref.read(pendingDeepLinkProvider), link)) {
+          return;
+        }
+        // Settled: the push below isn't the user leaving the wait.
+        _unpark();
+        final row = ref
+            .read(channelsProvider)
+            .asData
+            ?.value
+            .where((c) => c.id == channelId && c.isMember)
+            .firstOrNull;
+        switch (membership) {
+          case Membership.removed:
+            ref.read(pendingDeepLinkProvider.notifier).consume();
+            _reportRemoved(link);
+          case Membership.joined when row != null:
+            _pushChannel(row, link);
+            ref.read(pendingDeepLinkProvider.notifier).consume();
+          default:
+            _dispatchNavigableLink(link);
+        }
+      }),
+    );
   }
 
-  /// Any navigation while a link waits means the user went elsewhere.
+  /// Reports a waited-for channel the user isn't a member of. A share's items
+  /// are kept until the user has seen why ([_keepUntilDismissed]).
+  void _reportRemoved(BuzzDeepLink link) {
+    if (link is ShareDeepLink) {
+      _shares.remove(link);
+      _keepUntilDismissed(link, 'Conversation not found here');
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+      const SnackBar(content: Text('Conversation not found here')),
+      kind: ToastKind.error,
+    );
+  }
+
+  /// Tells the user a share wasn't delivered ([message]) and deletes its
+  /// staged items once they dismiss that, so none are left behind untracked.
+  void _keepUntilDismissed(ShareDeepLink link, String message) {
+    final notice = ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(days: 1),
+        action: SnackBarAction(label: 'Dismiss', onPressed: () {}),
+      ),
+      kind: ToastKind.error,
+    );
+    void drop() => unawaited(deletePendingShare(link.shareId));
+    if (notice == null) {
+      drop();
+    } else {
+      unawaited(notice.closed.then((_) => drop()));
+    }
+  }
+
+  /// Any page navigation while a link waits means the user went elsewhere.
   void _onNavigation() {
     if (_parked != null) _dropParked(discard: false);
   }
@@ -548,8 +575,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   }
 
   /// Stops waiting for the parked link ([link] only, when given) and consumes
-  /// it, so the next link dispatches. A share's staged items are deleted only
-  /// when [discard]ed (Cancel, sign-out); otherwise they stay staged.
+  /// it, so the next link dispatches. A share's staged items are deleted at
+  /// once when [discard]ed (Cancel, sign-out); otherwise the user is told the
+  /// share wasn't sent, and they go once that is dismissed.
   void _dropParked({BuzzDeepLink? link, required bool discard}) {
     final parked = _parked;
     if (parked == null || (link != null && !identical(parked, link))) return;
@@ -559,7 +587,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
     if (parked is ShareDeepLink) {
       _shares.remove(parked);
-      if (discard) unawaited(deletePendingShare(parked.shareId));
+      if (discard) {
+        unawaited(deletePendingShare(parked.shareId));
+      } else {
+        _keepUntilDismissed(parked, 'Share not sent');
+      }
     }
     ref.read(pendingDeepLinkProvider.notifier).consume();
   }

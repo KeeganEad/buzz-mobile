@@ -46,6 +46,7 @@ part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
+part 'channel_membership_waits.dart';
 part 'channel_thread_follows.dart';
 part 'channel_latest_activity.dart';
 part 'channel_quiet_agents.dart';
@@ -101,17 +102,16 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Per channel, the `#p` member list a check found a newer list replaces.
   final Map<String, String> _replacedMemberLists = {};
 
-  /// What the last membership pass decided for each channel it named; an
-  /// unconfirmed one makes the read incomplete. [membershipOf] reads the
-  /// published list's.
+  /// The last pass's membership per channel, and the published list's.
   final Map<String, Membership> _memberOutcomes = {};
   Map<String, Membership> _publishedOutcomes = const {};
 
-  /// What the published list's membership read decided for [channelId]:
-  /// joined, removed, or unconfirmed (unchecked: it may be joined, and the
-  /// read is retried, so absence from the list is no answer). Null when no
-  /// list named the user.
+  /// Joined, removed, unconfirmed (retried) or null (not named) for [channelId].
   Membership? membershipOf(String channelId) => _publishedOutcomes[channelId];
+
+  /// Completes once the published list settles [channelId]'s membership.
+  Future<Membership?> settledMembership(String channelId) =>
+      _awaitMembership(channelId);
 
   /// Channels the last membership read kept joined without confirming.
   final Set<String> _unconfirmedMemberships = {};
@@ -302,6 +302,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         _restoreSnapshot(pubkey, relayBaseUrl);
     if (snapshot != null) _hasCachedSnapshot = true;
     listenSelf((_, next) {
+      _settleMembershipWaits();
       final listed = next.value;
       if (listed == null || !ref.exists(_openedAheadProvider)) return;
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
@@ -717,8 +718,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _needsSnapshotRevalidation =
         latestEvents == null ||
         (!fetchLastMessage && _needsSnapshotRevalidation);
-    _publishedOutcomes = Map.unmodifiable(_memberOutcomes);
-    final unchecked = _memberOutcomes.containsValue(Membership.unconfirmed);
+    final unchecked = _publishMemberships(dedupedMetas.keys);
     if (latestEvents == null || unchecked) {
       _listReadRetry.schedule(_readListIfChanged);
     }
