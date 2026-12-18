@@ -2571,6 +2571,118 @@ void main() {
     expect(find.textContaining('body b1'), findsOneWidget);
   });
 
+  testWidgets('Threads releases a roster People read for a mention it '
+      'hides', (tester) async {
+    final sender = ValueNotifier('People');
+    addTearDown(sender.dispose);
+    var released = 0;
+    await tester.pumpWidget(
+      await buildTestable(
+        feed: HomeFeedResponse(
+          mentions: [testMention],
+          needsAction: const [],
+          activity: [testThreadReply],
+          agentActivity: const [],
+        ),
+        senderFilter: sender,
+        overrides: [
+          channelMembersProvider('ch1').overrideWith((ref) async {
+            ref.onDispose(() => released++);
+            return const <ChannelMember>[];
+          }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Hey check this out'), findsOneWidget);
+    expect(released, 0);
+
+    await _chooseActivityType(tester, 'Threads');
+    expect(find.textContaining('Hey check this out'), findsNothing);
+    expect(find.textContaining('Deployed the fix'), findsOneWidget);
+    expect(released, 1);
+  });
+
+  testWidgets('Agents keeps the roster a directory agent row reads as it '
+      'scrolls into view, so scrolling past it and back reads it once', (
+    tester,
+  ) async {
+    final sender = ValueNotifier('Agents');
+    addTearDown(sender.dispose);
+    final channels = [
+      for (var i = 0; i < 40; i++)
+        Channel(
+          id: 's$i',
+          name: 'stream $i',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'x',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+        ),
+    ];
+    final reads = <String, int>{};
+    await tester.pumpWidget(
+      await buildTestable(
+        feed: HomeFeedResponse(
+          mentions: [
+            for (var i = 0; i < 40; i++)
+              FeedItem(
+                id: 'd$i',
+                kind: 9,
+                pubkey: 'agent_pk',
+                content: 'body d$i',
+                createdAt: now - 100 - i,
+                channelId: 's$i',
+                channelName: 'stream $i',
+                tags: const [],
+                category: 'mention',
+              ),
+          ],
+          needsAction: const [],
+          activity: const [],
+          agentActivity: const [],
+        ),
+        channels: channels,
+        knownAgentPubkeys: const {'agent_pk'},
+        senderFilter: sender,
+        overrides: [
+          for (final channel in channels)
+            channelMembersProvider(channel.id).overrideWith((ref) async {
+              reads.update(channel.id, (n) => n + 1, ifAbsent: () => 1);
+              return const <ChannelMember>[];
+            }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(reads['s39'], isNull);
+
+    final list = find
+        .descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    Future<void> scrollTo(String text, double delta) async {
+      await tester.scrollUntilVisible(
+        find.textContaining(text),
+        delta,
+        scrollable: list,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await scrollTo('body d39', 300);
+    expect(reads['s39'], 1);
+    await scrollTo('body d0', -300);
+    expect(find.textContaining('body d39'), findsNothing);
+    await scrollTo('body d39', 300);
+    expect(reads['s39'], 1);
+  });
+
   testWidgets('Unread section keeps read history visible without a chip', (
     tester,
   ) async {

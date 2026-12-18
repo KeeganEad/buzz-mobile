@@ -251,23 +251,26 @@ class ActivityPage extends HookConsumerWidget {
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
-    // A roster read here stays watched while its channel is listed, so a
-    // change of sender filter reads none again.
-    final held = useRef(<String>{}).value
-      ..retainWhere(
-        {
-          for (final i in allItems)
-            for (final e in i.groupItems) e.channelId,
-          for (final g in groups ?? const <AttentionGroup>[])
-            for (final e in g.events) e.channelId,
-        }.contains,
-      );
+    // A roster read here stays watched while a conversation the type filter
+    // keeps lists its channel, so a change of sender filter reads none again.
+    final held = useRef(<String>{}).value;
+    // Channels of directory agents' rows whose rosters nothing reads yet.
+    final unread = useRef(<String>{}).value..clear();
+    final rebuild = useState(0);
+    // A row reads its channel's roster as it first shows, which needn't
+    // rebuild the page; one a directory agent's row needs is then kept.
+    void rosterOpened(String channelId) {
+      if (!unread.remove(channelId)) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) rebuild.value++;
+      });
+    }
+
     Set<String> roster(String channelId) =>
         channelAgents.putIfAbsent(channelId, () {
           held.add(channelId);
           return ref.watch(agentMentionPubkeysProvider(channelId));
         });
-    held.toList().forEach(roster);
     // [read] false uses only rosters already read, so it reads none; [owner]
     // false ignores a saved owner, which a newer profile may have dropped.
     bool isAgent(FeedItem e, {bool read = true, bool owner = true}) {
@@ -276,10 +279,10 @@ class ActivityPage extends HookConsumerWidget {
       // A channel's agent set always holds directory agents, so none is read
       // for one; a roster its shown row already reads is kept, though.
       if (agents.contains(pk)) {
-        if (channelId != null &&
-            read &&
-            ref.exists(agentMentionPubkeysProvider(channelId))) {
-          roster(channelId);
+        if (channelId != null && read) {
+          ref.exists(agentMentionPubkeysProvider(channelId))
+              ? roster(channelId)
+              : unread.add(channelId);
         }
         return true;
       }
@@ -323,10 +326,20 @@ class ActivityPage extends HookConsumerWidget {
               )
               .ids;
 
-    bool matches(FeedItem e) =>
+    bool typeMatches(FeedItem e) =>
         (!byMention || (e.category == 'mention' && !joined.contains(e.id))) &&
-        (!byThread || isThreadReply(e.tags) || joined.contains(e.id)) &&
-        includesSender(e);
+        (!byThread || isThreadReply(e.tags) || joined.contains(e.id));
+    bool matches(FeedItem e) => typeMatches(e) && includesSender(e);
+    held.retainWhere(
+      {
+        for (final e in [
+          for (final i in allItems) ...i.groupItems,
+          for (final g in groups ?? const <AttentionGroup>[]) ...g.events,
+        ])
+          if (typeMatches(e)) e.channelId,
+      }.contains,
+    );
+    held.toList().forEach(roster);
     bool isDm(String id) =>
         (channelById[id]?.isDm ?? false) ||
         ref.read(channelsProvider.notifier).hiddenDmIds.contains(id);
@@ -981,6 +994,7 @@ class ActivityPage extends HookConsumerWidget {
           onTap: () => unawaited(openItem(item)),
           onMarkRead: (action) => markItemRead(item, action),
           onMarkUnread: () => markItemUnread(item),
+          onRosterOpened: rosterOpened,
         ),
       );
     }
