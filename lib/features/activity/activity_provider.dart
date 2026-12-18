@@ -675,7 +675,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       complete: fetched.failed.isEmpty && refill.failed.isEmpty,
     );
     _reads[response] = (
-      failed: {...fetched.failed, ...refill.failed.keys},
+      failed: {...fetched.failed, ...refill.failed},
       reach: refill.reach,
       limits: [for (final filter in filters) filter.limit],
       dmChannels: dmChannelIdSet,
@@ -815,15 +815,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// items to the quiet filter, a few pages at most, refilling only up to the
   /// original limit. A filter whose first read failed isn't paged. Returns
   /// the non-quiet events found on those pages, the sources (by index) a
-  /// page read failed for, each with the cursor that page started from, and
-  /// how far each source whose first page loaded read ([_Reads.reach]).
-  Future<
-    ({
-      List<NostrEvent> events,
-      Map<int, _Cursor> failed,
-      Map<int, _Cursor?> reach,
-    })
-  >
+  /// page read failed for, and how far each source whose first page loaded
+  /// read ([_Reads.reach]).
+  Future<({List<NostrEvent> events, Set<int> failed, Map<int, _Cursor?> reach})>
   _refillPastQuiet(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
@@ -832,7 +826,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
-    final failed = <int, _Cursor>{};
+    final failed = <int>{};
     final reach = <int, _Cursor?>{};
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
@@ -871,7 +865,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           ),
         ], generation);
         if (next.failed.isNotEmpty) {
-          failed[index] = (createdAt: last.createdAt, id: last.id);
+          failed.add(index);
           break;
         }
         page = window(next.events);
@@ -883,11 +877,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         found.addAll(kept);
         visible += kept.length;
       }
-      // A page read that failed leaves what the pages before it loaded; a
-      // page cut short loaded up to its last kept event; otherwise a short
-      // page read to the end, and a full one stopped at its last event.
+      // A page cut short loaded up to its last kept event; otherwise a short
+      // page read to the end, and a full one stopped at its last event, as
+      // when the page read after it failed.
       reach[index] =
-          failed[index] ??
           cut ??
           (page.length < filter.limit
               ? null
