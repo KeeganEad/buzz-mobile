@@ -145,26 +145,34 @@ class _QueuedMessageRow extends ConsumerWidget {
           children: [
             Text(row.draft.text, maxLines: 4, overflow: TextOverflow.ellipsis),
             Text(label, style: context.textTheme.labelSmall),
-            if (row.status == TextOutboxStatus.pending && row.ordered)
+            if (row.status == TextOutboxStatus.pending &&
+                (row.ordered || row.draft.personal))
               Wrap(
                 children: [
-                  action('Stop retrying', () async {
-                    final confirmed = await showDestructiveConfirmation(
-                      context: context,
-                      title: 'Stop retrying this message?',
-                      message:
-                          'It may already have been delivered. This removes the saved text from this device and lets later messages send.',
-                      confirmLabel: 'Stop retrying',
-                    );
-                    if (context.mounted && confirmed) {
-                      await recover(
-                        (store) => store.stopRetrying(scope, row.id),
+                  if (row.ordered)
+                    action('Stop retrying', () async {
+                      final confirmed = await showDestructiveConfirmation(
+                        context: context,
+                        title: 'Stop retrying this message?',
+                        message:
+                            'It may already have been delivered. This removes the saved text from this device and lets later messages send.',
+                        confirmLabel: 'Stop retrying',
                       );
-                    }
-                  }),
+                      if (context.mounted && confirmed) {
+                        await recover(
+                          (store) => store.stopRetrying(scope, row.id),
+                        );
+                      }
+                    }),
                   action('Retry', () {
                     if (ref.read(textOutboxScopeProvider) == scope) {
-                      retryOrderedText(ref, scope, row.draft.channelId, row.id);
+                      retryOrderedText(
+                        ref,
+                        scope,
+                        row.draft.channelId,
+                        row.id,
+                        ordered: row.ordered,
+                      );
                     }
                   }),
                   action(

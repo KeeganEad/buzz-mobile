@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/features/channels/channel_typing_provider.dart';
@@ -46,6 +47,7 @@ TextOutboxDraft _draft(
   String text, {
   String channelId = 'channel',
   bool personal = false,
+  List<String> implicit = const [],
   List<String> recipients = const [],
   List<String>? dmPartners,
   List<String>? mentions,
@@ -60,7 +62,7 @@ TextOutboxDraft _draft(
     ['mention', _reference],
   ],
   personal: personal,
-  implicitSoloAgents: const [],
+  implicitSoloAgents: implicit,
   dmPartners: dmPartners,
   mentions: mentions,
 );
@@ -162,10 +164,14 @@ class _Auth extends AuthNotifier {
 }
 
 class _Drafts extends ComposeDraftsNotifier {
+  void Function(String)? releasing;
   @override
   List<ComposeDraft> build() => [];
   @override
-  Future<bool> releaseOutboxDraft(String key, String id) async => true;
+  Future<bool> releaseOutboxDraft(String key, String id) async {
+    releasing?.call(id);
+    return true;
+  }
 }
 
 class _Idle extends ChannelTypingNotifier {
@@ -752,7 +758,7 @@ void main() {
         await store.setStatus(_scope, 'x', TextOutboxStatus.failed);
         await store.enqueue(_scope, 'y', _draft('y', channelId: 'y'));
         await store.setStatus(_scope, 'y', TextOutboxStatus.unconfirmed);
-        for (final chat in ['a', 'b', 'c', 'd', 'e']) {
+        for (final chat in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']) {
           await store.enqueue(_scope, chat, _draft(chat, channelId: chat));
         }
       });
@@ -764,7 +770,7 @@ void main() {
       expect(relay.published.map((e) => e.content), ['a', 'b', 'c']);
       await tester.pump(const Duration(seconds: 2));
       await pass();
-      expect(relay.published.map((e) => e.content), ['a', 'b', 'c', 'd']);
+      expect(relay.published.map((e) => e.content), ['a', 'b', 'c', 'a']);
       await tester.runAsync(() => store.retry(_scope, 'x'));
       await pass();
       expect(relay.published.last.content, 'x');
@@ -777,7 +783,7 @@ void main() {
         'a',
         'b',
         'c',
-        'd',
+        'a',
         'x',
         'y',
         'e',
@@ -785,6 +791,178 @@ void main() {
       checks.dispose();
     },
   );
+
+  test(
+    'closed Solo bounds rosters and recovers capacity without pausing peers',
+    () async {
+      final relay = _Relay();
+      final gate = Completer<void>();
+      final started = Completer<void>();
+      final sent = Completer<void>();
+      final reads = <String, int>{};
+      final chats = ['a', 'b', 'c', 'd', 'e'];
+      for (final id in chats) {
+        await store.enqueue(
+          _scope,
+          id,
+          _draft(id, channelId: id, personal: true, recipients: [_reference]),
+        );
+      }
+      await store.enqueue(_scope, 'other', _draft('other', channelId: 'other'));
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          authProvider.overrideWith(_Auth.new),
+          relaySessionProvider.overrideWith(() => relay),
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          composeDraftsProvider.overrideWith(_Drafts.new),
+          userCacheProvider.overrideWith(() => _Cache({})),
+          for (final id in chats)
+            channelMembersProvider(id).overrideWith((ref) async {
+              final n = reads.update(id, (v) => v + 1, ifAbsent: () => 1);
+              await gate.future;
+              if (id == 'a' && n == 1) {
+                throw RelayClosedException(
+                  RelayCall.history,
+                  'error: too many subscriptions',
+                );
+              }
+              return [
+                ChannelMember(
+                  pubkey: _reference,
+                  displayName: 'Agent',
+                  role: 'bot',
+                  joinedAt: DateTime(2026),
+                ),
+              ];
+            }),
+        ],
+      );
+      addTearDown(container.dispose);
+      relay.onPublish = (event) {
+        if (event.content == 'other') started.complete();
+        if (relay.published.length == 6) sent.complete();
+      };
+      await container.read(authProvider.future);
+      container.read(textOutboxRunnerProvider);
+      await started.future.timeout(const Duration(seconds: 5));
+      expect(reads.length, 3);
+      gate.complete();
+      await sent.future.timeout(const Duration(seconds: 10));
+      expect(reads['a'], 2);
+      expect(
+        relay.published.map((e) => e.content),
+        unorderedEquals([...chats, 'other']),
+      );
+      await store.changes.first;
+    },
+  );
+
+  test(
+    'a new roster during draft release and pending ownership let a DM retry',
+    () async {
+      final relay = _Relay([RelayEventRejectedException('error: unavailable')]);
+      final ownership = Completer<bool>();
+      final refresh = Completer<List<ChannelMember>>();
+      final retried = Completer<void>();
+      final all = Completer<void>();
+      final drafts = _Drafts();
+      final members = [
+        ChannelMember(
+          pubkey: _reference,
+          displayName: 'Agent',
+          role: 'bot',
+          joinedAt: DateTime(2026),
+        ),
+      ];
+      await store.enqueue(_scope, 'dm', _draft('dm', channelId: 'dm'));
+      for (final id in ['release', 'owns']) {
+        await store.enqueue(
+          _scope,
+          id,
+          _draft(
+            id,
+            channelId: id,
+            personal: true,
+            recipients: [_reference],
+            implicit: id == 'owns' ? [_reference] : [],
+          ),
+        );
+      }
+      var reads = 0;
+      final roster = channelMembersProvider('release');
+      final container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(_Auth.new),
+          relaySessionProvider.overrideWith(() => relay),
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          composeDraftsProvider.overrideWith(() => drafts),
+          userCacheProvider.overrideWith(() => _Cache({})),
+          roster.overrideWith(
+            (_) => ++reads == 1 ? Future.value(members) : refresh.future,
+          ),
+          channelMembersProvider('owns').overrideWith((_) async => members),
+          meAssistantOwnershipProvider(
+            _reference,
+          ).overrideWith((_) => ownership.future),
+        ],
+      );
+      addTearDown(container.dispose);
+      drafts.releasing = (id) {
+        if (id == 'release' && reads == 1) container.invalidate(roster);
+      };
+      relay.onPublish = (event) {
+        if (relay.published.length == 2) retried.complete();
+        if (relay.published.length == 4) all.complete();
+      };
+      await container.read(authProvider.future);
+      container.read(textOutboxRunnerProvider);
+      await retried.future.timeout(const Duration(seconds: 6));
+      expect(relay.published.map((e) => e.content), ['dm', 'dm']);
+      expect(reads, 2);
+      refresh.complete(members);
+      ownership.complete(true);
+      await all.future.timeout(const Duration(seconds: 5));
+      await store.changes.first;
+    },
+  );
+
+  testWidgets('a single delayed retry skips the empty cooldown wake', (
+    tester,
+  ) async {
+    final checks = OutboxReceipts(schedule: Zone.current.createTimer);
+    addTearDown(checks.dispose);
+    final relay = _Relay(
+      List.generate(
+        2,
+        (_) => RelayEventRejectedException('error: unavailable'),
+      ),
+    );
+    var wakes = 0;
+    final runner = delivery(relay, receipts: checks, wake: () => wakes++);
+    Future<void> pass() async {
+      await tester.runAsync(() async {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+      });
+    }
+
+    await tester.runAsync(() => store.enqueue(_scope, 'one', _draft('one')));
+    await pass();
+    await tester.pump(const Duration(seconds: 2));
+    expect(wakes, 1);
+    await pass();
+    await tester.pump(const Duration(seconds: 2));
+    expect(wakes, 1);
+    await tester.pump(const Duration(seconds: 2));
+    expect(wakes, 2);
+    await pass();
+    expect(relay.stored.single.content, 'one');
+    checks.dispose();
+  });
 
   test('closed Solo retains one roster across two pauses', () async {
     final relay = _Relay(
@@ -847,7 +1025,7 @@ void main() {
     final relay = _Relay(
       List.generate(
         10,
-        (i) => i == 6 || i == 7
+        (i) => i == 6 || i == 8
             ? null
             : RelayEventRejectedException('error: unavailable'),
       ),
@@ -869,12 +1047,12 @@ void main() {
       'a',
       'b',
       'c',
-      'd',
       'a',
+      'd',
       'b',
       'c',
-      'd',
       'a',
+      'd',
       'b',
     ]);
     expect(relay.stored.map((e) => e.content), ['c', 'd']);

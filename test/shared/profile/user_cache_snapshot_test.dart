@@ -380,7 +380,8 @@ void main() {
         // The batch is settled: the peer is answered and no longer pending.
         expect(looked.needsLinkedLookup('b0b'), isFalse);
         expect(looked.state[_alice]?.displayName, 'Alice');
-        expect(looked.needsLinkedLookup(_alice), isTrue);
+        // Visible links are already enrolled for the automatic retry.
+        expect(looked.needsLinkedLookup(_alice), !visible);
       },
     );
   }

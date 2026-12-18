@@ -941,6 +941,59 @@ void main() {
     });
   });
 
+  for (final soloFirst in [true, false]) {
+    test(
+      'a malformed linked name retries once with Solo first=$soloFirst',
+      () async {
+        final response = Completer<List<NostrEvent>>();
+        final session = _RecordingProfileSession(
+          results: [
+            response.future,
+            Future.value([
+              _profileEvent(
+                id: 'good',
+                createdAt: 2,
+                name: 'Fixed',
+                pubkey: 'a',
+              ),
+            ]),
+          ],
+        );
+        final container = ProviderContainer(
+          overrides: [relaySessionProvider.overrideWith(() => session)],
+        );
+        addTearDown(container.dispose);
+        final cache = container.read(userCacheProvider.notifier);
+        const keys = ['a', 'b'];
+        if (!soloFirst) {
+          cache.requestLinked(keys);
+          await session.firstRequest.future;
+        }
+        final result = cache.unverifiedQueueNames(keys);
+        if (soloFirst) cache.requestLinked(keys);
+        response.complete([
+          const NostrEvent(
+            id: 'bad',
+            pubkey: 'a',
+            createdAt: 1,
+            kind: 0,
+            tags: [],
+            content: '{"name":7}',
+            sig: 'sig',
+          ),
+          _profileEvent(id: 'peer', createdAt: 1, name: 'Peer', pubkey: 'b'),
+        ]);
+        expect(await result, {'a'});
+        await session.secondRequest.future.timeout(const Duration(seconds: 3));
+        expect(session.requestedFilter?.authors, ['a']);
+        await cache.preload(['a']);
+        expect(cache.state['a']?.displayName, 'Fixed');
+        expect(cache.state['b']?.displayName, 'Peer');
+        expect(session.requestCount, 2);
+      },
+    );
+  }
+
   test('a malformed admitted profile leaves its peers stored', () async {
     final container = ProviderContainer(
       overrides: [

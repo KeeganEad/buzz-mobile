@@ -11,7 +11,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 const _scope = (communityId: 'community', pubkey: 'author');
 
-TextOutboxDraft _draft(String text) => (
+TextOutboxDraft _draft(String text, {bool personal = false}) => (
   channelId: 'channel',
   parentId: null,
   rootId: null,
@@ -19,7 +19,7 @@ TextOutboxDraft _draft(String text) => (
   content: text,
   recipients: const [],
   tags: const [],
-  personal: false,
+  personal: personal,
   implicitSoloAgents: const [],
   dmPartners: null,
   mentions: null,
@@ -81,6 +81,17 @@ void main() {
   tearDown(() async {
     store.close();
     await directory.delete(recursive: true);
+  });
+
+  testWidgets('plain pending Solo offers Retry', (tester) async {
+    await tester.runAsync(() async {
+      await store.enqueue(_scope, 'plain', _draft('Waiting', personal: true));
+      saved = await store.list(_scope);
+    });
+    await tester.pumpWidget(_rows([saved.last]));
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Stop retrying'), findsNothing);
   });
 
   testWidgets('saved sends sit on a surface with named, reachable actions', (

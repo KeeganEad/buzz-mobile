@@ -576,6 +576,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _answered(
         normalized.where((key) => !(skipped?.contains(key) ?? false)).toList(),
       );
+      if (skipped != null && skipped.isNotEmpty) {
+        _afterFlight(skipped, failed: true);
+      }
       return true;
     } catch (error) {
       if (_isCurrent(generation) &&
@@ -655,14 +658,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _scheduleBatch();
   }
 
-  void _answered(
-    Iterable<String> batch, {
-    Set<String> malformed = const {},
-    bool background = false,
-  }) {
+  void _answered(Iterable<String> batch, {bool background = false}) {
     // Confirmed by the relay, whether or not it still has a profile; a
     // restored name whose record couldn't be read is checked again.
-    _unrevalidated.removeAll(batch.where((key) => !malformed.contains(key)));
+    _unrevalidated.removeAll(batch);
     _linkedUnanswered.removeAll(batch);
     _retriedLive.removeAll(batch);
     _background.removeAll(batch);
@@ -815,12 +814,15 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         )) {
           break;
         }
-        _answered(batch, malformed: malformed, background: background);
-        unanswered.removeAll(batch);
+        final answered = batch
+            .where((key) => !malformed.contains(key))
+            .toList();
+        _answered(answered, background: background);
+        unanswered.removeAll(answered);
         remaining -= batch.length;
         if (remaining == 0) onAnswered?.call();
       }
-      return (unanswered: unanswered, failed: false);
+      return (unanswered: unanswered, failed: malformed.isNotEmpty);
     } catch (error) {
       // Non-gating callers show pubkeys, or the restored profile, until a
       // later lookup answers. A refusal or server deadline would repeat.

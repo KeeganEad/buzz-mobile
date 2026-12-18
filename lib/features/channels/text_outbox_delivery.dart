@@ -27,12 +27,15 @@ final class OutboxReceipts {
   final _seconds = <String, int>{};
   bool _disposed = false;
 
+  bool _preferRetry = false;
+  Set<String> _pendingRows = {};
   int _failures = 0;
   int _pauseSeconds = 2;
   final _manual = <String>{};
   final _attempted = <String>{};
 
   void _accepted() {
+    _preferRetry = false;
     _failures = 0;
     _pauseSeconds = 2;
     _attempted.clear();
@@ -60,7 +63,7 @@ final class OutboxReceipts {
     _seconds[id] = (seconds * 2).clamp(2, 60);
     _timers[id] = _schedule(Duration(seconds: seconds), () {
       _timers.remove(id);
-      wake();
+      if (_cooldown == null) wake();
     });
   }
 
@@ -73,6 +76,7 @@ final class OutboxReceipts {
   }
 
   void retainRows(Set<String> rows) {
+    _pendingRows = rows;
     _manual.retainAll(rows);
     _attempted.retainAll(rows);
     _seconds.removeWhere((id, _) {
@@ -134,7 +138,7 @@ final class TextOutboxDelivery {
     required this.showAccepted,
   });
 
-  final bool Function(TextOutboxMessage)? membersReady;
+  final bool Function()? Function(TextOutboxMessage)? membersReady;
   final void Function(String channel)? retainDirectory;
   final OutboxReceipts? receipts;
   final VoidCallback? wake;
@@ -248,7 +252,12 @@ final class TextOutboxDelivery {
       }
       final scheduled = tried.isEmpty
           ? rows
-          : [...fresh, for (final id in tried) ?retrying[id], ...later];
+          : [
+              if (!checks._preferRetry) ...fresh,
+              for (final id in tried) ?retrying[id],
+              if (checks._preferRetry) ...fresh,
+              ...later,
+            ];
       for (final message in scheduled) {
         if (!active()) return false;
         bool isCurrent() => active() && !stopped.contains((scope, message.id));
@@ -310,17 +319,27 @@ final class TextOutboxDelivery {
           hold(channel, keys);
           continue;
         }
-        if (!(membersReady?.call(message) ?? true)) {
+        final currentRoster = membersReady?.call(message);
+        if (membersReady != null && currentRoster == null) {
           hold(channel, keys);
           continue;
         }
-        final retry = await _send(scope, message, isCurrent, () {
-          checks._manual.remove(message.id);
-          if (event != null) {
-            checks._answers.remove(event.id);
-            checks._failed.remove(event.id);
-          }
-        }, checks._accepted);
+        var publishing = false;
+        final retry = await _send(
+          scope,
+          message,
+          isCurrent,
+          () {
+            publishing = true;
+            checks._manual.remove(message.id);
+            if (event != null) {
+              checks._answers.remove(event.id);
+              checks._failed.remove(event.id);
+            }
+          },
+          checks._accepted,
+          currentRoster,
+        );
         if (!isCurrent() || retry == null) {
           hold(channel, keys);
           continue;
@@ -328,8 +347,16 @@ final class TextOutboxDelivery {
         if (retry) {
           if (wake == null || receipts == null) return true;
           checks.defer(message.id, wake!);
+          if (!publishing) {
+            hold(channel, keys);
+            continue;
+          }
           // One unhealthy chat must not stall the next. Two consecutive
           // failures pause the socket across runner wakes and chat changes.
+          if (checks._failures > 0 && checks._cooldown == null) {
+            checks._preferRetry =
+                retrying.isNotEmpty && !tried.contains(message.id);
+          }
           tried
             ..remove(message.id)
             ..add(message.id);
@@ -342,7 +369,7 @@ final class TextOutboxDelivery {
               checks._cooldown = null;
               // Probe once after each pause until a publish succeeds.
               checks._failures = 1;
-              wake!();
+              if (checks._pendingRows.any((id) => !checks.waiting(id))) wake!();
             });
           }
           hold(channel, keys);
@@ -364,6 +391,7 @@ final class TextOutboxDelivery {
     bool Function() isCurrent,
     VoidCallback publishing,
     VoidCallback accepted,
+    bool Function()? currentRoster,
   ) async {
     void validateScope() {
       if (!isCurrent() || store.isRetiring(scope.communityId)) {
@@ -371,7 +399,9 @@ final class TextOutboxDelivery {
       }
     }
 
-    bool busy() => message.ordered && !(idle?.call(message) ?? true);
+    bool busy() =>
+        !(currentRoster?.call() ?? true) ||
+        (message.ordered && !(idle?.call(message) ?? true));
     var signed = message.signedEvent;
     var allowedPublish = false;
     var persisted = false;

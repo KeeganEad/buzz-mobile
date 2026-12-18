@@ -168,19 +168,19 @@ final queueConversationTextProvider = Provider(
 );
 
 final _retryOrderedText =
-    NotifierProvider<_RetryOrderedText, (String, SoloQueueStore, String)?>(
+    NotifierProvider<_RetryOrderedText, (String, SoloQueueStore?, String)?>(
       _RetryOrderedText.new,
     );
 
-class _RetryOrderedText extends Notifier<(String, SoloQueueStore, String)?> {
+class _RetryOrderedText extends Notifier<(String, SoloQueueStore?, String)?> {
   @override
-  (String, SoloQueueStore, String)? build() => null;
+  (String, SoloQueueStore?, String)? build() => null;
   @override
   bool updateShouldNotify(
-    (String, SoloQueueStore, String)? previous,
-    (String, SoloQueueStore, String)? next,
+    (String, SoloQueueStore?, String)? previous,
+    (String, SoloQueueStore?, String)? next,
   ) => true;
-  void retry(String channel, SoloQueueStore queue, String id) =>
+  void retry(String channel, SoloQueueStore? queue, String id) =>
       state = (channel, queue, id);
 }
 
@@ -188,12 +188,17 @@ void retryOrderedText(
   WidgetRef ref,
   TextOutboxScope scope,
   String channel,
-  String id,
-) {
+  String id, {
+  bool ordered = true,
+}) {
   final membership = channelMembersProvider(channel);
   if (ref.exists(membership)) {
     final current = ref.read(membership);
     if (current.hasError && !current.isLoading) ref.invalidate(membership);
+  }
+  if (!ordered) {
+    ref.read(_retryOrderedText.notifier).retry(channel, null, id);
+    return;
   }
   final origin = ref.read(relayConfigProvider).baseUrl;
   final queue = ref.read(soloQueueStore('$origin/${scope.pubkey}/$channel'));
@@ -211,7 +216,8 @@ class _RecoveryDirectory {
     }
 
     roster = ref.listen(recoveryMembersProvider(channel), (before, after) {
-      if (before?.value != after.value ||
+      if (before?.error != after.error ||
+          before?.value != after.value ||
           before?.isLoading != after.isLoading) {
         changed();
       }
@@ -229,11 +235,14 @@ class _RecoveryDirectory {
       if (updates == null || updates.any(keys.contains)) changed();
     });
   }
+  Timer? retry;
+  int seconds = 2;
   Object version = Object();
   List<String> missing = const [];
   late final ProviderSubscription<AsyncValue<List<ChannelMember>>> roster;
   late final ProviderSubscription<Map<String, UserProfile>> profiles;
   void dispose() {
+    retry?.cancel();
     roster.close();
     profiles.close();
   }
@@ -293,6 +302,11 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   final activity = <String, ProviderSubscription<List<TypingEntry>>>{};
   final attempted = <SoloQueueStore>{};
   final directories = <String, _RecoveryDirectory>{};
+  const maxDirectories = 3;
+  final backlog = <String>{};
+  Timer? rotate;
+  final ownership = <String, (Object, Future<void>)>{};
+  final prepared = <String>{};
   var resolutions = Expando<(int, Object, Set<String>?)>();
   var checkGeneration = 0;
   late void Function() retryChecks;
@@ -327,6 +341,47 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
         ref.read(relaySessionProvider).status == SessionStatus.connected;
     detach();
     final usedDirectories = <String>{};
+    final demand = <String>{};
+    final usedOwnership = <String>{};
+    // Closed chats share a small pool of history reads and live listeners.
+    // Queue excess demand in arrival order, including across runner wakes.
+    _RecoveryDirectory? acquire(String channel) {
+      usedDirectories.add(channel);
+      demand.add(channel);
+      if (!directories.containsKey(channel)) {
+        backlog.add(channel);
+        if (directories.length >= maxDirectories || backlog.first != channel) {
+          return null;
+        }
+        backlog.remove(channel);
+        directories[channel] = _RecoveryDirectory(ref, channel, retryChecks);
+      }
+      final directory = directories[channel]!;
+      final state = directory.roster.read();
+      if (state.isLoading) return null;
+      if (state.hasError) {
+        if (directory.retry == null &&
+            recoveryRosterRetry(0, state.error!) != null) {
+          directory.retry = Timer(Duration(seconds: directory.seconds), () {
+            directory.retry = null;
+            if (!isCurrent() || !identical(directory, directories[channel])) {
+              return;
+            }
+            final latest = directory.roster.read();
+            if (latest.hasError && !latest.isLoading) {
+              ref.invalidate(channelMembersProvider(channel));
+            }
+          });
+          directory.seconds = (directory.seconds * 2).clamp(2, 60);
+        }
+        return null;
+      }
+      directory.retry?.cancel();
+      directory.retry = null;
+      directory.seconds = 2;
+      return state.asData == null ? null : directory;
+    }
+
     running = true;
     var needsRetry = false;
     try {
@@ -418,17 +473,53 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
         retainDirectory: usedDirectories.add,
         membersReady: (message) {
           final draft = message.draft;
-          if ((!draft.personal && !message.ordered) ||
-              draft.recipients.isEmpty) {
-            return true;
+          if (draft.implicitSoloAgents.isEmpty &&
+              ((!draft.personal && !message.ordered) ||
+                  draft.recipients.isEmpty)) {
+            return () => true;
           }
           final channel = draft.channelId;
-          usedDirectories.add(channel);
-          final directory = directories.putIfAbsent(
-            channel,
-            () => _RecoveryDirectory(ref, channel, retryChecks),
-          );
-          return !directory.roster.read().isLoading;
+          final directory = acquire(channel);
+          if (directory == null) return null;
+          final version = directory.version;
+          bool current() =>
+              isCurrent() &&
+              identical(directories[channel], directory) &&
+              version == directory.version &&
+              !directory.roster.read().isLoading &&
+              !directory.roster.read().hasError &&
+              directory.roster.read().asData != null;
+          if (message.signedEvent == null &&
+              draft.implicitSoloAgents.isNotEmpty) {
+            final id = message.id;
+            usedOwnership.add(id);
+            if (ownership[id]?.$1 != version) {
+              prepared.remove(id);
+              final result = verifyImplicitSoloAgents(
+                draft.implicitSoloAgents,
+                owns: (agent) {
+                  ref.invalidate(meAssistantOwnershipProvider(agent));
+                  return ref.read(meAssistantOwnershipProvider(agent).future);
+                },
+                isCurrent: current,
+              );
+              ownership[id] = (version, result);
+              void ready() {
+                if (ownership[id]?.$2 != result || !isCurrent()) return;
+                prepared.add(id);
+                retryChecks();
+              }
+
+              unawaited(
+                result.then<void>(
+                  (_) => ready(),
+                  onError: (Object _) => ready(),
+                ),
+              );
+            }
+            if (!prepared.contains(id)) return null;
+          }
+          return current;
         },
         idle: idle,
         store: store,
@@ -448,11 +539,8 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
             Set<String>? resolve(QueueRow row) {
               final revision = queue.revision;
               final channel = message.draft.channelId;
-              usedDirectories.add(channel);
-              final directory = directories.putIfAbsent(
-                channel,
-                () => _RecoveryDirectory(ref, channel, retryChecks),
-              );
+              final directory = acquire(channel);
+              if (directory == null) return null;
               final version = directory.version;
               checkedDirectory ??= version;
               final prior = resolutions[row];
@@ -579,14 +667,10 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
               );
         },
         sender: ref.read(outboxSendMessageProvider),
-        prepare: (message) => verifyImplicitSoloAgents(
-          message.draft.implicitSoloAgents,
-          owns: (agent) {
-            ref.invalidate(meAssistantOwnershipProvider(agent));
-            return ref.read(meAssistantOwnershipProvider(agent).future);
-          },
-          isCurrent: isCurrent,
-        ),
+        prepare: (message) async {
+          prepared.remove(message.id);
+          await ownership.remove(message.id)?.$2;
+        },
         showAccepted: (message, event) {
           final draft = message.draft;
           if (event != null) {
@@ -623,11 +707,34 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       debugPrint('Message outbox unavailable: ${error.runtimeType}');
       needsRetry = true;
     } finally {
-      directories.removeWhere((channel, directory) {
-        if (usedDirectories.contains(channel)) return false;
-        directory.dispose();
-        return true;
-      });
+      if (isCurrent()) {
+        ownership.removeWhere((id, _) => !usedOwnership.contains(id));
+        prepared.retainAll(usedOwnership);
+        backlog.retainAll(demand);
+        directories.removeWhere((channel, directory) {
+          if (usedDirectories.contains(channel)) return false;
+          directory.dispose();
+          return true;
+        });
+        if (backlog.isEmpty) {
+          rotate?.cancel();
+          rotate = null;
+        } else if (directories.length < maxDirectories) {
+          requested = true;
+        } else {
+          // Busy agents and unresolved edits must eventually yield a slot.
+          rotate ??= Timer(const Duration(seconds: 8), () {
+            rotate = null;
+            if (!isCurrent()) return;
+            for (final entry in directories.entries.toList()) {
+              if (entry.value.roster.read().isLoading) continue;
+              directories.remove(entry.key)?.dispose();
+              break;
+            }
+            retryChecks();
+          });
+        }
+      }
       running = false;
     }
     if (disposed) return;
@@ -648,6 +755,11 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   }
 
   void resetChecks() {
+    rotate?.cancel();
+    rotate = null;
+    ownership.clear();
+    prepared.clear();
+    backlog.clear();
     receipts.dispose();
     receipts = OutboxReceipts();
     detach();
@@ -685,7 +797,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     if (target == null) return;
     final (channel, queue, id) = target;
     receipts.retry(id);
-    attempted.remove(queue);
+    if (queue != null) attempted.remove(queue);
     final directory = directories[channel];
     if (directory != null) {
       directory.version = Object();
@@ -722,6 +834,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   });
   ref.onDispose(() {
     disposed = true;
+    rotate?.cancel();
     receipts.dispose();
     for (final directory in directories.values) {
       directory.dispose();
