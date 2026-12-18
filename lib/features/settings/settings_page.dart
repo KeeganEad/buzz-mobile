@@ -108,6 +108,10 @@ class SettingsPage extends HookConsumerWidget {
 
     final wide = usesConversationPanes(context, strip: strip);
 
+    // Keep the list and its pending sign-out dialog attached across folds.
+    final listMessenger = useMemoized(
+      () => GlobalKey<ScaffoldMessengerState>(),
+    );
     final controller = useMemoized(ConversationPaneController.new);
     useEffect(() => controller.dispose, [controller]);
     useListenable(controller);
@@ -129,7 +133,11 @@ class SettingsPage extends HookConsumerWidget {
         ref,
         selected: controller.selectedId == 'Notifications',
       ))
-        ('Notifications', BuzzIcons.bell, const _NotificationsSection()),
+        (
+          'Notifications',
+          BuzzIcons.bell,
+          _NotificationsSection(listMessenger: listMessenger),
+        ),
       ('Chats', BuzzIcons.messageCircle, const _FollowUpSetting()),
       if (hasKey || HostedEnvironment.enabled)
         (
@@ -220,8 +228,6 @@ class SettingsPage extends HookConsumerWidget {
     );
 
     // Keep feedback local even while Home is mounted during the transition.
-    Widget listFeedback(Widget child) =>
-        wide ? ScaffoldMessenger(child: child) : child;
     return Theme(
       data: utilitySurfaceThemeData(Theme.of(context)),
       child: ScaffoldMessenger(
@@ -233,8 +239,9 @@ class SettingsPage extends HookConsumerWidget {
           persistentSelection: sections.any(
             (section) => section.$1 == controller.selectedId,
           ),
-          child: listFeedback(
-            FrostedScaffold(
+          child: ScaffoldMessenger(
+            key: listMessenger,
+            child: FrostedScaffold(
               useUtilitySurfaceTheme: true,
               appBar: FrostedAppBar(
                 useNativeNavigation: !portrait,

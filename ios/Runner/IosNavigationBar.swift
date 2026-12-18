@@ -960,7 +960,9 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
   }
 
   private func makeControlGroup(_ actions: [[String: Any]]) -> UIBarButtonItem {
-    if actions.count == 1 && !standaloneControl {
+    // Horizontal headers mount only the custom view, so even a single
+    // text action needs a button outside the standard navigation bar.
+    if actions.count == 1 && !standaloneControl && !horizontalControls {
       let item = makeItem(actions[0])
       // Let UIKit retain its navigation typography and sizing for text actions
       // such as Edit/Done, rather than inheriting UIButton's default styling.
