@@ -35,31 +35,39 @@ class _DetailsBody extends HookConsumerWidget {
   final bool edited;
   final Widget child;
 
-  String plain(String source, Map<String, String> labels) =>
-      messagePreviewPieces(
-            source,
-            maxLines: _briefLines,
-            links: true,
-            mentionNames: mentionNames,
-            mentionLabels: labels,
-            mentionBindings: mentionBindings,
-          )
-          .map(
-            (piece) => switch (piece) {
-              PreviewText(:final text) => text,
-              PreviewMention(:final label) => '@$label',
-              PreviewChannel(:final name) => '#$name',
-              PreviewEmoji(:final shortcode) => ':$shortcode:',
-              PreviewLink(:final label) => label,
-              PreviewMessageLink() => 'Message',
-              PreviewMedia(:final kind) => switch (kind) {
-                MessageMediaKind.image => 'Image',
-                MessageMediaKind.video => 'Video',
-                MessageMediaKind.audio => 'Audio',
-              },
-            },
-          )
-          .join();
+  String plain(
+    String source,
+    Map<String, String> labels, {
+    Map<String, int>? offsets,
+  }) {
+    final text = StringBuffer();
+    for (final piece in messagePreviewPieces(
+      source,
+      maxLines: _briefLines,
+      links: true,
+      mentionNames: mentionNames,
+      mentionLabels: labels,
+      mentionBindings: mentionBindings,
+    )) {
+      if (piece is PreviewMention) {
+        offsets?.putIfAbsent(piece.pubkey, () => text.length);
+      }
+      text.write(switch (piece) {
+        PreviewText(:final text) => text,
+        PreviewMention(:final label) => '@$label',
+        PreviewChannel(:final name) => '#$name',
+        PreviewEmoji(:final shortcode) => ':$shortcode:',
+        PreviewLink(:final label) => label,
+        PreviewMessageLink() => 'Message',
+        PreviewMedia(:final kind) => switch (kind) {
+          MessageMediaKind.image => 'Image',
+          MessageMediaKind.video => 'Video',
+          MessageMediaKind.audio => 'Audio',
+        },
+      });
+    }
+    return text.toString();
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -97,22 +105,27 @@ class _DetailsBody extends HookConsumerWidget {
     // for display without turning them into bindings for plain mentions.
     final title = heading?[0]?.trim();
     final channel = IdentityLinkChannel.of(context);
-    final linked = channel == null
-        ? const <String, String>{}
-        : watchChannelIdentityLabels(
-            ref,
-            channel,
-            const [],
-            linkedPubkeys: {
-              if (title != null)
-                ...messagePreviewIdentityKeys(title, maxLines: 1),
-              ...messagePreviewIdentityKeys(opening, maxLines: _briefLines),
-            },
-          );
-    final labels = linked.isEmpty
-        ? mentionLabels
-        : {...mentionLabels, ...linked};
-    final brief = plain(opening, labels);
+    final titleKeys = channel != null && title != null
+        ? messagePreviewIdentityKeys(title, maxLines: 1)
+        : const <String>{};
+    final linkedPubkeys = {
+      ...titleKeys,
+      if (channel != null)
+        ...messagePreviewIdentityKeys(opening, maxLines: _briefLines),
+    };
+    // Measure with cached names. Request missing profiles only after wrapping
+    // tells us which links actually appear in the folded text.
+    final labels = {...mentionLabels};
+    for (final key in linkedPubkeys) {
+      final name = ref.watch(
+        channelIdentityNamesProvider(
+          channel!,
+        ).select((names) => names.hasName(key) ? names.labelFor(key) : null),
+      );
+      if (name != null) labels[key] = name;
+    }
+    final offsets = <String, int>{};
+    final brief = plain(opening, labels, offsets: offsets);
     final textStyle = DefaultTextStyle.of(
       context,
     ).style.merge(style).copyWith(color: ink);
@@ -140,6 +153,14 @@ class _DetailsBody extends HookConsumerWidget {
         }
         painter.dispose();
         final more = cut || split >= 0 || overflow;
+        if (!expanded && more && linkedPubkeys.isNotEmpty) {
+          requestLinkedProfiles(ref, [
+            for (final key in linkedPubkeys)
+              if (titleKeys.contains(key) ||
+                  (offsets[key] ?? visible.length) < visible.length)
+                key,
+          ]);
+        }
         final preview = Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
