@@ -352,6 +352,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       events,
       generation,
       background: true,
+      verify: true,
       malformed: malformed,
     )) {
       return false;
@@ -370,12 +371,14 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _batchCompleter = null;
       _scheduleBackgroundBatch();
     }
-    // A restored name whose record couldn't be read is still checked again.
-    _unrevalidated.removeAll(keys.difference(malformed));
-    _linkedUnanswered.removeAll(keys);
-    _retriedLive.removeAll(keys);
-    _background.removeAll(keys);
-    _backgroundPending.removeAll(keys);
+    // A name whose record couldn't be read or verified is still looked up,
+    // or checked again if restored.
+    final read = keys.difference(malformed);
+    _unrevalidated.removeAll(read);
+    _linkedUnanswered.removeAll(read);
+    _retriedLive.removeAll(read);
+    _background.removeAll(read);
+    _backgroundPending.removeAll(read);
     return true;
   }
 
@@ -737,6 +740,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     List<NostrEvent> events,
     int generation, {
     bool background = false,
+    bool verify = false,
     Set<String>? malformed,
   }) {
     // Both refresh and preload share one worker slot. Keep this queue across
@@ -751,28 +755,40 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       if (!_isCurrent(generation)) return false;
       // Match live-cache admission before parsing. In particular, a malformed
       // stale profile must not fail a refresh that previously ignored it.
+      // [admit] checks every event, so only one that verifies answers its key.
       final pending = [
         for (final event in events)
           if (event.kind == 0 &&
-              _admits(
-                event.pubkey.toLowerCase(),
-                event.createdAt,
-                event.id,
-                evidence: carriesOwnerAttestation(event),
-              ))
+              (verify ||
+                  _admits(
+                    event.pubkey.toLowerCase(),
+                    event.createdAt,
+                    event.id,
+                    evidence: carriesOwnerAttestation(event),
+                  )))
             event,
       ];
       if (pending.isEmpty) return true;
-      final parse = ref.read(profileEventBatchParserProvider);
+      // Profiles another reader fetched ([admit]) also leave out one whose
+      // id or signature fails, so the profile stored before it stays.
+      final parse = ref.read(
+        verify
+            ? admittedProfileParserProvider
+            : profileEventBatchParserProvider,
+      );
       List<ParsedProfileEvent> profiles;
+      var skipped = verify;
       try {
         profiles = await parse(pending);
       } catch (_) {
-        if (!background) rethrow;
+        if (!background || verify) rethrow;
         // A lookup nobody waits on keeps the peers of a malformed profile:
         // the batch is parsed again in one call that leaves out what fails.
         if (!_isCurrent(generation)) return false;
         profiles = await parseProfileEventBatchSkippingMalformed(pending);
+        skipped = true;
+      }
+      if (skipped) {
         final parsed = {for (final p in profiles) p.profile.pubkey};
         malformed?.addAll(
           pending
@@ -874,6 +890,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 final profileEventBatchParserProvider =
     Provider<Future<List<ParsedProfileEvent>> Function(List<NostrEvent>)>(
       (ref) => parseProfileEventBatch,
+    );
+
+/// [admit]'s parser: it checks each event's id and signature, and its owner
+/// attestation's conditions, off the UI isolate.
+final admittedProfileParserProvider =
+    Provider<Future<List<ParsedProfileEvent>> Function(List<NostrEvent>)>(
+      (ref) => parseVerifiedProfileEventBatch,
     );
 
 final userCacheProvider =

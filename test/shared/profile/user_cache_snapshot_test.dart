@@ -50,12 +50,21 @@ void main() {
     prefs = await SharedPreferences.getInstance();
   });
 
-  ProviderContainer cacheScope(_ProfileSession session) {
+  /// Admission checks signatures only with [verifyAdmits]: most profiles
+  /// here are unsigned.
+  ProviderContainer cacheScope(
+    _ProfileSession session, {
+    bool verifyAdmits = false,
+  }) {
     final container = ProviderContainer(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(_Config.new),
         relaySessionProvider.overrideWith(() => session),
+        if (!verifyAdmits)
+          admittedProfileParserProvider.overrideWithValue(
+            parseProfileEventBatchSkippingMalformed,
+          ),
       ],
     );
     addTearDown(container.dispose);
@@ -140,6 +149,67 @@ void main() {
     await storage.remove(pubkey, _relay);
     final launch4 = cacheScope(_ProfileSession([]));
     expect(launch4.read(userCacheProvider), isEmpty);
+  });
+
+  test('a directory profile that fails its id or signature replaces no '
+      'stored profile or owner evidence', () async {
+    final agent = derivePublicKeyHex(_agentSecret);
+    final owner = derivePublicKeyHex(_ownerSecret);
+    final attested = _signedProfile(name: 'Helper', createdAt: 10);
+    final update = _signedProfile(name: 'Renamed', createdAt: 20);
+    final held = Completer<List<NostrEvent>>();
+    final scope = cacheScope(
+      _ProfileSession([held.future]),
+      verifyAdmits: true,
+    );
+    final cache = scope.read(userCacheProvider.notifier);
+    final forgeries = [
+      // Changed content under the signed id.
+      NostrEvent(
+        id: update.id,
+        pubkey: agent,
+        createdAt: 20,
+        kind: 0,
+        tags: update.tags,
+        content: jsonEncode({'name': 'Forged'}),
+        sig: update.sig,
+      ),
+      // The right id, another event's signature.
+      NostrEvent(
+        id: update.id,
+        pubkey: agent,
+        createdAt: 20,
+        kind: 0,
+        tags: update.tags,
+        content: update.content,
+        sig: attested.sig,
+      ),
+    ];
+    // A forged profile answers no lookup of its key.
+    cache.requestInBackground([agent]);
+    expect(await cache.admit([forgeries.first]), isTrue);
+    expect(cache.state.containsKey(agent), isFalse);
+    expect(cache.needsLinkedLookup(agent), isTrue);
+
+    expect(await cache.admit([attested]), isTrue);
+    expect(cache.state[agent]?.ownerPubkey, owner);
+    expect(scope.read(verifiedProfileOwnerProvider(agent)), owner);
+    for (final forged in forgeries) {
+      expect(await cache.admit([forged]), isTrue);
+      expect(cache.state[agent]?.displayName, 'Helper');
+      expect(cache.state[agent]?.ownerEvidence?.id, attested.id);
+      expect(scope.read(verifiedProfileOwnerProvider(agent)), owner);
+    }
+
+    // A signed profile whose attestation conditions fail names no owner.
+    expect(
+      await cache.admit([
+        _signedProfile(name: 'Late', createdAt: 30, conditions: 'created_at<5'),
+      ]),
+      isTrue,
+    );
+    expect(cache.state[agent]?.displayName, 'Late');
+    expect(cache.state[agent]?.ownerPubkey, isNull);
   });
 
   test('signed owner evidence persists, backfills and is replaced', () async {
@@ -698,9 +768,12 @@ NostrEvent _signedProfile({
   required int createdAt,
   int pad = 0,
   int banner = 0,
+  String conditions = '',
 }) {
   final agent = derivePublicKeyHex(_agentSecret);
-  final digest = crypto.sha256.convert(utf8.encode('nostr:agent-auth:$agent:'));
+  final digest = crypto.sha256.convert(
+    utf8.encode('nostr:agent-auth:$agent:$conditions'),
+  );
   return NostrEvent.fromJson(
     signNostrEvent(
       kind: 0,
@@ -715,7 +788,7 @@ NostrEvent _signedProfile({
         [
           'auth',
           derivePublicKeyHex(_ownerSecret),
-          '',
+          conditions,
           signSchnorrHex(secretKey: _ownerSecret, messageHex: '$digest'),
         ],
       ],

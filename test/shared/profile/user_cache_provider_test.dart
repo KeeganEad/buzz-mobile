@@ -675,6 +675,7 @@ void main() {
     );
     final container = ProviderContainer(
       overrides: [
+        _unsignedAdmits,
         relaySessionProvider.overrideWith(() => session),
         verifiedProfilesProvider.overrideWith(() => verified),
       ],
@@ -715,6 +716,7 @@ void main() {
     );
     final container = ProviderContainer(
       overrides: [
+        _unsignedAdmits,
         relaySessionProvider.overrideWith(() => session),
         // Parses at once, so admission ends before the batch timer fires.
         profileEventBatchParserProvider.overrideWithValue(
@@ -750,6 +752,7 @@ void main() {
     final session = _RecordingProfileSession(result: flight.future);
     final container = ProviderContainer(
       overrides: [
+        _unsignedAdmits,
         relaySessionProvider.overrideWith(() => session),
         profileEventBatchParserProvider.overrideWithValue(
           (events) async => [for (final e in events) parseProfileEvent(e)],
@@ -783,6 +786,7 @@ void main() {
     final verified = _TrackedVerified();
     final container = ProviderContainer(
       overrides: [
+        _unsignedAdmits,
         relaySessionProvider.overrideWith(_RecordingProfileSession.new),
         verifiedProfilesProvider.overrideWith(() => verified),
       ],
@@ -871,6 +875,7 @@ void main() {
   test('a malformed admitted profile leaves its peers stored', () async {
     final container = ProviderContainer(
       overrides: [
+        _unsignedAdmits,
         relaySessionProvider.overrideWith(_RecordingProfileSession.new),
       ],
     );
@@ -898,7 +903,10 @@ void main() {
   test('admitted profiles are stored and never asked for', () async {
     final session = _RecordingProfileSession();
     final container = ProviderContainer(
-      overrides: [relaySessionProvider.overrideWith(() => session)],
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        _unsignedAdmits,
+      ],
     );
     addTearDown(container.dispose);
     final cache = container.read(userCacheProvider.notifier);
@@ -1193,6 +1201,11 @@ void main() {
 }
 
 /// Completes once [key]'s profile is in the cache.
+/// Admits the unsigned profiles these tests build without checking them.
+final _unsignedAdmits = admittedProfileParserProvider.overrideWithValue(
+  parseProfileEventBatchSkippingMalformed,
+);
+
 Future<void> _untilCached(ProviderContainer container, String key) async {
   if (container.read(userCacheProvider).containsKey(key)) return;
   final cached = Completer<void>();

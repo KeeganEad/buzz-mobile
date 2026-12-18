@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:isolate';
+
+import 'package:buzz/shared/crypto/event_signing.dart';
 
 import '../crypto/nip_oa.dart';
 import '../relay/nostr_models.dart';
@@ -25,13 +28,22 @@ Future<List<ParsedProfileEvent>> parseProfileEventBatchSkippingMalformed(
   List<NostrEvent> events,
 ) => Isolate.run(() => _parseBatch(events, skipMalformed: true));
 
+/// [parseProfileEventBatchSkippingMalformed] for profiles another reader
+/// fetched: it also leaves out an event whose id or signature fails, and
+/// records an owner only when its whole attestation verifies
+/// ([verifiedProfileOaOwnerPubkey]).
+Future<List<ParsedProfileEvent>> parseVerifiedProfileEventBatch(
+  List<NostrEvent> events,
+) => Isolate.run(() => _parseBatch(events, skipMalformed: true, verify: true));
+
 List<ParsedProfileEvent> _parseBatch(
   List<NostrEvent> events, {
   bool skipMalformed = false,
+  bool verify = false,
 }) {
   final latest = <String, NostrEvent>{};
   for (final event in events) {
-    if (event.kind != 0) continue;
+    if (event.kind != 0 || (verify && !_signed(event))) continue;
     final pubkey = event.pubkey.toLowerCase();
     final current = latest[pubkey];
     if (current == null ||
@@ -47,14 +59,27 @@ List<ParsedProfileEvent> _parseBatch(
   final parsed = <ParsedProfileEvent>[];
   for (final event in latest.values) {
     try {
-      parsed.add(parseProfileEvent(event));
+      parsed.add(parseProfileEvent(event, verified: verify));
     } catch (_) {}
   }
   return parsed;
 }
 
-/// Parses a single live profile, including its verified owner attribution.
-ParsedProfileEvent parseProfileEvent(NostrEvent event) {
+bool _signed(NostrEvent event) {
+  try {
+    verifiedNostrEventFromJson(jsonEncode(event.toJson()));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Parses a single live profile, including its verified owner attribution:
+/// with [verified], one whose signature and attestation conditions hold too.
+ParsedProfileEvent parseProfileEvent(
+  NostrEvent event, {
+  bool verified = false,
+}) {
   final data = ProfileData.fromEvent(event);
   return (
     profile: UserProfile(
@@ -65,7 +90,9 @@ ParsedProfileEvent parseProfileEvent(NostrEvent event) {
       about: data.about,
       timeZone: data.timeZone,
       nip05Handle: data.nip05,
-      ownerPubkey: verifiedOaOwnerPubkey(event.tags, event.pubkey),
+      ownerPubkey: verified
+          ? verifiedProfileOaOwnerPubkey(event)
+          : verifiedOaOwnerPubkey(event.tags, event.pubkey),
       ownerEvidence: carriesOwnerAttestation(event) ? event : null,
       declaresAgent: data.declaresAgent,
     ),

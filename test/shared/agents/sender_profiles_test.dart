@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,7 +16,13 @@ void main() {
       'only the rest is asked for', () async {
     final session = _DirectorySession();
     final container = ProviderContainer(
-      overrides: [relaySessionProvider.overrideWith(() => session)],
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        // The directory's profiles here are unsigned.
+        admittedProfileParserProvider.overrideWithValue(
+          parseProfileEventBatchSkippingMalformed,
+        ),
+      ],
     );
     addTearDown(container.dispose);
     final owners = container.listen(agentOwnersProvider, (_, _) {});
@@ -43,7 +50,13 @@ void main() {
       'owners arrive, so a preload downloads none of them again', () async {
     final session = _DirectorySession();
     final container = ProviderContainer(
-      overrides: [relaySessionProvider.overrideWith(() => session)],
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        // The directory's profiles here are unsigned.
+        admittedProfileParserProvider.overrideWithValue(
+          parseProfileEventBatchSkippingMalformed,
+        ),
+      ],
     );
     addTearDown(container.dispose);
     final owners = container.listen(agentOwnersProvider, (_, _) {});
@@ -64,7 +77,13 @@ void main() {
       'read', () async {
     final session = _DirectorySession();
     final container = ProviderContainer(
-      overrides: [relaySessionProvider.overrideWith(() => session)],
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        // The directory's profiles here are unsigned.
+        admittedProfileParserProvider.overrideWithValue(
+          parseProfileEventBatchSkippingMalformed,
+        ),
+      ],
     );
     addTearDown(container.dispose);
     final ask = Provider<void>((ref) => requestSenderProfiles(ref, [_agent]));
