@@ -1609,6 +1609,56 @@ void main() {
     expect(cache.preloaded, isNot(contains('owned_agent_pk')));
   });
 
+  testWidgets('People rechecks an author hidden only by a saved owner, and '
+      'shows them once the newer profile drops it', (tester) async {
+    final sender = ValueNotifier('People');
+    addTearDown(sender.dispose);
+    final cache = _RevalidatingUserCacheNotifier(
+      {
+        ...testUsers,
+        'hinted_pk': const UserProfile(
+          pubkey: 'hinted_pk',
+          displayName: 'Hint',
+          ownerPubkey: 'owner_pk',
+        ),
+      },
+      fresh: {
+        'hinted_pk': const UserProfile(
+          pubkey: 'hinted_pk',
+          displayName: 'Hint',
+        ),
+      },
+    );
+    await tester.pumpWidget(
+      await buildTestable(
+        feed: HomeFeedResponse(
+          mentions: [
+            FeedItem(
+              id: 'h1',
+              kind: 9,
+              pubkey: 'hinted_pk',
+              content: 'body h1',
+              createdAt: now - 100,
+              channelId: 'ch1',
+              channelName: 'general',
+              tags: const [],
+              category: 'mention',
+            ),
+          ],
+          needsAction: const [],
+          activity: const [],
+          agentActivity: const [],
+        ),
+        senderFilter: sender,
+        userCache: () => cache,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(cache.preloaded, contains('hinted_pk'));
+    expect(find.textContaining('body h1'), findsOneWidget);
+  });
+
   testWidgets('Unread heading precedes unread rows and read rows follow', (
     tester,
   ) async {
@@ -3245,6 +3295,18 @@ class _RecordingUserCacheNotifier extends _FakeUserCacheNotifier {
   @override
   Future<bool> preload(List<String> pubkeys) async {
     preloaded.addAll(pubkeys);
+    return true;
+  }
+}
+
+class _RevalidatingUserCacheNotifier extends _RecordingUserCacheNotifier {
+  _RevalidatingUserCacheNotifier(super._users, {required this.fresh});
+  final Map<String, UserProfile> fresh;
+
+  @override
+  Future<bool> preload(List<String> pubkeys) async {
+    await super.preload(pubkeys);
+    state = {...state, for (final pk in pubkeys) pk: ?fresh[pk]};
     return true;
   }
 }

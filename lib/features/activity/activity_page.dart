@@ -251,8 +251,9 @@ class ActivityPage extends HookConsumerWidget {
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
-    // [read] false uses only rosters already read, so it reads none.
-    bool isAgent(FeedItem e, {bool read = true}) {
+    // [read] false uses only rosters already read, so it reads none; [owner]
+    // false ignores a saved owner, which a newer profile may have dropped.
+    bool isAgent(FeedItem e, {bool read = true, bool owner = true}) {
       final pk = e.pubkey.toLowerCase();
       final channelId = e.channelId;
       final known = channelId == null
@@ -263,7 +264,7 @@ class ActivityPage extends HookConsumerWidget {
               () => ref.watch(agentMentionPubkeysProvider(channelId)),
             )
           : channelAgents[channelId] ?? agents;
-      return known.contains(pk) || profiles[pk]?.ownerPubkey != null;
+      return known.contains(pk) || (owner && profiles[pk]?.ownerPubkey != null);
     }
 
     bool includesSender(FeedItem e) {
@@ -405,12 +406,14 @@ class ActivityPage extends HookConsumerWidget {
     );
 
     // Preload sender profiles for visible rows, and for every author while a
-    // sender filter needs their agent ownership, except agents People hides.
+    // sender filter needs their agent ownership, except, under People, agents
+    // a directory or roster already names.
     final preloadPubkeys = {
       if (sender.value != 'Anyone')
         for (final item in allItems)
           for (final e in item.groupItems)
-            if (sender.value == 'Agents' || !isAgent(e, read: false))
+            if (sender.value == 'Agents' ||
+                !isAgent(e, read: false, owner: false))
               e.pubkey.toLowerCase(),
       for (final item in visibleItems) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
