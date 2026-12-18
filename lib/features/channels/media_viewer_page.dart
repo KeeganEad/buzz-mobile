@@ -18,6 +18,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../shared/http/data_saver.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
@@ -277,6 +278,9 @@ class MediaImageViewerPage extends HookConsumerWidget {
     );
     final zoomResetListener = useRef<VoidCallback?>(null);
     final fullResolutionIndices = useState<Set<int>>(<int>{});
+    // The copy each upgraded photo zooms into, fixed when it upgrades so a
+    // data saver change never swaps a loading photo: null for the original.
+    final zoomVariants = useRef(<int, MediaVariant?>{});
     // Photos whose original failed during the current gesture.
     final failedUpgrades = useRef(<int>{});
     final isTransformed = useState(false);
@@ -356,10 +360,21 @@ class MediaImageViewerPage extends HookConsumerWidget {
         !fullResolutionIndices.value.contains(index) &&
         !failedUpgrades.value.contains(index);
 
-    void upgradeToFullResolution(int index) {
+    void upgradeToFullResolution(int index, {required MediaVariant? variant}) {
       if (!needsFullResolution(index)) return;
+      zoomVariants.value[index] = variant;
       fullResolutionIndices.value = {...fullResolutionIndices.value, index};
     }
+
+    // Under data saver, or before the first answer, zoom into the large copy,
+    // a fraction of the original's size and enough for a moderate zoom. A
+    // saved original still shows.
+    void upgradeForZoom(int index) => upgradeToFullResolution(
+      index,
+      variant: (ref.read(dataSaverProvider) ?? true)
+          ? MediaVariant.large
+          : null,
+    );
 
     // The original failed and the timeline's copy is back on screen. Drop
     // the upgrade so a later pinch tries again, but not the one in progress,
@@ -376,7 +391,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
     void onImageInteractionStart(int index, ScaleStartDetails details) {
       failedUpgrades.value.remove(index);
       if (details.pointerCount > 1) {
-        upgradeToFullResolution(index);
+        upgradeForZoom(index);
       }
       if (details.pointerCount == 1 && !isTransformed.value) {
         isDragging.value = true;
@@ -386,7 +401,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
     void onImageInteractionUpdate(int index, ScaleUpdateDetails details) {
       if (details.pointerCount > 1 || details.scale != 1) {
         if (isDragging.value || needsFullResolution(index)) {
-          upgradeToFullResolution(index);
+          upgradeForZoom(index);
           isDragging.value = false;
           dragOffset.value = 0;
         }
@@ -596,7 +611,6 @@ class MediaImageViewerPage extends HookConsumerWidget {
                               Size(constraints.maxWidth, constraints.maxHeight),
                               image.aspectRatio,
                             );
-                            final dpr = MediaQuery.devicePixelRatioOf(context);
                             Widget viewerImage(
                               double? decodeWidth, {
                               Key? key,
@@ -607,12 +621,19 @@ class MediaImageViewerPage extends HookConsumerWidget {
                               url: image.url,
                               decodeWidth: decodeWidth,
                               frameBuilder: frameBuilder,
-                              variant: decodeWidth == null
-                                  ? null
-                                  : MediaVariant.covering(
-                                      decodeWidth * dpr,
+                              // Matches the timeline's choice, so the hero's
+                              // decoded copy and its download are reused.
+                              variant: decodeWidth != null
+                                  ? MediaVariant.covering(
+                                      decodeWidth *
+                                          MediaQuery.devicePixelRatioOf(
+                                            context,
+                                          ),
                                       image.aspectRatio,
-                                    ),
+                                      dataSaver:
+                                          ref.watch(dataSaverProvider) ?? false,
+                                    )
+                                  : zoomVariants.value[index],
                               boundDecodeToLayout: false,
                               fit: BoxFit.contain,
                               semanticLabel: image.semanticLabel,
@@ -818,6 +839,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                       '${currentIndex.value}',
                     ),
                     url: images[currentIndex.value].url,
+                    variant: zoomVariants.value[currentIndex.value],
                   ),
                 ),
               ),

@@ -102,6 +102,7 @@ final class NativePhotoZoomCoordinator {
          [center, width, height].allSatisfy({ $0.isFinite }), width > 0, height > 0 {
         controller.sourceRailGeometry = (CGSize(width: width, height: height), CGFloat(center))
       }
+      controller.loadsImagesOnZoom = args["loadImagesOnZoom"] as? Bool ?? false
       controller.request = { [weak self] method, index, action, completion in
         var payload: [String: Any] = ["session": session, "index": index]
         if let action { payload["action"] = action }
@@ -219,6 +220,9 @@ private final class NativePhotoZoomViewController: UIViewController, UIPageViewC
   private let more = UIButton(type: .system)
   private let labels: [String]
   private let videoIndices: Set<Int>
+  /// Shows previews until a page is zoomed, so data saver downloads a full
+  /// image only for a photo someone looks at closely.
+  var loadsImagesOnZoom = false
   private var videoPath: (Int, String)?
   private var appeared = false
   private var previews: [Int: UIImage] = [:]
@@ -430,7 +434,7 @@ private final class NativePhotoZoomViewController: UIViewController, UIPageViewC
       load("preview", value)
     }
     for page in pager.children.compactMap({ $0 as? NativePhotoPage }) where isNearby(page.index) {
-      if !page.isVideo { load("image", page.index) }
+      if !page.isVideo, !loadsImagesOnZoom { load("image", page.index) }
     }
     loadVideo()
   }
@@ -453,7 +457,9 @@ private final class NativePhotoZoomViewController: UIViewController, UIPageViewC
       }
       for page in self.pager.children.compactMap({ $0 as? NativePhotoPage }) where page.index == value {
         if let image = self.images[value] ?? self.previews[value] { page.setImage(image) }
-        else if method == "image" { page.setImage(nil) }
+        // Under data saver the full image waits for a zoom, so a failed
+        // preview is the last answer this page gets until then.
+        else if method == "image" || self.loadsImagesOnZoom { page.setImage(nil) }
       }
       if self.index == value, method == "image" { self.syncSelection() }
     }
@@ -471,9 +477,10 @@ private final class NativePhotoZoomViewController: UIViewController, UIPageViewC
   private func page(_ value: Int) -> NativePhotoPage {
     let page = NativePhotoPage(index: value, label: labels[value], image: images[value] ?? previews[value], isVideo: videoIndices.contains(value))
     page.onRetry = { [weak self] in self?.videoPath = nil; self?.loadVideo() }
+    page.onZoom = { [weak self] in self?.load("image", value) }
     if page.isVideo {
       if let (loaded, path) = videoPath, loaded == value { page.setVideo(path, autoplay: appeared) }
-    } else { load("image", value) }
+    } else if !loadsImagesOnZoom { load("image", value) }
     return page
   }
   private func loadVideo() {
@@ -610,6 +617,7 @@ private final class NativePhotoPage: UIViewController, UIScrollViewDelegate {
   let index: Int
   let isVideo: Bool
   var onRetry: (() -> Void)?
+  var onZoom: (() -> Void)?
   private lazy var video = AVPlayerViewController()
   private let retry = UIButton(type: .system)
   private var observation: NSKeyValueObservation?
@@ -706,7 +714,11 @@ private final class NativePhotoPage: UIViewController, UIScrollViewDelegate {
     scroll.zoomScale = 1; imageView.frame = scroll.bounds; scroll.contentSize = scroll.bounds.size
   }
   func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
-  @objc private func toggleZoom() { scroll.setZoomScale(scroll.zoomScale > 1 ? 1 : 2.5, animated: !UIAccessibility.isReduceMotionEnabled) }
+  func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { onZoom?() }
+  @objc private func toggleZoom() {
+    if scroll.zoomScale <= 1 { onZoom?() }
+    scroll.setZoomScale(scroll.zoomScale > 1 ? 1 : 2.5, animated: !UIAccessibility.isReduceMotionEnabled)
+  }
 }
 
 // Native counterpart of BuzzLoadingIndicator: 44pt white quarter arc, 4pt

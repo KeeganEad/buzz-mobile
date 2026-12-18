@@ -41,17 +41,19 @@ MediaImageProvider mediaImageProviderFor(WidgetRef ref, String url) =>
       diskCache: ref.read(mediaDiskCacheProvider),
     );
 
-/// The provider a full-resolution [MediaImage] of [url] loads (no
-/// `decodeWidth`, not bound to layout), for following that load, such as
-/// showing its progress.
+/// The provider a full-resolution [MediaImage] of [url] and [variant] loads
+/// (no `decodeWidth`, not bound to layout), for following that load, such
+/// as showing its progress.
 MediaImageProvider fullResolutionMediaImageProvider(
   WidgetRef ref,
-  String url,
-) => MediaImageProvider(
+  String url, {
+  MediaVariant? variant,
+}) => MediaImageProvider(
   url: url,
   auth: ref.read(mediaGetAuthServiceProvider),
   client: ref.read(mediaHttpClientProvider),
   diskCache: ref.read(mediaDiskCacheProvider),
+  variant: variant,
   fullResolution: true,
 );
 
@@ -130,8 +132,9 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   final MediaVariant? variant;
 
   /// A load for zooming in, such as a pinch in the viewer, which only the
-  /// original serves. Other loads draw at a bounded size, so a saved copy of
-  /// another photo size can stand in while the one they asked for loads.
+  /// original or the requested [variant] serves. Other loads draw at a
+  /// bounded size, so a saved copy of another photo size can stand in while
+  /// the one they asked for loads.
   /// Part of equality, so a stand-in never reaches a full-resolution load.
   final bool fullResolution;
 

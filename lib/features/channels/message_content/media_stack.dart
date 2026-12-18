@@ -97,9 +97,14 @@ class _MessageImageStack extends HookConsumerWidget {
           final physicalDecodeWidth =
               (cardWidth * MediaQuery.devicePixelRatioOf(context))
                   .ceilToDouble();
+          final dataSaver = ref.watch(dataSaverProvider) ?? false;
           final variants = [
             for (final item in items)
-              MediaVariant.covering(physicalDecodeWidth, item.aspectRatio),
+              MediaVariant.covering(
+                physicalDecodeWidth,
+                item.aspectRatio,
+                dataSaver: dataSaver,
+              ),
           ];
           final providers = [
             for (final (i, item) in items.indexed)
@@ -146,6 +151,8 @@ class _MessageImageStack extends HookConsumerWidget {
                   client: ref.read(mediaHttpClientProvider),
                   index: selected,
                 );
+                // Unknown counts as on, so a missing answer spends nothing.
+                final dataSaverOn = ref.read(dataSaverProvider) ?? true;
                 await WidgetsBinding.instance.endOfFrame;
                 if (!context.mounted) return;
                 final gallery = await NativePhotoZoomPreview.open(
@@ -159,6 +166,10 @@ class _MessageImageStack extends HookConsumerWidget {
                       videoFiles!.load(index, items[index].url),
                   previewProvider: providers[selected],
                   previewProviders: providers,
+                  // Like the Flutter viewer: originals as soon as the gallery
+                  // opens, or under data saver the large copy, and only on a
+                  // zoom.
+                  loadImagesOnZoom: dataSaverOn,
                   providers: [
                     for (final item in items)
                       ResizeImage.resizeIfNeeded(
@@ -168,6 +179,8 @@ class _MessageImageStack extends HookConsumerWidget {
                           url: item.url,
                           auth: auth,
                           client: ref.read(mediaHttpClientProvider),
+                          variant: dataSaverOn ? MediaVariant.large : null,
+                          fullResolution: dataSaverOn,
                         ),
                       ),
                   ],

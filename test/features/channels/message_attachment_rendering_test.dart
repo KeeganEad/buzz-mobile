@@ -7,6 +7,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/media_loading_placeholder.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
@@ -123,7 +124,11 @@ void main() {
   }
 
   testWidgets('a relay photo downloads only its medium copy, which the viewer '
-      'reuses', (tester) async {
+      'reuses while data saver is on', (tester) async {
+    const dataSaver = MethodChannel('buzz/data_saver');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(dataSaver, (_) async => true);
+    addTearDown(() => messenger.setMockMethodCallHandler(dataSaver, null));
     final url = '$_base/media/${'ab' * 32}.png';
     final requests = <String>[];
     final client = MockClient((request) async {
@@ -158,6 +163,26 @@ void main() {
       url,
     );
     expect(requests, hasLength(1));
+
+    // A pinch zooms into the large copy, never the original.
+    final center = tester.getCenter(
+      find.byKey(const ValueKey('message-media-image-viewer-image:0')),
+    );
+    final left = await tester.startGesture(center - const Offset(30, 0));
+    final right = await tester.startGesture(center + const Offset(30, 0));
+    for (var step = 1; step <= 8; step++) {
+      await left.moveTo(center - Offset(30.0 + step * 20, 0));
+      await right.moveTo(center + Offset(30.0 + step * 20, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await left.up();
+    await right.up();
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+    expect(requests, [
+      url.replaceFirst('.png', '.medium.webp'),
+      url.replaceFirst('.png', '.large.webp'),
+    ]);
   });
 
   testWidgets(
@@ -277,6 +302,10 @@ void main() {
 
   testWidgets('a pinch keeps one medium copy on screen, with a progress bar '
       'until the original shows', (tester) async {
+    const dataSaver = MethodChannel('buzz/data_saver');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(dataSaver, (_) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(dataSaver, null));
     final url = '$_base/media/${'ef' * 32}.png';
     final bytes = base64Decode(mediaCodecFixtures['png']!);
     final original = StreamController<List<int>>();

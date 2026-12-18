@@ -205,14 +205,21 @@ bool _hasImageTransform(Matrix4 transform) {
   return false;
 }
 
-/// A hairline across the top that fills as the original of [url] downloads
-/// for zoom, so a photo that is about to sharpen says so. It
+/// A hairline across the top that fills as the copy of [url] the viewer
+/// zooms into downloads, so a photo that is about to sharpen says so. It
 /// fades in, so a copy read from disk doesn't flash it, and fades out once
 /// the copy shows or fails.
 class _FullResolutionLoadingBar extends HookConsumerWidget {
-  const _FullResolutionLoadingBar({super.key, required this.url});
+  const _FullResolutionLoadingBar({
+    super.key,
+    required this.url,
+    required this.variant,
+  });
 
   final String url;
+
+  /// See [MediaImageProvider.variant]; null for the original.
+  final MediaVariant? variant;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -252,11 +259,12 @@ class _FullResolutionLoadingBar extends HookConsumerWidget {
         final resolved = stream = fullResolutionMediaImageProvider(
           ref,
           url,
+          variant: variant,
         ).resolve(createLocalImageConfiguration(context));
         resolved.addListener(listener);
       });
       return () => stream?.removeListener(listener);
-    }, [url]);
+    }, [url, variant]);
 
     return IgnorePointer(
       child: TweenAnimationBuilder<double>(
