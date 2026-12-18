@@ -62,6 +62,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
 
   /// Fails only DM (`#h`) reads, so a refresh loads everything else.
   bool failDmHistory = false;
+
+  /// Fails, on both transports, every read asking for any of these kinds.
+  Set<int> failKinds = {};
   int mentionFetchCount = 0;
   int activeMentionFetches = 0;
   int maxActiveMentionFetches = 0;
@@ -85,6 +88,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     histories.add(filter);
     if (failHistory) throw StateError('relay unavailable');
+    if (filter.kinds.any(failKinds.contains)) {
+      throw StateError('read for these kinds failed');
+    }
     if (failPages && filter.until != null) {
       throw StateError('page read failed');
     }
@@ -130,6 +136,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
       if (failPages) throw StateError('page read failed');
     }
     if (failHistory) throw StateError('relay unavailable');
+    if (filters.any((f) => f.kinds.any(failKinds.contains))) {
+      throw StateError('read for these kinds failed');
+    }
     if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
       throw StateError('DM read failed');
     }
@@ -1661,6 +1670,52 @@ void main() {
         expect(feed.activity, hasLength(25), reason: 'round $round');
         expect(feed.activity.last.id, plain(5), reason: 'round $round');
       }
+    });
+
+    test('an approval or agent-activity read that fails keeps its own rows, '
+        'and the one that loads drops what it no longer returns', () async {
+      NostrEvent addressed(String id, int at, int kind) => NostrEvent(
+        id: id,
+        pubkey: 'other_pk',
+        createdAt: 1_700_000_000 + at,
+        kind: kind,
+        tags: const [
+          ['p', 'me_pk'],
+        ],
+        content: id,
+        sig: '',
+      );
+      final session = _RecordingSessionNotifier()
+        ..seed(addressed('approval-1', 100, 46010))
+        ..seed(addressed('approval-2', 90, 46010))
+        ..seed(addressed('job', 80, 43001));
+      final container = await start(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.needsAction.map((item) => item.id), [
+        'approval-1',
+        'approval-2',
+      ]);
+      expect(feed.agentActivity.map((item) => item.id), ['job']);
+
+      // The agent-activity read fails; the approval read loads without the
+      // approval acted on.
+      session
+        ..unseed('approval-2')
+        ..failKinds = {43001};
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.needsAction.map((item) => item.id), ['approval-1']);
+      expect(feed.agentActivity.map((item) => item.id), ['job']);
+
+      // Now the approval read fails, and the agent-activity read loads
+      // without the job.
+      session
+        ..unseed('job')
+        ..failKinds = {46010};
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.needsAction.map((item) => item.id), ['approval-1']);
+      expect(feed.agentActivity, isEmpty);
     });
 
     test('a DM-only event never moves the mention cursor', () async {
