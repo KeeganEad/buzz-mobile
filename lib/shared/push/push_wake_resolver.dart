@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -387,7 +388,7 @@ class _WakeRun {
   final claimed = <String, List<PushWakeNotification>>{};
   bool closed = false;
   bool relayBusy = false;
-  final _clock = Stopwatch()..start();
+  final _clock = clock.stopwatch()..start();
 
   /// Whether the wake's budget is spent, by [PushWakeTimeouts.total] or
   /// because the wake already stopped waiting for its tasks.
@@ -432,11 +433,11 @@ class _WakeRun {
     final elapsed = _clock.elapsed;
     var left = timeouts.total - elapsed - pushWakeAnswerMargin;
     final generic = timeouts.untilGeneric;
-    if (generic != null) {
+    // While the generic notification is still ahead, the messages already
+    // fetched must answer before it, so with no room left there is no wait.
+    if (generic != null && generic > elapsed) {
       final beforeGeneric = generic - elapsed - pushWakeAnswerMargin;
-      if (beforeGeneric > Duration.zero && beforeGeneric < left) {
-        left = beforeGeneric;
-      }
+      if (beforeGeneric < left) left = beforeGeneric;
     }
     return left.isNegative ? Duration.zero : left;
   }

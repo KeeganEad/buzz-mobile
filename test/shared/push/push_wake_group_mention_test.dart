@@ -166,6 +166,33 @@ void main() {
     });
   });
 
+  test('messages fetched just before the generic notification answer before '
+      'it, whatever the mentions read is doing', () {
+    fakeAsync((async) {
+      final relay = fixture.addCommunity()..groupsOptIn = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      final mention = relay.message(room, friend, 'you', mention: relay.me);
+      relay.mentionsHold = Completer<void>();
+      final fetch = relay.hold = Completer<void>();
+      const untilGeneric = Duration(seconds: 2);
+      // The fetch answers inside the margin before the generic notification.
+      Timer(const Duration(milliseconds: 1950), fetch.complete);
+
+      PushWakeResult? result;
+      fixture
+          .wake(
+            store: _MemoryShownStore(),
+            timeouts: const PushWakeTimeouts(untilGeneric: untilGeneric),
+          )
+          .then((r) => result = r);
+      async.elapse(untilGeneric - const Duration(milliseconds: 1));
+
+      expect(result, isNotNull);
+      expect(result!.notifications.map((n) => n.eventId), [mention.id]);
+    });
+  });
+
   test('a wake that joins a run in progress still gets the read', () async {
     final relay = fixture.addCommunity()..groupsOptIn = true;
     final room = relay.channel();
