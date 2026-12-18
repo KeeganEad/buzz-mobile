@@ -841,22 +841,40 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
-      // Only the retained window is marked seen: matches past the cap came
-      // from overlapping sources and may still belong on a later page.
-      List<NostrEvent> window(Iterable<NostrEvent> events) {
+      List<NostrEvent> matches(Iterable<NostrEvent> events) {
         final ids = <String>{};
-        final kept = _relayOrder([
+        return _relayOrder([
           for (final event in events)
             if (_matchesFilter(filter, event) &&
                 !seen.contains(event.id) &&
                 ids.add(event.id))
               event,
-        ]).take(filter.limit).toList();
+        ]);
+      }
+
+      // Only the retained window is marked seen: matches past the cap came
+      // from overlapping sources and may still belong on a later page.
+      List<NostrEvent> window(List<NostrEvent> ordered) {
+        final kept = ordered.take(filter.limit).toList();
         seen.addAll(kept.map((event) => event.id));
         return kept;
       }
 
-      var page = window(fetched.events);
+      final batch = matches(fetched.events);
+      var page = window(batch);
+      // Preserve the pager's raw tag window. A workflow DM can displace a
+      // genuine mention there, so measure coverage across the entire batch.
+      var covered = page;
+      if (index == 0 && page.length == filter.limit) {
+        final recipient = filter.tags['#p']!.single;
+        covered = batch
+            .where(
+              (event) =>
+                  tagsAddress(event.tags, recipient, caseSensitive: true),
+            )
+            .take(filter.limit)
+            .toList();
+      }
       var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
       Set<String> beyondLimit = const {};
       for (var i = 0; i < maxPages; i++) {
@@ -877,7 +895,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           failed.add(index);
           break;
         }
-        page = window(next.events);
+        page = window(matches(next.events));
+        covered = page; // Refills read just this filter.
         final shown = page.where((e) => !isQuietAgentMessage(e.tags)).toList();
         final kept = shown.take(filter.limit - visible).toList();
         if (kept.length < shown.length) {
@@ -889,9 +908,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // The relay covered the whole page even when only part fit. An
       // overlapping failed source can still keep rows returned past the cut.
       reach[index] = (
-        cursor: page.length < filter.limit
+        cursor: covered.length < filter.limit
             ? null
-            : (createdAt: page.last.createdAt, id: page.last.id),
+            : (createdAt: covered.last.createdAt, id: covered.last.id),
         beyondLimit: beyondLimit,
       );
     }
@@ -909,14 +928,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (!filter.kinds.contains(event.kind)) return false;
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
-      if (name == 'p') {
-        if (!value.any(
-          (key) => tagsAddress(event.tags, key, caseSensitive: true),
-        )) {
-          return false;
-        }
-        continue;
-      }
       if (!event.tags.any(
         (tag) => tag.length > 1 && tag[0] == name && value.contains(tag[1]),
       )) {

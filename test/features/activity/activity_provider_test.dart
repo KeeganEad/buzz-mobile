@@ -1567,6 +1567,70 @@ void main() {
       expect(feed.mentions.map((item) => item.id), isNot(contains('dm')));
     });
 
+    test(
+      'workflow DM displacement preserves healthy refill requests',
+      () async {
+        final session = _RecordingSessionNotifier()
+          ..seed(
+            const NostrEvent(
+              id: 'workflow',
+              pubkey: 'agent_pk',
+              createdAt: 1700000300,
+              kind: 9,
+              content: 'hi',
+              sig: '',
+              tags: [
+                ['h', 'dm-1'],
+                ['buzz:workflow', 'true'],
+                ['p', 'me_pk', '', 'owner'],
+              ],
+            ),
+          )
+          ..seed(message('quiet', 1, channel: 'channel-1', quiet: true));
+        for (var i = 0; i < 49; i++) {
+          session.seed(message('channel-$i', 100 + i, channel: 'channel-1'));
+        }
+        // The DM displaces the quiet 50th mention in the batched pager.
+        final container = await start(session);
+        expect(container.read(activityProvider).requireValue.complete, isTrue);
+        Iterable<(int?, Object?)> cursors() => session.queries
+            .expand((batch) => batch)
+            .where((filter) => filter.until != null)
+            .map((filter) => (filter.until, filter.extensions['before_id']));
+        expect(cursors(), isEmpty);
+
+        // With another quiet mention the pager refills from the same boundary.
+        session
+          ..unseed('channel-48')
+          ..seed(message('channel-48', 148, channel: 'channel-1', quiet: true));
+        expect((await refresh(container)).complete, isTrue);
+        expect(cursors(), [(1700000100, 'channel-0')]);
+
+        // The real mention page is full even though its 50th match was
+        // displaced. An older DM must survive a failed DM refill.
+        session
+          ..unseed('channel-48')
+          ..seed(message('channel-48', 148, channel: 'channel-1'))
+          ..seed(message('older', 0, channel: 'dm-1'));
+        expect((await refresh(container)).mentions.last.id, 'older');
+        for (var i = 0; i < 29; i++) {
+          session.seed(
+            message(
+              'plain-$i',
+              200 + i,
+              channel: 'dm-1',
+              mention: false,
+              quiet: i == 0,
+            ),
+          );
+        }
+        session.failPages = true;
+        final partial = await refresh(container);
+        expect(partial.complete, isFalse);
+        expect(partial.mentions.last.id, 'older');
+      },
+    );
+
     for (final uppercase in [false, true]) {
       test(
         'DM history respects exact mention recipients (uppercase: $uppercase)',
