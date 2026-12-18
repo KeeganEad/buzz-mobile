@@ -242,28 +242,45 @@ void main() {
       await open(id: hit.id);
       expect(noticeReads(), 1);
       if (burst == 17 && leave != 'stay') {
+        final covered = leave == 'thread';
+        await open(closed: true);
+        final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+        MaterialPageRoute<void> result() => MaterialPageRoute<void>(
+          builder: (_) => ChannelDetailPage(
+            channel: _channel,
+            initialMessageId: hit.id,
+            targetsAwaitWindow: true,
+          ),
+        );
         final held = relay.holdQuery();
-        await open(id: hit.id, search: true, settle: false);
+        final route = result();
+        unawaited(navigator.push(route));
+        await tester.pump();
+        await tester.pump(route.transitionDuration);
         for (var i = 0; i < 10 && reads() < 2; i++) {
           await tester.pump();
         }
         expect(reads(), 2);
-        final covered = leave == 'thread';
-        final navigator = tester.state<NavigatorState>(find.byType(Navigator));
         if (covered) {
           await cover(navigator);
         } else {
-          await open(closed: true);
+          navigator.pop();
+          await tester.pump();
+          await tester.pump(route.reverseTransitionDuration ~/ 2);
+          expect(route.animation!.status, AnimationStatus.reverse);
+          expect(find.byType(ChannelDetailPage), findsOneWidget);
         }
         held.complete();
+        await tester.pump();
+        expect(noticeReads(), 1);
         await tester.pumpAndSettle();
         expect(noticeReads(), 1);
         if (covered) {
           navigator.pop();
-          await tester.pumpAndSettle();
         } else {
-          await open(id: hit.id, search: true);
+          unawaited(navigator.push(result()));
         }
+        await tester.pumpAndSettle();
         expect(find.text('row 12'), findsOneWidget);
         expect(reads(), 2);
         expect(noticeReads(), 2);

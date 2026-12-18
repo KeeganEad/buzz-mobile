@@ -584,10 +584,12 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
 
     // A page covered by another route is paused, so it isn't shown.
     final shown = TickerMode.valuesOf(context).enabled;
-    useEffect(() => shown ? messagesNotifier.registerVisibleTimeline() : null, [
-      messagesNotifier,
-      shown,
-    ]);
+    // Back leaves tickers running until the pop animation finishes.
+    final showNotices = shown && (ModalRoute.isCurrentOf(context) ?? true);
+    useEffect(
+      () => showNotices ? messagesNotifier.registerVisibleTimeline() : null,
+      [messagesNotifier, showNotices],
+    );
     useEffect(() {
       if (!shown) return null;
       final session = ref.read(relaySessionProvider.notifier);
