@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../shared/widgets/reduce_motion.dart';
+
 /// Places reactions at the bottom edge of a message.
 /// Both children remain inside the hit-test bounds, including overlapping badges.
 class MessageFooterLayout extends StatelessWidget {
@@ -42,7 +44,7 @@ class MessageFooterLayout extends StatelessWidget {
       footerEndPadding: footerEndPadding,
       children: [child, footer, ?trailing],
     );
-    if (!animateSize || MediaQuery.disableAnimationsOf(context)) return layout;
+    if (!animateSize || reduceMotionOf(context)) return layout;
     return AnimatedSize(
       duration: const Duration(milliseconds: 200),
       curve: Curves.easeInOutCubic,

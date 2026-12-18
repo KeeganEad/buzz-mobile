@@ -237,6 +237,11 @@ class _ThreadMessageList extends HookWidget {
       liveMessages,
       readLiveMessages,
     );
+    // Once the initial viewport is ready, an expandable opener belongs
+    // to the same sliver as its replies. The list then measures both in
+    // one layout pass, without a post-frame spacer update on every tick.
+    final inlineHead =
+        visible && headMessage != null && isDetailsMessage(head!.tags);
     final headLink = useMemoized(LayerLink.new);
     final loadingHeadLink = useMemoized(LayerLink.new);
     final headScrollPosition = useRef<ScrollPosition?>(null);
@@ -310,6 +315,19 @@ class _ThreadMessageList extends HookWidget {
                           );
                         }
                         if (index == headIndex) {
+                          if (inlineHead) {
+                            return trackActiveScrollPosition(
+                              HookBuilder(
+                                builder: (context) {
+                                  useAutomaticKeepAlive();
+                                  return _buildHeadContent(
+                                    context,
+                                    headMessage,
+                                  );
+                                },
+                              ),
+                            );
+                          }
                           return Builder(
                             builder: (headContext) {
                               headScrollPosition.value = Scrollable.of(
@@ -512,45 +530,47 @@ class _ThreadMessageList extends HookWidget {
                     child: const SizedBox(),
                   ),
                 ),
-                Positioned(
-                  left: messageListHorizontalGutter,
-                  right: messageListHorizontalGutter,
-                  top: 0,
-                  child: CompositedTransformFollower(
-                    link: visible ? headLink : loadingHeadLink,
-                    showWhenUnlinked: false,
-                    child: _ThreadHeadScrollInput(
-                      enabled: visible,
-                      onUserScrollStart: onUserScrollStart,
-                      onUserScrollEnd: onUserScrollEnd,
-                      scrollPosition: () => headScrollPosition.value,
-                      positions: itemPositionsListener.itemPositions,
-                      viewportTopEdge:
-                          _threadHeaderHeight(context) / constraints.maxHeight,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: visible
-                              ? double.infinity
-                              : math.max(
-                                  0,
-                                  constraints.maxHeight -
-                                      _threadHeaderHeight(context) -
-                                      Grid.xs -
-                                      bottomInset,
-                                ),
-                        ),
-                        child: SingleChildScrollView(
-                          key: const ValueKey('thread-initial-head'),
-                          primary: false,
-                          physics: visible
-                              ? const NeverScrollableScrollPhysics()
-                              : null,
-                          child: _buildHead(context, headMessage),
+                if (!inlineHead)
+                  Positioned(
+                    left: messageListHorizontalGutter,
+                    right: messageListHorizontalGutter,
+                    top: 0,
+                    child: CompositedTransformFollower(
+                      link: visible ? headLink : loadingHeadLink,
+                      showWhenUnlinked: false,
+                      child: _ThreadHeadScrollInput(
+                        enabled: visible,
+                        onUserScrollStart: onUserScrollStart,
+                        onUserScrollEnd: onUserScrollEnd,
+                        scrollPosition: () => headScrollPosition.value,
+                        positions: itemPositionsListener.itemPositions,
+                        viewportTopEdge:
+                            _threadHeaderHeight(context) /
+                            constraints.maxHeight,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: visible
+                                ? double.infinity
+                                : math.max(
+                                    0,
+                                    constraints.maxHeight -
+                                        _threadHeaderHeight(context) -
+                                        Grid.xs -
+                                        bottomInset,
+                                  ),
+                          ),
+                          child: SingleChildScrollView(
+                            key: const ValueKey('thread-initial-head'),
+                            primary: false,
+                            physics: visible
+                                ? const NeverScrollableScrollPhysics()
+                                : null,
+                            child: _buildHead(context, headMessage),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ),

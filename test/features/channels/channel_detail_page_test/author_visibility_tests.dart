@@ -1,6 +1,103 @@
 part of '../channel_detail_page_test.dart';
 
 void messageAuthorVisibilityTests() {
+  for (final reduced in [false, true]) {
+    testWidgets(
+      'details opener keeps its reply adjacent, reduce motion=$reduced',
+      (tester) async {
+        if (reduced) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(reduceMotion: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+        }
+        final events = [
+          _textMsg(
+            id: threadIdRoot,
+            pubkey: 'agent',
+            content:
+                'Opening\n\nSecond paragraph\n\nThird paragraph\n\nLast paragraph',
+            createdAt: 900,
+            extraTags: const [
+              ['audience', 'details'],
+            ],
+          ),
+          _textMsg(
+            id: threadIdA,
+            pubkey: 'self',
+            content: 'Reply',
+            createdAt: 901,
+            extraTags: const [
+              ['e', threadIdRoot, '', 'reply'],
+            ],
+          ),
+        ];
+        final messages = formatTimeline(events);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: events,
+            threadReplies: {
+              threadIdRoot: [events.last],
+            },
+            signingPubkey: 'self',
+            home: ThreadDetailPage(
+              threadHead: messages.firstWhere((m) => m.id == threadIdRoot),
+              allMessages: messages,
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final head = find.byKey(
+          const ValueKey('thread-message-group-$threadIdRoot'),
+        );
+        final reply = find.byKey(
+          const ValueKey('thread-message-group-$threadIdA'),
+        );
+        double gap() =>
+            tester.getTopLeft(reply).dy - tester.getBottomLeft(head).dy;
+        final initial = gap();
+        final previous = debugOnRebuildDirtyWidget;
+        addTearDown(() => debugOnRebuildDirtyWidget = previous);
+        final builds = <String>[];
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          final name = element.widget.runtimeType.toString();
+          if (name == '_ThreadDetailView' || name == '_ThreadMessageList') {
+            builds.add(name);
+          }
+          previous?.call(element, builtOnce);
+        };
+        for (final label in ['Show more', 'Show less']) {
+          final start = tester.getSize(head).height;
+          await tester.tap(find.text(label));
+          await tester.pump();
+          final first = tester.getSize(head).height;
+          expect(gap(), closeTo(initial, .01));
+          await tester.pump(const Duration(milliseconds: 72));
+          final mid = tester.getSize(head).height;
+          expect(gap(), closeTo(initial, .01));
+          await tester.pumpAndSettle(const Duration(milliseconds: 16));
+          final end = tester.getSize(head).height;
+          expect(end, isNot(start));
+          expect(
+            reduced ? first : mid,
+            reduced
+                ? closeTo(end, .01)
+                : inExclusiveRange(
+                    start < end ? start : end,
+                    start < end ? end : start,
+                  ),
+          );
+          expect(builds, isEmpty);
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
   for (final thread in [false, true]) {
     testWidgets(
       'only the latest own agent details start open, thread=$thread',

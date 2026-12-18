@@ -253,13 +253,30 @@ class MessageContent extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Qualified mentions later in a message can disambiguate or invalidate
+    // an alias in its opening. Resolve once, before splitting the Markdown.
+    final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
+    final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
+      ref,
+      content,
+      mentionNames,
+      signedMentionPubkeys,
+    );
+    Widget body(String source, {bool details = false, bool last = true}) =>
+        HookConsumer(
+          builder: (context, ref, _) => _body(
+            context,
+            ref,
+            source,
+            signedMentionPubkeys,
+            resolvedMentionNames,
+            mentionBindings,
+            details: details,
+            last: last,
+          ),
+        );
     final id = detailsId;
-    if (id != null &&
-        bubble &&
-        tags.any(
-          (tag) =>
-              tag.length >= 2 && tag.first == 'audience' && tag[1] == 'details',
-        )) {
+    if (id != null && bubble && isDetailsMessage(tags)) {
       return ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth:
@@ -286,25 +303,24 @@ class MessageContent extends HookConsumerWidget {
                 content: content,
                 initiallyOpen: openDetails,
                 style: baseStyle ?? chatBodyTextStyle,
-                builder: (source, {required last}) => HookConsumer(
-                  builder: (context, ref, _) =>
-                      _body(context, ref, source, details: true, last: last),
-                ),
+                builder: (source, {required last}) =>
+                    body(source, details: true, last: last),
               ),
             ),
           ),
         ),
       );
     }
-    return HookConsumer(
-      builder: (context, ref, _) => _body(context, ref, content),
-    );
+    return body(content);
   }
 
   Widget _body(
     BuildContext context,
     WidgetRef ref,
-    String content, {
+    String content,
+    Set<String> signedMentionPubkeys,
+    Map<String, String> resolvedMentionNames,
+    Map<String, Set<String>> mentionBindings, {
     bool details = false,
     bool last = true,
   }) {
@@ -353,13 +369,6 @@ class MessageContent extends HookConsumerWidget {
                   color: context.colors.onSurface,
                 ))
             ?.copyWith(color: _onOutgoingBubble ? ownTextColor : null);
-    final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
-    final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
-      ref,
-      content,
-      mentionNames,
-      signedMentionPubkeys,
-    );
     final resolvedAgentMentionPubkeys = {
       ...agentMentionPubkeys.map((pubkey) => pubkey.toLowerCase()),
     };
@@ -495,7 +504,7 @@ class MessageContent extends HookConsumerWidget {
 
     final inlinePatterns = _useMessageInlinePatterns(
       ownBubble: _onOutgoingBubble,
-      content: content,
+      content: this.content,
       finalContent: finalContent,
       mentionNames: resolvedMentionNames,
       mentionLabels: mentionLabels,

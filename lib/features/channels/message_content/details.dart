@@ -1,5 +1,9 @@
 part of '../message_content.dart';
 
+bool isDetailsMessage(List<List<String>> tags) => tags.any(
+  (tag) => tag.length >= 2 && tag.first == 'audience' && tag[1] == 'details',
+);
+
 const _briefLines = 4;
 final _detailsSpring = SpringDescription.withDampingRatio(
   mass: 1,
@@ -36,11 +40,21 @@ class _DetailsBody extends HookWidget {
     final opened = useRef(initiallyOpen);
     opened.value |= initiallyOpen;
     final expanded = choice.value ?? opened.value;
-    final overflow = useState(false);
+    final clippedLabel = useState<String?>(null);
     // Use Markdown's block boundaries so blank lines inside code, lists and
     // math stay in the same block. A heading sits above the four-line limit.
     final parts = useMemoized(() {
       final source = content.trim();
+      // Reference links and footnotes have document scope. Keep their
+      // definitions and uses in the same Markdown parser.
+      if (!MarkdownDefinitions.collect(source).isEmpty) {
+        return (
+          heading: null as String?,
+          opening: source,
+          peek: null as String?,
+          tail: '',
+        );
+      }
       final heading = _leadingHeading.firstMatch(source);
       final blocks = splitStreamSegments(source.substring(heading?.end ?? 0));
       // Leave a trailing gallery intact and defer loading it until opened.
@@ -64,8 +78,10 @@ class _DetailsBody extends HookWidget {
     final line = painter.preferredLineHeight;
     final gap = blockGap(context, GptMarkdownConfig(style: style));
     painter.dispose();
-    void report(bool value) {
-      if (context.mounted && overflow.value != value) overflow.value = value;
+    void report(String? value) {
+      if (context.mounted && clippedLabel.value != value) {
+        clippedLabel.value = value;
+      }
     }
 
     final reduced = reduceMotionOf(context);
@@ -104,7 +120,17 @@ class _DetailsBody extends HookWidget {
     final heading = parts.heading == null
         ? null
         : builder(parts.heading!, last: false);
-    final opening = builder(parts.opening, last: !more);
+    final clipped = !expanded && clippedLabel.value != null;
+    final opening = ExcludeFocus(
+      excluding: clipped,
+      child: Semantics(
+        label: clipped ? clippedLabel.value : null,
+        child: ExcludeSemantics(
+          excluding: clipped,
+          child: builder(parts.opening, last: !more),
+        ),
+      ),
+    );
     final peek = parts.peek == null
         ? null
         : builder(parts.peek!, last: parts.tail.isEmpty);
@@ -142,6 +168,7 @@ class _DetailsBody extends HookWidget {
                   line: line,
                   gap: gap,
                   report: report,
+                  source: parts.opening,
                   previewLine: peek != null,
                   children: [
                     opening,
@@ -156,41 +183,50 @@ class _DetailsBody extends HookWidget {
                           ),
                         ),
                       ),
-                    if (tail != null && (expanded || spring.isAnimating)) tail,
+                    if (tail != null && (expanded || spring.isAnimating))
+                      ExcludeFocus(
+                        excluding: !expanded,
+                        child: ExcludeSemantics(
+                          excluding: !expanded,
+                          child: tail,
+                        ),
+                      ),
                   ],
                 ),
               ),
             ),
-            if (more || overflow.value)
-              Semantics(
-                expanded: expanded,
-                child: SizedBox(
-                  width: double.infinity,
-                  child: TextButton(
-                    style: TextButton.styleFrom(
-                      foregroundColor: ink,
-                      alignment: Alignment.bottomCenter,
-                      padding: const EdgeInsets.only(
-                        bottom: Grid.xs - messageBubbleVerticalInset,
+            if (more || clippedLabel.value != null)
+              MergeSemantics(
+                child: Semantics(
+                  expanded: expanded,
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: ink,
+                        alignment: Alignment.bottomCenter,
+                        padding: const EdgeInsets.only(
+                          bottom: Grid.xs - messageBubbleVerticalInset,
+                        ),
                       ),
-                    ),
-                    onPressed: toggle,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(expanded ? 'Show less' : 'Show more'),
-                        ),
-                        const SizedBox(width: Grid.half),
-                        Transform.rotate(
-                          key: const ValueKey('details-expand-arrow'),
-                          angle: math.pi * spring.value,
-                          child: const Icon(
-                            BuzzIcons.chevronDown,
-                            size: Grid.xs,
+                      onPressed: toggle,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(expanded ? 'Show less' : 'Show more'),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: Grid.half),
+                          Transform.rotate(
+                            key: const ValueKey('details-expand-arrow'),
+                            angle: math.pi * spring.value,
+                            child: const Icon(
+                              BuzzIcons.chevronDown,
+                              size: Grid.xs,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -210,13 +246,15 @@ class _DetailsHeight extends MultiChildRenderObjectWidget {
     required this.line,
     required this.gap,
     required this.report,
+    required this.source,
     required this.previewLine,
     required super.children,
   });
   final double progress;
   final double line;
   final double gap;
-  final ValueChanged<bool> report;
+  final ValueChanged<String?> report;
+  final String source;
   final bool previewLine;
 
   @override
@@ -247,12 +285,48 @@ class _RenderDetailsHeight extends RenderFlex {
   _DetailsHeight _configuration;
   set configuration(_DetailsHeight value) {
     spacing = value.gap;
-    if (value.previewLine != _configuration.previewLine ||
+    if (value.source != _configuration.source ||
+        value.previewLine != _configuration.previewLine ||
         value.progress != _configuration.progress ||
         value.line != _configuration.line) {
       markNeedsLayout();
     }
     _configuration = value;
+  }
+
+  RenderBox? _lastOpening;
+  Size? _lastSize;
+  double? _lastLine;
+  String? _lastSource;
+
+  // A clipped paragraph normally contributes its entire semantics label.
+  // Read the actual line boundaries, including wrapping at the current scale.
+  String _visibleLabel(double limit) {
+    final labels = <String>[];
+    void visit(RenderObject node) {
+      if (node is RenderParagraph) {
+        final top = node.localToGlobal(Offset.zero, ancestor: this).dy;
+        if (top >= limit) return;
+        final text = node.text.toPlainText(includeSemanticsLabels: false);
+        if (top + node.size.height <= limit + 1) {
+          labels.add(text);
+        } else {
+          final y = limit - top - 1;
+          final end = math.max(
+            node.getPositionForOffset(Offset(0, y)).offset,
+            node.getPositionForOffset(Offset(node.size.width, y)).offset,
+          );
+          if (end > 0) {
+            labels.add(text.substring(0, math.min(end, text.length)));
+          }
+        }
+        return;
+      }
+      node.visitChildren(visit);
+    }
+
+    visit(firstChild!);
+    return labels.join('\n').trimRight();
   }
 
   @override
@@ -262,12 +336,21 @@ class _RenderDetailsHeight extends RenderFlex {
     final limit = line * _briefLines;
     final first = firstChild!.size.height;
     final exceeds = first > limit + 1;
-    if (childCount == 1) {
+    if (_lastOpening != firstChild ||
+        _lastSize != firstChild!.size ||
+        _lastLine != line ||
+        _lastSource != _configuration.source) {
+      _lastOpening = firstChild;
+      _lastSize = firstChild!.size;
+      _lastLine = line;
+      _lastSource = _configuration.source;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (attached) _configuration.report(exceeds);
+        if (attached && firstChild != null) {
+          _configuration.report(exceeds ? _visibleLabel(limit) : null);
+        }
       });
-      if (!exceeds) return;
     }
+    if (childCount == 1 && !exceeds) return;
     // Never skip the middle of a long opening paragraph to show the next
     // block. Fade the line that physically follows the fourth instead.
     final brief = exceeds ? limit : first;

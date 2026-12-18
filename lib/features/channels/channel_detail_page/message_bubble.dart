@@ -188,7 +188,7 @@ class _MessageBubble extends HookConsumerWidget {
                     : (showAvatar ? Grid.quarter : Grid.quarter / 2),
               ),
               child: MessageFooterLayout(
-                animateSize: true,
+                animateSize: !isDetailsMessage(message.tags),
                 overlap: message.reactions.isNotEmpty ? Grid.xs : 0,
                 footer: message.reactions.isNotEmpty || replyFooter != null
                     ? Align(

@@ -767,10 +767,13 @@ void main() {
       // An inline link, reference links, whose definitions must keep their
       // destination as written, and destinations holding text a mention or
       // channel pattern would match.
+      const detailsBody =
+          'See [report.pdf][r]\n\nMore\n\nLines\n\nHere\n\nEnd\n\n[r]: $url';
       for (final (content, url) in [
         ('[report.pdf]($url)', url),
         ('See [report.pdf]\n\n[report.pdf]: $url', url),
         ('See [report.pdf][r]\n\n[r]: $url "Report"', url),
+        (detailsBody, url),
         ('[report.pdf]($url?u=@Alice)', '$url?u=@Alice'),
         ('[report.pdf]($url?c=#general)', '$url?c=#general'),
         ('See <$url?u=@Alice> or [report.pdf]($url?u=@Alice)', '$url?u=@Alice'),
@@ -779,6 +782,11 @@ void main() {
         await tester.pumpWidget(
           _testable(
             MessageContent(
+              bubble: content == detailsBody,
+              detailsId: 'file',
+              tags: const [
+                ['audience', 'details'],
+              ],
               content: content,
               mentionNames: const {'pk1': 'Alice'},
               channelNames: const {'general': 'general-id'},
@@ -804,6 +812,15 @@ void main() {
         expect(openedUrl, url, reason: content);
         expect(openedFilename, 'report.pdf');
         expect(openedHeaders?['Authorization'], startsWith('Nostr '));
+        if (content == detailsBody) {
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Show more'));
+          await tester.pumpAndSettle();
+          openedUrl = null;
+          await tester.tapAt(linkCenter(tester, 'report.pdf'));
+          await tester.pump();
+          expect(openedUrl, url);
+        }
       }
     });
 

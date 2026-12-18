@@ -29,6 +29,64 @@ void messageDetailsTests() {
     disableAnimations: reduced,
   );
 
+  testWidgets('details resolves qualified mentions across the whole message', (
+    tester,
+  ) async {
+    final key = 'a' * 64;
+    final taps = <String>[];
+    await tester.pumpWidget(
+      _testable(
+        MessageContent(
+          content: '@Scout\n\n@Scout ($key)',
+          detailsId: 'mentions',
+          bubble: true,
+          tags: [
+            ['audience', 'details'],
+            ['p', key],
+          ],
+          mentionNames: {key: 'Scout'},
+          onMentionTap: taps.add,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(_findRich('@Scout').first);
+    expect(taps, isEmpty);
+    await tester.tap(find.text('Show more'));
+    await tester.pumpAndSettle();
+    await tester.tap(_findRich('@Scout').first);
+    expect(taps, isEmpty);
+    await tester.tap(find.text('Scout (aaaaaaaa…aaaa)'));
+    expect(taps, [key]);
+  });
+
+  testWidgets(
+    'folded details hides clipped text and code from focus and semantics',
+    (tester) async {
+      await tester.pumpWidget(
+        message('one  \ntwo  \nthree  \nfour  \nhidden\n```dart\nsecret\n```'),
+      );
+      await tester.pumpAndSettle();
+      String tree() => tester
+          .binding
+          .renderViews
+          .single
+          .owner!
+          .semanticsOwner!
+          .rootSemanticsNode!
+          .toStringDeep();
+      expect(tree(), contains('four'));
+      expect(tree(), isNot(contains(RegExp('hidden|secret|Copy code'))));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(Focus.of(tester.element(find.text('Show more'))).hasFocus, isTrue);
+      await tester.tap(find.text('Show more'));
+      await tester.pumpAndSettle();
+      expect(tree(), contains('hidden'));
+      expect(find.byTooltip('Copy code'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'details remeasures the same message when the bubble width changes',
     (tester) async {
@@ -72,6 +130,20 @@ void messageDetailsTests() {
         findsOneWidget,
       );
       final control = find.byType(TextButton);
+      void expectToggle(bool expanded) {
+        final node = tester.getSemantics(control);
+        expect(
+          node,
+          isSemantics(
+            isButton: true,
+            hasExpandedState: true,
+            isExpanded: expanded,
+          ),
+        );
+        expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      }
+
+      expectToggle(false);
       final surface = find.byType(LocalSendBubbleSurface);
       expect(
         tester.getCenter(control).dx,
@@ -84,6 +156,7 @@ void messageDetailsTests() {
       expect(_findRich('Hidden paragraph'), findsNothing);
       await tester.tap(find.text('Show more'));
       await tester.pumpAndSettle();
+      expectToggle(true);
       expect(_findRich('Hidden paragraph'), findsWidgets);
       await tester.tap(find.text('Show less'));
       await tester.pumpAndSettle();
