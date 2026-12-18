@@ -39,10 +39,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// the relay this scope.
   final Set<String> _unrevalidated = {};
 
-  /// Keys [recheck] found nothing stored for, such as an agent whose
-  /// admitted profile is still being checked. An [admit] that then stores
-  /// one keeps it checked again, and any lookup of it still queued.
-  final Set<String> _recheckOnStore = {};
+  /// When [recheck] last marked each key, counted by [_rechecks]. An
+  /// [admit] still checking a profile when its key was marked, which then
+  /// stores it, keeps the key checked again and any lookup of it queued.
+  final Map<String, int> _rechecked = {};
+  int _rechecks = 0;
   final Set<String> _legacyProfiles = {};
 
   /// Lookups whose batch query is on the wire.
@@ -102,7 +103,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _generation++;
     _profileEventOrders.clear();
     _unrevalidated.clear();
-    _recheckOnStore.clear();
+    _rechecked.clear();
     _legacyProfiles.clear();
     _inFlight.clear();
     _absentSince.clear();
@@ -348,6 +349,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<bool> admit(List<NostrEvent> events) async {
     if (events.isEmpty) return true;
     final generation = _generation;
+    final started = _rechecks;
     final answered = <String>{};
     final keys = {for (final event in events) event.pubkey.toLowerCase()};
     // A profile the snapshot would save, such as one it restored, keeps
@@ -367,11 +369,14 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     }
     _noteUntracked(keys);
     _savedUntracked.addAll(saved.where(_untracked.contains));
-    // A key rechecked before this stored it is no answer: a lookup of it
-    // still goes out, and its stored profile is checked again.
-    final rechecked = answered.intersection(_recheckOnStore);
+    // A key rechecked while this checked its profile is no answer: a lookup
+    // of it still goes out, and its stored profile is checked again.
+    final rechecked = {
+      for (final key in answered)
+        if ((_rechecked[key] ?? -1) >= started) key,
+    };
     answered.removeAll(rechecked);
-    _recheckOnStore.removeAll(rechecked);
+    _rechecked.removeWhere((key, mark) => keys.contains(key) && mark < started);
     // A foreground lookup of them that hasn't gone out is answered too, so
     // it downloads none of them again and holds up no other avatar.
     _pending.removeAll(answered);
@@ -401,7 +406,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (!ref.mounted) return;
     for (final key in keys) {
       final lower = key.toLowerCase();
-      (state.containsKey(lower) ? _unrevalidated : _recheckOnStore).add(lower);
+      _rechecked[lower] = _rechecks++;
+      if (state.containsKey(lower)) _unrevalidated.add(lower);
     }
   }
 
@@ -685,7 +691,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _unrevalidated.removeAll(
           batch.where((key) => !malformed.contains(key)),
         );
-        _recheckOnStore.removeAll(batch);
+        batch.forEach(_rechecked.remove);
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
         _background.removeAll(batch);

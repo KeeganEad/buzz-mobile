@@ -215,6 +215,59 @@ void main() {
     await _untilOwnerless(container, _agent);
   });
 
+  test(
+    'an agent a newer directory read leaves out while the cache checks '
+    'its stored profile again is still checked on its next preload',
+    () async {
+      final session = _DirectorySession();
+      Completer<void>? gate;
+      final parsing = Completer<void>();
+      final container = ProviderContainer(
+        overrides: [
+          relaySessionProvider.overrideWith(() => session),
+          // The directory's profiles here are unsigned; a set gate holds them.
+          admittedProfileParserProvider.overrideWithValue((events) async {
+            if (gate case final gate?) {
+              if (!parsing.isCompleted) parsing.complete();
+              await gate.future;
+            }
+            return parseProfileEventBatchSkippingMalformed(events);
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      final owners = container.listen(agentOwnersProvider, (_, _) {});
+      addTearDown(owners.close);
+      await container.read(agentOwnersProvider.future);
+      await _untilCached(container, _agent);
+
+      // A reconnect reads the same profile again, and its check waits.
+      final held = gate = Completer<void>();
+      session.reconnectNow();
+      await container.read(agentOwnersProvider.future);
+      await parsing.future.timeout(const Duration(seconds: 5));
+
+      // Meanwhile the directory drops the agent, which publishes a profile
+      // without its owner; then the check stores the same old profile.
+      session
+        ..listed = false
+        ..owned = false
+        ..reconnectNow();
+      await container.read(agentOwnersProvider.future);
+      final queries = session.profileQueries.length;
+      held.complete();
+      await pumpEventQueue();
+      expect(container.read(userCacheProvider)[_agent]?.ownerPubkey, isNotNull);
+
+      final cache = container.read(userCacheProvider.notifier);
+      expect(await cache.preload([_agent]), isTrue);
+      await session
+          .profileQueried(queries + 1)
+          .timeout(const Duration(seconds: 5));
+      await _untilOwnerless(container, _agent);
+    },
+  );
+
   test('before the directory owner read ends, asking starts no directory '
       'read', () async {
     final session = _DirectorySession();
