@@ -8,6 +8,7 @@ import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:nostr/nostr.dart' as nostr;
 
 import '../../helpers/push_wake_fixture.dart';
 
@@ -104,6 +105,13 @@ void main() {
 
     expect(result.notifications.map((n) => n.eventId), [mention.id]);
     expect(mentionReads(relay), isEmpty);
+
+    // Nor does one that opted into groups without preview eligibility.
+    relay
+      ..groupsOptIn = true
+      ..groupsEligibility = false;
+    await fixture.wake(timeouts: _timeouts);
+    expect(mentionReads(relay), isEmpty);
   });
 
   test('a mentions read that fails leaves the wake as it was', () async {
@@ -194,6 +202,77 @@ void main() {
       expect(result, isNotNull);
       expect(result!.notifications.map((n) => n.eventId), [mention.id]);
     });
+  });
+
+  test('only the mentions the relay woke this phone for are shown', () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final queued = relay.groupMention(room, friend, 'queued');
+    // Named by `p` beside a group, the union passes the hellthread limit:
+    // the relay queued no wake, whatever the phone counts.
+    relay.message(
+      room,
+      friend,
+      'everyone',
+      extraMentions: List.generate(19, (_) => nostr.Keys.generate().public),
+      extraTags: [
+        ['g', 'team'],
+      ],
+    );
+    final unqueued = relay.groupMention(room, friend, 'not queued');
+    relay.queued = {queued.id};
+
+    final result = await fixture.wake(timeouts: _timeouts);
+
+    expect(result.notifications.map((n) => n.eventId), [queued.id]);
+    // Every candidate went to eligibility under the lease's address.
+    final asked = relay.eligibilityRequests.single;
+    expect(asked['installation_id'], FakePushRelay.eligibilityInstallation);
+    expect(asked['event_ids'], hasLength(3));
+    // The others stay unclaimed, so a later wake can still show them once
+    // the relay has queued them.
+    relay.queued = {queued.id, unqueued.id};
+    final next = await fixture.wake(timeouts: _timeouts);
+    expect(next.notifications.map((n) => n.eventId), [unqueued.id]);
+  });
+
+  test(
+    'a mention near the hellthread limit shows when the relay queued it',
+    () async {
+      final relay = fixture.addCommunity()..groupsOptIn = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      // 20 named besides me: over the literal limit with me, within the
+      // relay's union decision, which eligibility carries.
+      final crowded = relay.message(
+        room,
+        friend,
+        'crowded',
+        mention: relay.me,
+        extraMentions: List.generate(20, (_) => nostr.Keys.generate().public),
+      );
+
+      final result = await fixture.wake(timeouts: _timeouts);
+
+      expect(result.notifications.map((n) => n.eventId), [crowded.id]);
+    },
+  );
+
+  test('a failed eligibility check fails the community, as on main', () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final group = relay.groupMention(room, friend, 'the team');
+    relay.eligibleResponse = () => http.Response('busy', 503);
+
+    final result = await fixture.wake(timeouts: _timeouts);
+
+    expect(result.notifications, isEmpty);
+    expect(result.failedCommunityIds, [relay.communityId]);
+    relay.eligibleResponse = null;
+    final next = await fixture.wake(timeouts: _timeouts);
+    expect(next.notifications.map((n) => n.eventId), [group.id]);
   });
 
   test('a wake that joins a run in progress still gets the read', () async {

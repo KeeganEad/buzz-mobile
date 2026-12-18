@@ -323,7 +323,18 @@ class BuzzPushLeasePublication {
     required this.expiration,
     required this.plaintext,
   });
+
+  /// Whether the relay took the skip-aware (v2) lease, which opts into
+  /// preview eligibility, rather than the v1 fallback.
+  bool get skipAware =>
+      (jsonDecode(plaintext) as Map<String, dynamic>)['skip_aware'] == true;
 }
+
+/// Whether a lease for [descriptor]'s relay opts into group push. The phone
+/// can only explain a group wake through preview eligibility, so it opts in
+/// only where the relay advertises both.
+bool buzzPushLeaseWantsGroups(BuzzPushLeaseDescriptor descriptor) =>
+    descriptor.pushGroups && descriptor.supportsEligibility;
 
 typedef BuzzPushLeaseSubmit =
     Future<NostrEvent> Function({
@@ -394,7 +405,12 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
       'generation': effectiveLeaseGeneration,
       'active': true,
       'subscriptions': [
-        for (final subscription in subscriptions) subscription.toJson(),
+        for (final subscription in subscriptions)
+          // Group push needs eligibility: a v1 lease never opts into it.
+          if (aware)
+            subscription.toJson()
+          else
+            subscription.toJson()..remove('groups'),
       ],
     };
     final plaintext = jsonEncode(plaintextMap);
@@ -462,6 +478,7 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLeaseThroughRelay({
   required String memberPubkey,
   required List<BuzzPushSubscription> subscriptions,
   required SignedEventRelay relay,
+  bool eligibilityReady = false,
   DateTime Function() now = DateTime.now,
 }) => publishBuzzDevPushLease(
   grant: grant,
@@ -472,6 +489,7 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLeaseThroughRelay({
   memberPubkey: memberPubkey,
   subscriptions: subscriptions,
   submit: relay.submit,
+  eligibilityReady: eligibilityReady,
   now: now,
 );
 

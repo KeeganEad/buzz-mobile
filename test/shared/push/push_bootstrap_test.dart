@@ -387,6 +387,7 @@ void main() {
           keyId: 'relay-v1',
           pubkey: _hex('b'),
           pushGroups: groups,
+          eligibility: true,
         ),
         subscriptions: const [],
       );
@@ -499,7 +500,9 @@ BuzzPushLeaseDescriptor _descriptor({
   String hGrammar = 'uuid-v4-lowercase',
   String? relayMetadataPubkey,
   bool pushGroups = false,
+  bool eligibility = false,
 }) => BuzzPushLeaseDescriptor(
+  advertisesEligibility: eligibility,
   origin: 'wss://relay.example',
   hGrammar: hGrammar,
   executorKeyId: keyId,

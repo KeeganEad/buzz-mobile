@@ -204,6 +204,13 @@ class BuzzPushSubscription {
 bool buzzPushLeaseOptsIntoGroups(List<BuzzPushSubscription> subscriptions) =>
     subscriptions.isNotEmpty && subscriptions.every((s) => s.groups);
 
+/// Whether a wake recovers group mentions for a community in [state]: its
+/// accepted lease opted into group push and into preview eligibility, which
+/// decides which of them the relay actually woke this phone for.
+bool buzzPushRecoversGroupMentions(BuzzPushLeaseSubscriptionState state) =>
+    state.eligibilityInstallationId != null &&
+    buzzPushLeaseOptsIntoGroups(state.authoritative);
+
 /// Desired and relay-accepted lease subscriptions are intentionally separate.
 /// Keeping both sets makes relay rejection or expiry detectable instead of
 /// assuming the desired lease was accepted unchanged.

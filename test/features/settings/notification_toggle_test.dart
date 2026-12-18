@@ -85,7 +85,8 @@ void main() {
         ),
       ];
       var discoveries = 0;
-      // One run's relay takes group push; the others' don't.
+      // One run's relay takes group push with preview eligibility; the
+      // others' don't.
       final groups = outcome == 'accepted';
       final session = _Connected();
       apnsDeviceToken.value = 'test-apns-token';
@@ -211,7 +212,12 @@ void main() {
             myPubkeyProvider.overrideWithValue(nostr.Keys('1' * 64).public),
             buzzPushDescriptorFetcherProvider.overrideWithValue((_) async {
               discoveries++;
-              return groups ? _groupsDescriptor : _descriptor;
+              return switch (outcome) {
+                'accepted' => _groupsDescriptor,
+                // Group push without preview eligibility is not opted into.
+                'scaled' => _groupsOnlyDescriptor,
+                _ => _descriptor,
+              };
             }),
             diagnosticReporterProvider.overrideWithValue(reports),
             appLifecycleProvider.overrideWith(_Lifecycle.new),
@@ -262,6 +268,17 @@ void main() {
         for (final subscription in subscriptions)
           {...subscription.toJson(), if (groups) 'groups': true},
       ]);
+      // Group push comes with the preview eligibility opt-in.
+      expect(session.leases.single['v'], groups ? 2 : 1);
+      expect(session.leases.single['skip_aware'], groups ? isTrue : isNull);
+      expect(
+        container
+            .read(activeCommunityProvider)
+            .value!
+            .pushSubscriptionState
+            .eligibilityInstallationId,
+        groups ? 'd' * 32 : isNull,
+      );
       expect(
         buzzPushLeaseOptsIntoGroups(
           container
@@ -639,6 +656,20 @@ final _descriptor = BuzzPushLeaseDescriptor(
 );
 
 final _groupsDescriptor = BuzzPushLeaseDescriptor(
+  origin: 'wss://relay.example',
+  executorKeyId: 'relay-v1',
+  executorPubkey: nostr.Keys('2' * 64).public,
+  advertisesEligibility: true,
+  pushGroups: true,
+  transport: 'apns',
+  maxLeaseTtlSeconds: 3600,
+  maxContentLength: 4096,
+  maxPlaintextLength: 4096,
+  maxEndpointLength: 2048,
+  maxStringLength: 512,
+);
+
+final _groupsOnlyDescriptor = BuzzPushLeaseDescriptor(
   origin: 'wss://relay.example',
   executorKeyId: 'relay-v1',
   executorPubkey: nostr.Keys('2' * 64).public,

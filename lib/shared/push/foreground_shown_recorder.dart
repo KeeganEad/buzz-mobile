@@ -43,6 +43,7 @@ class ForegroundShownRecorder {
     required this.communityId,
     required this.myPubkey,
     required this.subscriptions,
+    this.groups = false,
     required bool Function() isForeground,
     required Future<ShownMessageStore> Function() openStore,
     required this.reporter,
@@ -53,7 +54,10 @@ class ForegroundShownRecorder {
   final String myPubkey;
   final List<BuzzPushSubscription> subscriptions;
   final DiagnosticReporter reporter;
-  late final _groups = buzzPushLeaseOptsIntoGroups(subscriptions);
+
+  /// Whether the community's wakes recover group mentions
+  /// ([buzzPushRecoversGroupMentions]), and so match as they do.
+  final bool groups;
   final bool Function() _isForeground;
   final Future<ShownMessageStore> Function() _openStore;
 
@@ -91,11 +95,11 @@ class ForegroundShownRecorder {
     // wake matches as if it tagged me with `p`. Any `g` is taken as one of my
     // groups: recording a message the wake would never show costs nothing.
     final mentioned =
-        _groups && event.tags.any((t) => t.length > 1 && t[0] == 'g');
+        groups && event.tags.any((t) => t.length > 1 && t[0] == 'g');
     if (!subscriptions.any(
       (s) => mentioned
           ? pushSubscriptionMatchesMentioning(s, event, myPubkey.toLowerCase())
-          : pushSubscriptionMatches(s, event),
+          : pushSubscriptionMatches(s, event, countPTags: !groups),
     )) {
       return;
     }
@@ -163,6 +167,7 @@ final foregroundShownRecorderProvider = Provider.autoDispose<void>((ref) {
     communityId: community.id,
     myPubkey: myPubkey,
     subscriptions: subscriptions,
+    groups: buzzPushRecoversGroupMentions(community.pushSubscriptionState),
     // Read at each delivery: the provider outlives the foreground by turns.
     isForeground: () => ref.read(appForegroundProvider),
     openStore: ref.watch(shownMessageStoreOpenerProvider),

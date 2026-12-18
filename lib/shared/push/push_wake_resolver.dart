@@ -18,7 +18,7 @@ import '../relay/relay_session.dart' show buildNip98AuthHeader;
 import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
-import 'push_subscription.dart' show buzzPushLeaseOptsIntoGroups;
+import 'push_subscription.dart' show buzzPushRecoversGroupMentions;
 import 'push_wake_avatars.dart';
 import 'push_wake_eligibility.dart';
 import 'shown_message_store.dart';
@@ -669,10 +669,12 @@ Future<void> _resolveCommunity(
   // A lease that opted into group push is woken for mentions of a group I'm
   // in, which name no `p`, so no subscription's fetch finds them. They come
   // from a read of mentions of me, made alongside the fetch from the same
-  // [since]. A read that fails, is refused or is slow is no events, so the
-  // wake goes on as it would without it.
+  // [since], and preview eligibility below keeps only those the relay woke
+  // this phone for. A read that fails, is refused or is slow is no events, so
+  // the wake goes on as it would without it.
+  final groups = buzzPushRecoversGroupMentions(community.pushSubscriptionState);
   Future<List<NostrEvent>> fetchMentions() async {
-    if (!buzzPushLeaseOptsIntoGroups(subscriptions)) return const [];
+    if (!groups) return const [];
     try {
       return await query([
         pushWakeMentionsFilter(mine, since),
@@ -694,13 +696,15 @@ Future<void> _resolveCommunity(
     for (final event in [...fetch.events, ...mentions]) event.id: event,
   }.values) {
     if (event.pubkey.toLowerCase() == mine) continue;
-    // A mention of me matches as the relay matched it, with me `p`-tagged.
+    // A mention of me matches as a `p` mention does. With group push the
+    // relay's count of each group's members decides the hellthread limit,
+    // and eligibility carries it.
     final mentioned = mentionIds.contains(event.id);
     final matching = [
       for (final subscription in subscriptions)
         if (mentioned
             ? pushSubscriptionMatchesMentioning(subscription, event, mine)
-            : pushSubscriptionMatches(subscription, event))
+            : pushSubscriptionMatches(subscription, event, countPTags: !groups))
           subscription,
     ];
     // Verify last, so events this wake discards cost no signature check.

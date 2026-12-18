@@ -4,6 +4,7 @@ import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/push/foreground_shown_recorder.dart';
+import 'package:buzz/shared/push/push_subscription.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
@@ -44,6 +45,9 @@ void main() {
     communityId: relay.communityId,
     myPubkey: relay.me.pubkey,
     subscriptions: relay.community.pushSubscriptionState.authoritative,
+    groups: buzzPushRecoversGroupMentions(
+      relay.community.pushSubscriptionState,
+    ),
     isForeground: isForeground ?? () => true,
     openStore: openStore ?? () async => fixture.openStore(),
     reporter: reporter,

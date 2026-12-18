@@ -21,27 +21,33 @@ bool pushFilterMatches(BuzzPushFilter filter, NostrEvent event) {
 /// Whether a subscription, with its ignore filters and hellthread
 /// suppression, selects [event]. This is a port of
 /// `PushLeaseMatcher.matches` in `BuzzPushKit`.
+///
+/// Without [countPTags] the hellthread limit is left to the relay, as for a
+/// lease opted into group push: the relay counts each group's members, which
+/// the phone cannot, and preview eligibility carries its decision.
 bool pushSubscriptionMatches(
   BuzzPushSubscription subscription,
-  NostrEvent event,
-) {
+  NostrEvent event, {
+  bool countPTags = true,
+}) {
   if (!pushFilterMatches(subscription.filter, event)) return false;
   if (subscription.ignore.any((ignore) => pushFilterMatches(ignore, event))) {
     return false;
   }
+  if (!countPTags) return true;
   final maximum = subscription.suppress?.pTagsMax;
   if (maximum != null && _tagCount(event, 'p') > maximum) return false;
   return true;
 }
 
-/// Whether [subscription] selects [event] as the relay's group matcher would
-/// for [reader] (`buzz-push-groups`): it counts each member of a group the
-/// event mentions as `p`-tagged, under the same filters, ignore filters
-/// (mutes, my own messages) and `p_tags_max`. So [event] is matched as if it
-/// also tagged [reader] with `p`. The relay counts every member the group
-/// adds; the phone only knows itself, so its count can only be lower and the
-/// relay's limit already held for the wake. This is a port of
-/// `PushLeaseMatcher.matchesMentioning` in `BuzzPushKit`.
+/// Whether [subscription] selects a mention of [reader] that the relay
+/// returned for a lease opted into group push, which may tag [reader] only
+/// through a group (`g`). It matches as main matches a `p` mention: as if the
+/// event tagged [reader] with `p`, under the subscription's kinds and ignore
+/// filters (my own messages, muted conversations). The hellthread limit is
+/// not counted: preview eligibility carries the relay's count of every
+/// member. This is a port of `PushLeaseMatcher.matchesMentioning` in
+/// `BuzzPushKit`.
 bool pushSubscriptionMatchesMentioning(
   BuzzPushSubscription subscription,
   NostrEvent event,
@@ -62,6 +68,7 @@ bool pushSubscriptionMatchesMentioning(
           content: event.content,
           sig: event.sig,
         ),
+  countPTags: false,
 );
 
 /// A relay-signed workflow message names its owner in

@@ -129,8 +129,25 @@ class FakePushRelay {
   /// subscription carrying `groups`.
   bool groupsOptIn = false;
 
+  /// Whether that lease also opted into preview eligibility, as a relay that
+  /// refused the v2 lease would not record.
+  bool groupsEligibility = true;
+
   /// The groups I'm in, which the relay resolves a mentions read against.
   final myGroups = <String>{'team'};
+
+  /// The lease address an opted-in lease checks preview eligibility under.
+  static final eligibilityInstallation = 'a' * 32;
+
+  /// The events the relay queued a wake for on this installation, which
+  /// preview eligibility returns; null for every event.
+  Set<String>? queued;
+
+  /// Answers preview eligibility with this instead.
+  http.Response Function()? eligibleResponse;
+
+  /// The bodies of the preview eligibility requests made.
+  final eligibilityRequests = <Map<String, dynamic>>[];
 
   /// Withholds mentions answers, already chosen, until completed.
   Completer<void>? mentionsHold;
@@ -186,6 +203,10 @@ class FakePushRelay {
     return state.withAccepted(
       subscriptions: [for (final s in desired) s.withGroups()],
       generation: 1,
+      // Group push comes with preview eligibility.
+      eligibilityInstallationId: groupsEligibility
+          ? eligibilityInstallation
+          : null,
     );
   }
 
@@ -295,6 +316,11 @@ class FakePushRelay {
     if (unreachable || queries.length >= (unreachableAfter ?? 1 << 30)) {
       throw const SocketException('connection refused');
     }
+    if (request.method == 'POST' &&
+        request.url.path == '/buzz/v1/push/eligible' &&
+        request.headers['Authorization'] != null) {
+      return _eligible(jsonDecode(request.body) as Map<String, dynamic>);
+    }
     if (request.method != 'POST' ||
         request.url.path != '/query' ||
         request.headers['Authorization'] == null) {
@@ -345,6 +371,30 @@ class FakePushRelay {
       ['g', group],
     ],
   );
+
+  /// The relay's preview eligibility (`POST /buzz/v1/push/eligible`): the
+  /// candidates, in order, that it queued a wake for on this installation.
+  http.Response _eligible(Map<String, dynamic> body) {
+    eligibilityRequests.add(body);
+    final response = eligibleResponse;
+    if (response != null) return response();
+    final ids = (body['event_ids'] as List).cast<String>();
+    if (body['installation_id'] != eligibilityInstallation ||
+        ids.isEmpty ||
+        ids.length > 64) {
+      return http.Response('bad request', 400);
+    }
+    return http.Response(
+      jsonEncode({
+        'eligible_event_ids': [
+          for (final id in ids)
+            if (queued?.contains(id) ?? true) id,
+        ],
+      }),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+  }
 
   static bool _isMentionsRead(Map<String, dynamic> filter) =>
       (filter['#t'] as List?)?.contains('buzz:mentions-groups') ?? false;
