@@ -683,30 +683,33 @@ void main() {
       expect(find.text('Settings'), findsOneWidget);
     });
 
-    testWidgets('recovery entry rejects ordinary nostrpair codes', (
-      tester,
-    ) async {
-      final notifier = _RecordingPairingNotifier();
-      await tester.pumpWidget(
-        WidgetHelpers.testable(
-          overrides: [pairingProvider.overrideWith(() => notifier)],
-          child: const PairingPage(
-            addingCommunity: true,
-            identityRecoveryOnly: true,
+    for (final code in [
+      'nostrpair://ordinary',
+      'nostrpair://desktop?mode=recover&extra=%FF',
+    ]) {
+      testWidgets('recovery entry rejects $code', (tester) async {
+        final notifier = _RecordingPairingNotifier();
+        await tester.pumpWidget(
+          WidgetHelpers.testable(
+            overrides: [pairingProvider.overrideWith(() => notifier)],
+            child: const PairingPage(
+              addingCommunity: true,
+              identityRecoveryOnly: true,
+            ),
           ),
-        ),
-      );
+        );
 
-      await _expandPairingCode(tester);
-      await tester.enterText(find.byType(TextField), 'nostrpair://ordinary');
-      await tester.ensureVisible(find.text('Connect'));
-      await tester.pump();
-      await tester.tap(find.text('Connect'));
-      await tester.pump();
+        await _expandPairingCode(tester);
+        await tester.enterText(find.byType(TextField), code);
+        await tester.ensureVisible(find.text('Connect'));
+        await tester.pump();
+        await tester.tap(find.text('Connect'));
+        await tester.pump();
 
-      expect(find.text('Scan a desktop recovery code.'), findsOneWidget);
-      expect(notifier.pairedCodes, isEmpty);
-    });
+        expect(find.text('Scan a desktop recovery code.'), findsOneWidget);
+        expect(notifier.pairedCodes, isEmpty);
+      });
+    }
 
     testWidgets('recovery entry accepts mode=recover codes', (tester) async {
       final notifier = _RecordingPairingNotifier();

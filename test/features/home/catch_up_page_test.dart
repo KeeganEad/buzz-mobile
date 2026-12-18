@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui show Tristate;
+
+import 'package:duo_kit/duo_kit.dart';
+import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
+import 'package:buzz/shared/widgets/profile_workspace.dart';
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/main.dart' show buildRootProviderScope;
@@ -329,9 +335,11 @@ Future<void> _openHome(
       ],
       child: MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
-        builder: iosMetricsHost
-            ? (context, child) => IosNavigationMetricsHost(child: child!)
-            : null,
+        builder: (context, child) => ProfileWorkspace(
+          child: iosMetricsHost
+              ? IosNavigationMetricsHost(child: child!)
+              : child!,
+        ),
         home: pane == null
             ? page
             : ConversationPaneScope(
@@ -3065,6 +3073,25 @@ void main() {
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets('a short DM fills the Updates column on Duo in portrait', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    await _openHome(tester, includeDm: true, viewer: root, inbox: const []);
+    final card = find.ancestor(
+      of: find.text('DM with Honey'),
+      matching: find.byType(Card),
+    );
+    final bounds = tester.getRect(card);
+    final feed = tester.getRect(find.byType(CustomScrollView).first);
+    expect(bounds.left, feed.left + 4);
+    expect(bounds.right, feed.right - 4);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('rotating the open Duo keeps Home scrolled', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(951, 669);
@@ -3102,6 +3129,157 @@ void main() {
     expect(position().pixels, 150);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  Future<void> tapDuoUpdate(WidgetTester tester, String text) async {
+    final message = find.text(text);
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    final card = find.ancestor(of: message, matching: find.byType(Card));
+    expect(card, findsOneWidget);
+    expect(
+      tester.getSize(card).width,
+      tester.getSize(find.byType(CustomScrollView).first).width - 8,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('Reply')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.byTooltip('React with emoji')),
+      findsNothing,
+    );
+    await tester.tap(message);
+  }
+
+  testWidgets('Duo Activity uses the standard read action on the open thread', (
+    tester,
+  ) async {
+    final pane = await _openDuoInbox(tester, page: const ActivityPage());
+    final row = find.byKey(const ValueKey('inbox-row-reply'));
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(pane.selectedId, 'reply');
+    expect(
+      find.byKey(const ValueKey('activity-selection-reply')),
+      findsOneWidget,
+    );
+    final scope = ProviderScope.containerOf(tester.element(row), listen: false);
+    expect(scope.read(readStateProvider).contexts, isEmpty);
+    await tester.drag(row, const Offset(-320, 0));
+    await tester.pumpAndSettle();
+    expect(scope.read(readStateProvider).contexts, {
+      threadContextKey(root): 100,
+    });
+    expect(
+      tester.getTopLeft(row).dy,
+      greaterThan(
+        tester.getTopLeft(find.byKey(const ValueKey('inbox-row-mention'))).dy,
+      ),
+    );
+    expect(pane.selectedId, 'reply');
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final (text, id) in [
+    ('Which frame?', 'mention'),
+    ('Update in Walkthrough prep', 'Walkthrough prep'),
+    ('Keep the wide shot.', 'reply'),
+    ('See all replies', 'reply'),
+  ]) {
+    testWidgets('Duo Summary opens $text beside its cards', (tester) async {
+      final pane = await _openDuoInbox(tester);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+        listen: false,
+      );
+      final entry = scope
+          .read(homeVisibleFeedProvider)
+          .singleWhere((e) => e.messageId == id);
+      final card = find.byKey(ValueKey(('card-body', entry.id)));
+      await tapDuoUpdate(tester, text);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(pane.selectedId, id);
+      if (text == 'See all replies') {
+        final page = tester.widget<ChannelDetailPage>(
+          find.byType(ChannelDetailPage),
+        );
+        expect(page.initialMessageId, root);
+        expect(page.initialThreadRootId, root);
+      }
+      expect(tester.testTextInput.isVisible, isFalse);
+      final list = tester.getRect(find.byType(CatchUpPage));
+      expect(list.width, 375);
+      expect(
+        tester.getRect(find.byType(ChannelDetailPage)).left,
+        greaterThanOrEqualTo(list.right),
+      );
+      expect(
+        find.byKey(const ValueKey('conversation-backdrop-fade')),
+        findsNothing,
+      );
+      expect(
+        tester.getSemantics(card).flagsCollection.isSelected,
+        ui.Tristate.isTrue,
+      );
+      final shape =
+          tester
+                  .widget<Card>(
+                    find.descendant(of: card, matching: find.byType(Card)),
+                  )
+                  .shape!
+              as RoundedRectangleBorder;
+      expect(shape.side.width, 2);
+      await tester.drag(card, const Offset(-320, 0));
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(pane.selectedId, id);
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets('Duo covers staged work with a centered Updates conversation', (
+    tester,
+  ) async {
+    final pane = await _openDuoInbox(tester, showPlaceholder: true);
+    pane.open(
+      'Walkthrough prep',
+      (_) => HookBuilder(
+        builder: (context) {
+          usePinPopGuard(context, () => true, lostWhenCovered: () => false);
+          return const Scaffold(body: Text('Staged composer'));
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Select a conversation'), findsOneWidget);
+    final card = find.byKey(
+      const ValueKey(('card-body', 'source:Walkthrough prep')),
+    );
+    expect(
+      tester.getSemantics(card).flagsCollection.isSelected,
+      ui.Tristate.isFalse,
+    );
+    await tapDuoUpdate(tester, 'Update in Walkthrough prep');
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('conversation-backdrop-fade')),
+      findsOneWidget,
+    );
+    expect(pane.selectedId, 'Walkthrough prep');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(pane.holdsWork, isTrue);
+    expect(
+      find.byKey(const ValueKey('conversation-backdrop-fade')),
+      findsNothing,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('Home opens a chat in the same centered Duo column', (
     tester,
   ) async {
@@ -3116,26 +3294,7 @@ void main() {
       timeline: const [],
     );
     final feed = tester.getRect(find.byType(CustomScrollView).first);
-    final card = find.ancestor(
-      of: find.text('Update in Walkthrough prep'),
-      matching: find.byType(Card),
-    );
-    final reply = find.descendant(of: card, matching: find.text('Reply'));
-    await tester.scrollUntilVisible(
-      reply,
-      260,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
-    await tester.pumpAndSettle();
-    final button = tester.widget<TextButton>(
-      find.ancestor(of: reply, matching: find.byType(TextButton)).first,
-    );
-    expect(
-      button.style!.backgroundColor!.resolve({}),
-      AppTheme.light().colorScheme.surfaceContainerHighest,
-    );
-    await tester.tap(reply);
+    await tapDuoUpdate(tester, 'Update in Walkthrough prep');
     await tester.pump();
     final fade = find.byKey(const ValueKey('conversation-backdrop-fade'));
     double opacity() => tester.widget<Opacity>(fade).opacity;
@@ -3169,6 +3328,59 @@ void main() {
           .color,
       AppTheme.light().scaffoldBackgroundColor,
     );
+    // UIKit resizes the surface before a swipe makes the conversation
+    // current. Verify the actual controls before any unrelated resize.
+    const bridge = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final restored = Completer<bool>();
+    late int id;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      id = (call.arguments as Map)['id'] as int;
+      if (call.method == 'dismiss') return restored.future;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+    final closed = showNativeProfileSheet<void>(
+      context: tester.element(chatPage),
+      centered: true,
+      builder: (_) => const Text('Profile'),
+      fallback: () async {},
+    );
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(540, 621);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding();
+    await tester.pumpAndSettle();
+    await messenger.handlePlatformMessage(
+      bridge.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('dismissed', {'id': id}),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    void expectCentered() {
+      expect(
+        tester
+            .getRect(
+              find
+                  .descendant(of: chatPage, matching: find.byType(ComposeBar))
+                  .first,
+            )
+            .width,
+        499,
+      );
+      expect(tester.getCenter(back), const Offset(907, 140));
+    }
+
+    expectCentered();
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      right: 76,
+    );
+    restored.complete(false);
+    await tester.pumpAndSettle();
+    await closed;
+    expectCentered();
     // A thread the chat opens stays in its column, and Back returns to it.
     final column = CenteredConversationRoute.ofFirstPage(
       tester.element(chatPage),
@@ -3213,13 +3425,7 @@ void main() {
 
     // A thread whose root loads late opens only once nothing covers the chat,
     // and replaces the chat so Back returns straight to Home.
-    final threadReply = find.descendant(
-      of: find.ancestor(
-        of: find.text('Keep the wide shot.'),
-        matching: find.byType(Card),
-      ),
-      matching: find.text('Reply'),
-    );
+    final threadReply = find.text('Keep the wide shot.');
     await tester.scrollUntilVisible(
       threadReply,
       260,
@@ -3227,7 +3433,9 @@ void main() {
     );
     await Scrollable.ensureVisible(tester.element(threadReply), alignment: .5);
     await tester.pumpAndSettle();
-    await tester.tap(threadReply);
+    await tester.longPress(threadReply);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply').hitTestable().last);
     await tester.pumpAndSettle();
     final app = Navigator.of(tester.element(chatPage), rootNavigator: true);
     app.push(
@@ -3351,12 +3559,15 @@ void main() {
       260,
       scrollable: find.byType(Scrollable).first,
     );
-    final reply = tester.getRect(
-      find.descendant(
-        of: card,
-        matching: find.widgetWithText(TextButton, 'Reply'),
-      ),
+    final button = find.descendant(
+      of: card,
+      matching: find.widgetWithText(TextButton, 'Reply'),
     );
+    expect(
+      tester.widget<TextButton>(button).style!.backgroundColor!.resolve({}),
+      AppTheme.light().colorScheme.surfaceContainerHighest,
+    );
+    final reply = tester.getRect(button);
     final emoji = tester.getRect(
       find.descendant(of: card, matching: find.byTooltip('React with emoji')),
     );
@@ -3371,10 +3582,6 @@ void main() {
       card,
       250,
       scrollable: find.byType(Scrollable).first,
-    );
-    final button = find.descendant(
-      of: card,
-      matching: find.widgetWithText(TextButton, 'Reply'),
     );
     final label = find.descendant(of: button, matching: find.text('Reply'));
     expect(tester.getSize(button).height, greaterThan(reply.height));
@@ -4135,4 +4342,33 @@ void main() {
       },
     );
   }
+}
+
+Future<ConversationPaneController> _openDuoInbox(
+  WidgetTester tester, {
+  bool showPlaceholder = false,
+  Widget page = const CatchUpPage(segmentControl: SizedBox(height: 48)),
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(951, 669);
+  tester.view.viewPadding = const FakeViewPadding(right: 76);
+  tester.view.padding = tester.view.viewPadding;
+  addTearDown(tester.view.reset);
+  final pane = ConversationPaneController();
+  addTearDown(pane.dispose);
+  await _openHome(
+    tester,
+    page: Builder(
+      builder: (context) => AdaptiveConversationPane(
+        strip: FoldGeometry.of(context).strip,
+        showPlaceholder: showPlaceholder,
+        controller: pane,
+        preferredListWidth: 375,
+        listToolbarSlots: 1,
+        list: page,
+      ),
+    ),
+    timeline: const [],
+  );
+  return pane;
 }

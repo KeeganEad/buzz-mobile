@@ -17,6 +17,7 @@ public struct PushLeaseCommunity: Codable, Equatable, Sendable {
   public let pubkey: String?
   /// Identity of this local sign-in, renewed after account removal.
   public var notificationSessionID: String?
+  public var eligibilityInstallationId: String?
   public let policies: [PushResolutionPolicy]
 
   public init(

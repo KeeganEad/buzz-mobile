@@ -963,13 +963,16 @@ void main() {
       );
       addTearDown(container.dispose);
       final cache = container.read(userCacheProvider.notifier);
-      // One more key than the links hold, so the oldest is no longer linked.
-      cache.requestLinked([for (var i = 0; i <= 1000; i++) 'k$i']);
+      // Only the newest 1000 keys remain eligible for the live retry.
+      String key(int i) => i.toRadixString(16).padLeft(64, '0');
+      cache.requestLinked([for (var i = 0; i < 4000; i++) key(i)]);
       await session.firstRequest.future;
 
       first.completeError('timeout');
       await session.secondRequest.future;
-      expect(session.requestedFilter?.authors?.first, 'k1');
+      expect(session.requestedFilter?.authors, [
+        for (var i = 3000; i < 4000; i++) key(i),
+      ]);
       // A preload queued behind the retry rides the next batch alone.
       final later = cache.preload(['z']);
       second.completeError('timeout');

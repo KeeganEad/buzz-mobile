@@ -458,6 +458,7 @@ class _ProtectedAuth extends HostedRelayAuth {
   @override
   Future<Map<String, String>> headers(
     RelayConfig config, {
+    bool Function()? isCurrentSocket,
     bool background = false,
     bool fresh = false,
     bool Function()? canSend,

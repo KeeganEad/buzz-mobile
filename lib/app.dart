@@ -51,7 +51,6 @@ import 'features/profile/user_status_provider.dart';
 import 'features/profile/profile_edit_page.dart';
 import 'features/profile/profile_text_editor.dart';
 import 'features/settings/settings_page.dart';
-import 'features/settings/theme_picker_page.dart';
 import 'shared/auth/auth.dart';
 import 'shared/background_refresh/background_refresh_provider.dart';
 import 'shared/deeplink/pending_deep_link_provider.dart';
@@ -65,6 +64,7 @@ import 'shared/widgets/buzz_loading_indicator.dart';
 import 'shared/read_state/failed_clear_notice.dart';
 import 'shared/widgets/buzz_toast_host.dart';
 import 'shared/widgets/covered_route_keyboard_insets.dart';
+import 'shared/widgets/profile_workspace.dart';
 
 const _starterChannelNamespace = '3ce33bea-8f09-5f1b-9c85-8a7d2659e6b0';
 
@@ -530,7 +530,6 @@ class App extends HookConsumerWidget {
                     : null,
                 settingsPageBuilder: _buildSettingsPage,
                 communityInvitePageBuilder: (_) => const CommunityInvitePage(),
-                communityAppearancePageBuilder: (_) => const ThemePickerPage(),
               ),
             ),
           ),
@@ -592,7 +591,9 @@ class App extends HookConsumerWidget {
                         excluding: pairedCommunity != null,
                         child: AbsorbPointer(
                           absorbing: pairedCommunity != null,
-                          child: child ?? const SizedBox.shrink(),
+                          child: ProfileWorkspace(
+                            child: child ?? const SizedBox.shrink(),
+                          ),
                         ),
                       ),
                       // Cover the navigator while onboarding is removed and the

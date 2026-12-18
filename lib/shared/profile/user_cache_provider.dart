@@ -260,6 +260,16 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   void requestLinked(Iterable<String> pubkeys) =>
       _requestLinked(pubkeys, background: false);
 
+  /// An explicit profile opening can supersede a recent miss while keeping
+  /// the normal retry budget and coalescing.
+  Future<bool> refreshMissingProfiles(List<String> pubkeys) {
+    for (final key in pubkeys) {
+      _absentSince.remove(key.toLowerCase());
+    }
+    requestLinked(pubkeys);
+    return preload(pubkeys);
+  }
+
   /// [requestLinked] for lookups nobody is waiting on: the keys are asked
   /// for only while no other lookup is pending or on the wire, on a flight
   /// of their own, and a later foreground lookup of one asks for it at once
@@ -288,10 +298,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (keys.isEmpty) return;
     _linkedUnanswered.addAll(keys);
     // Bounded like the absent answers: the oldest unanswered key goes first.
-    if (_linkedUnanswered.length > _maxAbsent) {
-      while (_linkedUnanswered.length > _maxAbsent) {
-        _linkedUnanswered.remove(_linkedUnanswered.first);
-      }
+    final overflow = _linkedUnanswered.length - _maxAbsent;
+    if (overflow > 0) {
+      // Snapshot the oldest keys once instead of rescanning deleted slots.
+      _linkedUnanswered.removeAll(_linkedUnanswered.take(overflow).toList());
       _background.retainAll(_linkedUnanswered);
     }
     if (background) {

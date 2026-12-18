@@ -394,7 +394,15 @@ final channelDetailsProvider =
         ref.read(channelsProvider.notifier).forgetDirectoryChannel(channelId);
         throw Exception('Channel not found: $channelId');
       }
-      final details = channelDetailsFromEvent(events.first);
+      // An answer that isn't this channel's metadata (another channel's, or
+      // another kind) is neither shown nor cached as its manager.
+      final event = events
+          .where((event) => isChannelMetadataFor(event, channelId))
+          .firstOrNull;
+      if (event == null) {
+        throw StateError('No metadata for channel $channelId in the answer');
+      }
+      final details = channelDetailsFromEvent(event);
       if (keepsMembershipAuthority(details.channelType, details.labels)) {
         authorities.accept(channelId, (
           authority: details.membershipAuthority,

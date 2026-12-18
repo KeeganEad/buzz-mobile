@@ -74,6 +74,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private let retryLock = NSRecursiveLock()
   private var isCancelled = false
   private var retrySessions: [URLSession] = []
+  private var eligibilityTasks: [UUID: URLSessionDataTask] = [:]
+  private var eligibilityDeadline: DispatchTime?
+  var eligibilityBudget: TimeInterval = 4
   private let loadCommunitiesData: () -> Data?
   private let loadPrivateKey: (String) -> String?
   private let assertionLock = NSLock()
@@ -130,7 +133,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       let newestFirst = candidates.sorted {
         $0.0.createdAt == $1.0.createdAt ? $0.0.id < $1.0.id : $0.0.createdAt > $1.0.createdAt
       }
-      guard let newest = self.firstUnpresented(newestFirst, communities: communities) else {
+      guard !newestFirst.isEmpty, self.canClaim(),
+        let newest = self.firstUnpresented(newestFirst, communities: communities),
+        self.canClaim()
+      else {
         completion(nil)
         return
       }
@@ -139,6 +145,13 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       self.assertionLock.unlock()
       self.resolvePresentation(event: newest.0, community: newest.1, completion: completion)
     }
+  }
+
+  // Expiry must not wait for the cache lock, Keychain or disk access.
+  private func canClaim() -> Bool {
+    retryLock.lock()
+    defer { retryLock.unlock() }
+    return !isCancelled
   }
 
   /// The push doesn't say which event it is for, so take the newest message not yet
@@ -161,7 +174,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       // community with nothing shown yet can't surface its old messages.
       return try notificationCache.claimFirstUnpresented(
         candidates.map { (event: $0.candidate.0, scope: $0.scope) },
-        scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:))
+        scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+        canClaim: canClaim
       ).map { candidates[$0].candidate }
     } catch {
       // Unusable storage must not hide new messages; it can only fail to dedupe them.
@@ -172,7 +186,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
 
   private func matchingPrivateKey(for community: PushLeaseCommunity) -> String? {
     guard let scope = BuzzNotificationCacheScope(community: community),
-      loadCommunities().contains(where: { BuzzNotificationCacheScope(community: $0) == scope })
+      loadCommunities().contains(where: {
+        BuzzNotificationCacheScope(community: $0) == scope
+          && $0.eligibilityInstallationId == community.eligibilityInstallationId
+      })
     else { return nil }
     return accountPrivateKey(for: community)
   }
@@ -225,16 +242,21 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         completion([], assertion)
         return
       }
-      completion(
-        Self.messages(
-          events: events.filter { event in
-            event.hasValidIDAndSignature()
-              && community.policies.contains { policy in
-                PushLeaseMatcher.matches(event: event, policy: policy)
-              }
-          },
-          community: community
-        ), assertion)
+      let candidates = Self.messages(
+        events: events.filter { event in
+          event.hasValidIDAndSignature()
+            && community.policies.contains { policy in
+              PushLeaseMatcher.matches(event: event, policy: policy)
+            }
+        },
+        community: community
+      )
+      guard let installation = community.eligibilityInstallationId else {
+        completion(candidates, assertion)
+        return
+      }
+      self.eligible(candidates, installation: installation, community: community,
+        relayURL: relayURL, privateKey: privateKey, assertion: assertion, completion: completion)
     }
   }
 
@@ -298,8 +320,85 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     isCancelled = true
     let sessions = retrySessions
     retrySessions = []
+    let transfers = Array(eligibilityTasks.values)
+    eligibilityTasks.removeAll()
     retryLock.unlock()
+    transfers.forEach { $0.cancel() }
     sessions.forEach { $0.invalidateAndCancel() }
+  }
+
+  // Filter before claiming anything. Never fall back to the locally newest
+  // message when the installation requires a relay decision.
+  private func eligible(
+    _ messages: [VerifiedNostrEvent], installation: String, community: PushLeaseCommunity,
+    relayURL: URL, privateKey: String, assertion: BuzzRelayAssertion?,
+    completion: @escaping ([VerifiedNostrEvent], BuzzRelayAssertion?) -> Void
+  ) {
+    var seen = Set<String>()
+    let unique = messages.filter { seen.insert($0.id).inserted }
+    guard !unique.isEmpty, installation.utf8.count == 32,
+      installation.allSatisfy({ $0.isHexDigit && !$0.isUppercase }),
+      let url = URL(string: "/buzz/v1/push/eligible", relativeTo: relayURL)
+    else { completion([], assertion); return }
+
+    func batch(_ start: Int, _ allowed: [VerifiedNostrEvent]) {
+      self.retryLock.lock()
+      let cancelled = self.isCancelled
+      self.retryLock.unlock()
+      guard !cancelled, self.matchingPrivateKey(for: community) == privateKey,
+        self.isCurrent(assertion)
+      else { completion([], assertion); return }
+      guard start < unique.count else { completion(allowed, assertion); return }
+      let events = unique.dropFirst(start).prefix(64)
+      let ids = events.map { $0.id }
+      guard let body = try? JSONSerialization.data(withJSONObject: [
+        "installation_id": installation, "event_ids": ids
+      ] as [String: Any]),
+        let auth = try? NostrHTTPAuth.authorizationHeader(
+          url: url, method: "POST", body: body, privateKeyHex: privateKey)
+      else { completion([], assertion); return }
+      var request = URLRequest(url: url)
+      request.httpMethod = "POST"
+      request.httpBody = body
+      request.timeoutInterval = 4
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue(auth, forHTTPHeaderField: "Authorization")
+      request.setValue(assertion?.header, forHTTPHeaderField: "Nostr-Federated-Identity")
+      // A request timeout alone restarts on every chunk. Share one monotonic
+      // deadline across all communities and all batches for this wake.
+      self.retryLock.lock()
+      let deadline = self.eligibilityDeadline ?? (.now() + self.eligibilityBudget)
+      self.eligibilityDeadline = deadline
+      guard !self.isCancelled, DispatchTime.now() < deadline else {
+        self.retryLock.unlock()
+        completion([], assertion)
+        return
+      }
+      let id = UUID()
+      let task = BuzzNotificationDownload.start(request: request, configuration: self.session.configuration,
+        maximumBytes: 8192, requiredStatus: 200) { result in
+        self.retryLock.lock()
+        self.eligibilityTasks.removeValue(forKey: id)
+        let current = !self.isCancelled && DispatchTime.now() < deadline
+        self.retryLock.unlock()
+        guard current else { completion([], assertion); return }
+        struct Verdict: Decodable { let eligible_event_ids: [String] }
+        guard case .success(let data) = result,
+          let verdict = try? JSONDecoder().decode(Verdict.self, from: data)
+        else { completion([], assertion); return }
+        let accepted = Set(verdict.eligible_event_ids)
+        let selected = events.filter { accepted.contains($0.id) }
+        guard selected.map({ $0.id }) == verdict.eligible_event_ids else {
+          completion([], assertion)
+          return
+        }
+        batch(start + events.count, allowed + selected)
+      }
+      self.eligibilityTasks[id] = task
+      self.retryLock.unlock()
+      DispatchQueue.global().asyncAfter(deadline: deadline) { [weak task] in task?.cancel() }
+    }
+    batch(0, [])
   }
 
   private func send(

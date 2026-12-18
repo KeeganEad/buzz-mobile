@@ -10,11 +10,8 @@ import os.log
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
-  /// The app's one root Flutter engine. It starts when the process launches, so
-  /// Dart runs even when iOS launches the app with no scene, for example to
-  /// deliver a notification action. The scene's view controller attaches to it.
-  /// It stops when that scene disconnects, and `ensureEngine()` starts a new
-  /// one for the next scene or for background work that arrives first.
+  /// Shared by the scene and background actions. Whichever needs Dart first
+  /// starts it, and disconnecting the scene tears it down.
   private var flutterEngine: FlutterEngine?
   private var nativeMessagePresentationCoordinator: NativeMessagePresentationCoordinator?
   private var mediaUploadChannel: FlutterMethodChannel?
@@ -91,15 +88,13 @@ import os.log
     // iOS requires every background task handler to be registered before
     // launch finishes.
     backgroundRefresh.register()
-    // The engine and its plugins come before super, which forwards the launch
-    // to the plugins registered so far.
-    ensureEngine()
+    // Starting Flutter before a window scene connects can stall frame delivery
+    // on an unfolded iPhone Duo. Let makeFlutterViewController start the engine
+    // during scene connection. Quick sends and notification actions can still
+    // start it directly when iOS launches us without a scene.
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  /// The running engine, started first if none is: at launch, when a scene
-  /// connects after the last one's engine stopped, and for work that arrives
-  /// with no scene in between, such as a notification action.
   @discardableResult
   func ensureEngine() -> FlutterEngine {
     if let flutterEngine { return flutterEngine }
@@ -111,10 +106,8 @@ import os.log
     return engine
   }
 
-  /// Stops the engine when its scene disconnects, as the scene's own engine
-  /// stopped before the app started one at launch. Dart work still running
-  /// ends with it. A pending age check, quick send calls and a background
-  /// refresh Dart was running fail now, held
+  /// Stops the engine when its scene disconnects. Dart work still running
+  /// ends with it. Pending age checks, quick sends and refreshes fail now. Held
   /// notification replies end at their deadline, and updates for Dart wait
   /// for the next engine.
   func discardEngine() {
@@ -768,11 +761,12 @@ import os.log
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    // The scene that ran the engine may have disconnected since launch.
-    ensureEngine()
-    if notificationReplyBridge.handle(response, center: center, completion: completionHandler) {
+    if notificationReplyBridge.handle(
+      response, center: center, startEngine: { self.ensureEngine() }, completion: completionHandler
+    ) {
       return
     }
+    ensureEngine()
     BuzzPushNotificationResponseCoordinator.handle(
       actionIdentifier: response.actionIdentifier,
       userInfo: response.notification.request.content.userInfo,

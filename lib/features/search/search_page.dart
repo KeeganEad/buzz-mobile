@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/top_edge_fade.dart';
 
 import 'dart:async';
@@ -24,6 +25,7 @@ import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/buzz_search_field.dart';
 import '../../shared/widgets/filter_chip_bar.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/concentric_sheet_surface.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/message_author_meta.dart';
@@ -93,13 +95,20 @@ class SearchPage extends HookConsumerWidget {
     final searchSurfaceColor = navigationSearchSurface(context);
     final searchPrimaryColor = navigationPrimaryForeground(context);
     final searchPlaceholderColor = navigationSecondaryForeground(context);
+    final toolbar = DuoToolbarScope.maybeOf(context);
+    final hasStrip = toolbar?.strip != null;
     final phoneTab = nativeIos && embedded;
     const controlSize = 44.0;
     final fieldHeight = buzzSearchPageFieldHeight(
       context,
       minimum: phoneTab ? controlSize : Grid.xl,
     );
-    final filtersHeight = nativeIos
+    final portraitInsets = phoneTab && !hasStrip
+        ? duoPortraitSearchInsets(context, fieldHeight)
+        : null;
+    final filtersHeight = phoneTab && hasStrip
+        ? topLevelFilterRowHeight(context)
+        : nativeIos
         ? FilterChipBar.slidingFilterHeight(context) + Grid.half * 2
         : _searchHeaderFiltersHeight(context);
 
@@ -145,16 +154,13 @@ class SearchPage extends HookConsumerWidget {
       ref.read(searchProvider.notifier).search(query);
     }
 
-    final toolbar = DuoToolbarScope.maybeOf(context);
-    final hasStrip = toolbar?.strip != null;
     final compactDuo = hasStrip && isCompactDuoWindow(context);
     final expandedIos =
         nativeIos &&
         usesConversationPanes(
           context,
           strip: toolbar?.strip,
-          windowSize:
-              View.of(context).physicalSize / View.of(context).devicePixelRatio,
+          windowSize: ProfileWorkspace.windowSizeOf(context),
         );
     return DuoToolbarPortal(
       strip: toolbar?.strip,
@@ -175,14 +181,16 @@ class SearchPage extends HookConsumerWidget {
         body: SafeArea(
           left: !hasStrip,
           right: !hasStrip,
-          top: !hasStrip,
+          top: !hasStrip && portraitInsets == null,
           bottom: false,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               NavigationBackdrop(
-                active: hasStrip,
-                suppressNativeView: !hasStrip,
+                // Embedded results scroll below the field, so there is
+                // nothing behind this header to blur.
+                active: hasStrip && !embedded,
+                suppressNativeView: !hasStrip || embedded,
                 child: Padding(
                   padding: EdgeInsets.only(
                     top: hasStrip ? MediaQuery.paddingOf(context).top : 0,
@@ -193,18 +201,26 @@ class SearchPage extends HookConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          Grid.gutter,
-                          phoneTab
-                              ? (kToolbarHeight - controlSize) / 2
-                              : expandedIos
-                              ? Grid.twelve
-                              : compactDuo
-                              ? Grid.xs
-                              : Grid.half,
-                          Grid.gutter,
-                          phoneTab ? Grid.xs : Grid.xxs,
-                        ),
+                        padding:
+                            portraitInsets ??
+                            EdgeInsets.fromLTRB(
+                              Grid.gutter,
+                              phoneTab && hasStrip
+                                  ? duoSearchFieldTop(context, fieldHeight)
+                                  : phoneTab
+                                  ? (kToolbarHeight - controlSize) / 2
+                                  : expandedIos
+                                  ? Grid.twelve
+                                  : compactDuo
+                                  ? Grid.xs
+                                  : Grid.half,
+                              Grid.gutter,
+                              phoneTab && hasStrip
+                                  ? phoneFilterTopGap
+                                  : phoneTab
+                                  ? Grid.xs
+                                  : Grid.xxs,
+                            ),
                         child: Row(
                           children: [
                             if (!embedded && !hasStrip) ...[

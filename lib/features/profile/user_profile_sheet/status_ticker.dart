@@ -1,37 +1,47 @@
 part of '../user_profile_sheet.dart';
 
 class _StatusTicker extends HookConsumerWidget {
-  const _StatusTicker({required this.text, required this.tags});
+  const _StatusTicker({
+    required this.newMentions,
+    required this.text,
+    required this.tags,
+  });
   final List<List<String>> tags;
+  final List<String> Function(Set<String>) newMentions;
   final String text;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final keys = tags
-        .where(
-          (tag) =>
-              tag.length >= 2 && (tag.first == 'p' || tag.first == 'mention'),
-        )
-        .map((tag) => tag[1].toLowerCase())
-        .toSet();
+    final keys = <String>{};
+    var hasMentionTags = false;
+    for (final tag in tags) {
+      if (tag.isEmpty || (tag.first != 'p' && tag.first != 'mention')) continue;
+      hasMentionTags = true;
+      if (tag.length >= 2 && isHexPubkey(tag[1])) {
+        keys.add(tag[1].toLowerCase());
+      }
+    }
     final cache = ref.watch(userCacheProvider);
     final names = {for (final key in keys) key: ?cache[key]?.displayName};
     final agents = <String>{};
-    if (keys.isEmpty) {
+    if (!hasMentionTags) {
       for (final handle in statusHandles(text)) {
         final match = ref.watch(statusMentionProvider(handle));
-        if (match == null) continue;
+        if (match == null || !isHexPubkey(match.pubkey)) continue;
         names[match.pubkey] = handle;
         if (match.isAgent) agents.add(match.pubkey);
       }
     }
-    final resolvedKeys = {...keys, ...names.keys}.join(',');
+    final resolvedKeys = {...keys, ...names.keys};
     useEffect(() {
-      if (resolvedKeys.isNotEmpty) {
-        ref.read(userCacheProvider.notifier).preload(resolvedKeys.split(','));
+      // MessageContent owns linked retries. Preload only on a changed
+      // mention list so fallback cannot enqueue a second refresh.
+      final changed = newMentions(resolvedKeys);
+      if (changed.isNotEmpty) {
+        unawaited(ref.read(userCacheProvider.notifier).preload(changed));
       }
       return null;
-    }, [resolvedKeys]);
+    }, [newMentions, ...resolvedKeys]);
     final reducedMotion = profileReduceMotion(context);
     final line = text.replaceAll(RegExp(r'\s+'), ' ').trim();
     final scroll = useScrollController();

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
+import '../../shared/widgets/ios_navigation_metrics.dart';
 import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
 import '../../shared/widgets/navigation_button_surface.dart';
 
@@ -41,7 +42,8 @@ class MessagesNavigationBar extends HookWidget {
   /// full touch target.
   static const minStretchedWidth = kMinInteractiveDimension * 3 + Grid.half * 2;
 
-  /// The height of the vertical tabs on the iOS Duo rail.
+  /// The vertical tab group and Compose share a width on the iOS Duo rail.
+  static const railWidth = 50.0;
   static const railHeight = 170.0;
 
   const MessagesNavigationBar({
@@ -163,7 +165,7 @@ class MessagesNavigationBar extends HookWidget {
 
     if (vertical && defaultTargetPlatform == TargetPlatform.iOS) {
       return SizedBox(
-        width: 50,
+        width: railWidth,
         height: railHeight,
         child: _IosHomeTabs(
           selected: visibleTab,
@@ -339,6 +341,19 @@ class _IosHomeTabs extends HookWidget {
       final channel = bridge.value;
       if (channel == null) return null;
       channel.setMethodCallHandler((call) async {
+        if (call.method == 'portraitHeaderGeometry' && context.mounted) {
+          if (call.arguments case final List<Object?> args) {
+            IosNavigationMetrics.updatePortraitHeader(context, args);
+          }
+          return;
+        }
+        if (call.method == 'railGeometry' && context.mounted) {
+          IosNavigationMetrics.updateRail(
+            context,
+            call.arguments as Map<Object?, Object?>,
+          );
+          return;
+        }
         if (call.method == 'selected') {
           switch (call.arguments) {
             case 'messages':

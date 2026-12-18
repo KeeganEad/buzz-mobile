@@ -477,8 +477,12 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
   /// Force a reconnect (e.g., returning from background).
   Future<void> reconnect() async {
+    // Pending headers can finish while disconnect yields and schedule a retry.
+    final generation = ++_connectionGeneration;
+    _reconnectTimer?.cancel();
     _socketConnected = false;
     await _socket?.disconnect();
+    if (!_isActiveConnection(generation)) return;
     _reconnectDelayMs = _baseReconnectDelayMs;
     final config = ref.read(relayConfigProvider);
     await _connect(config);
@@ -521,6 +525,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }
 
   void _pauseNow() {
+    // Pending headers can finish after disconnect, before a channel exists.
+    _connectionGeneration++;
     _paused = true;
     _socketConnected = false;
     _resetLiveness();
@@ -606,7 +612,14 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     try {
       final auth = ref.read(hostedRelayAuthProvider);
       if (auth.protects(config)) {
-        socket.headers = await auth.headers(config, fresh: true);
+        socket.headers = await auth.headers(
+          config,
+          fresh: true,
+          isCurrentSocket: () =>
+              !_disposed &&
+              generation == _connectionGeneration &&
+              config.isSameCommunity(ref.read(relayConfigProvider)),
+        );
       }
       if (_disposed || generation != _connectionGeneration) return;
       await socket.connect();
@@ -655,6 +668,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     if (error is RelayAuthRejectedException ||
         (error is AccountFailure && error != AccountFailure.unavailable)) {
       _reconnectTimer?.cancel();
+      ref
+          .read(hostedRelayAuthProvider)
+          .connectionStopped(ref.read(relayConfigProvider));
       state = const SessionState(status: SessionStatus.disconnected);
       return;
     }

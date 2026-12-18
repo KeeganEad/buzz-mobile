@@ -186,6 +186,15 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
+    final strip = DuoToolbarScope.maybeStripOf(context);
+    final splitDuo =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        strip != null &&
+        DuoToolbarScope.besideConversationOf(context);
+    final selectedId = splitDuo
+        ? ConversationPaneScope.maybeOf(context)?.selectedId
+        : null;
+    InboxItem? selectedSolo;
 
     // The current read, whose `complete` says whether a source failed.
     final feed = feedAsync.asData?.value;
@@ -269,6 +278,9 @@ class ActivityPage extends HookConsumerWidget {
         if (events.isEmpty) continue;
         final row = buildInboxItems(events, isDmChannel: isDm).first;
         attentionRows.add(row);
+        if (selectedId != null && group.soloMarks.containsKey(selectedId)) {
+          selectedSolo = row;
+        }
         if (group.soloMarks.isNotEmpty &&
             sender.value == 'Anyone' &&
             !byMention &&
@@ -765,6 +777,10 @@ class ActivityPage extends HookConsumerWidget {
                     channel: channel,
                     currentPubkey: myPk,
                     isDone: read,
+                    selected: splitDuo
+                        ? item == selectedSolo ||
+                              item.groupItems.any((e) => e.id == selectedId)
+                        : null,
                     onTap: () => unawaited(openItem(item)),
                     onMarkRead: () => markItemRead(item),
                     onMarkUnread: () => markItemUnread(item),
@@ -826,7 +842,6 @@ class ActivityPage extends HookConsumerWidget {
     final portraitHeader = measurePortrait
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
         : null;
-    final strip = DuoToolbarScope.maybeStripOf(context);
     final closeInRail =
         showClose &&
         defaultTargetPlatform == TargetPlatform.iOS &&
@@ -880,7 +895,7 @@ class ActivityPage extends HookConsumerWidget {
     );
     if (segmentControl case final control?) {
       final ios = defaultTargetPlatform == TargetPlatform.iOS;
-      final pinnedInbox = usesPinnedInboxToolbar(context);
+      final pinnedInbox = usesPhoneHomeToolbar(context);
       final top = frostedAppBarHeight(context, alignWithStatusRegion: ios);
       final inset = MediaQuery.paddingOf(context).top;
       final toolbar = FrostedAppBar(

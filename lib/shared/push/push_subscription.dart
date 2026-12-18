@@ -187,6 +187,10 @@ class BuzzPushLeaseSubscriptionState {
   /// Monotonic generation of the relay-facing kind-30350 lease.
   final int? acceptedGeneration;
 
+  /// Exact lease d tag for a confirmed skip-aware lease. An ordinary lease
+  /// never sets it, even when a relay advertises support.
+  final String? eligibilityInstallationId;
+
   /// Highest lease generation durably reserved by the client. This advances
   /// before relay publication so a relay commit followed by a local failure
   /// cannot make the next retry reuse a stale generation.
@@ -203,6 +207,7 @@ class BuzzPushLeaseSubscriptionState {
     this.desired = const [],
     this.accepted,
     this.acceptedGeneration,
+    this.eligibilityInstallationId,
     this.generationCursor,
     this.pendingTombstoneGeneration,
   }) : assert(
@@ -217,6 +222,7 @@ class BuzzPushLeaseSubscriptionState {
     required Iterable<BuzzPushSubscription> desired,
     required Iterable<BuzzPushSubscription> acceptedSubscriptions,
     required this.acceptedGeneration,
+    this.eligibilityInstallationId,
     this.generationCursor,
     this.pendingTombstoneGeneration,
   }) : authority = BuzzPushLeaseSubscriptionAuthority.accepted,
@@ -262,6 +268,7 @@ class BuzzPushLeaseSubscriptionState {
           desired: updated,
           accepted: accepted,
           acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
           generationCursor: generationCursor,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -270,6 +277,7 @@ class BuzzPushLeaseSubscriptionState {
           desired: updated,
           acceptedSubscriptions: accepted!,
           acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
           generationCursor: generationCursor,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -279,7 +287,9 @@ class BuzzPushLeaseSubscriptionState {
   BuzzPushLeaseSubscriptionState withAccepted({
     required Iterable<BuzzPushSubscription> subscriptions,
     required int generation,
+    String? eligibilityInstallationId,
   }) => BuzzPushLeaseSubscriptionState.accepted(
+    eligibilityInstallationId: eligibilityInstallationId,
     desired: desired,
     acceptedSubscriptions: subscriptions,
     acceptedGeneration: generation,
@@ -305,6 +315,7 @@ class BuzzPushLeaseSubscriptionState {
           desired: desired,
           accepted: accepted,
           acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
           generationCursor: generation,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -313,6 +324,7 @@ class BuzzPushLeaseSubscriptionState {
           desired: desired,
           acceptedSubscriptions: accepted!,
           acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
           generationCursor: generation,
           pendingTombstoneGeneration: pendingTombstoneGeneration,
         ),
@@ -329,6 +341,7 @@ class BuzzPushLeaseSubscriptionState {
       desired: desired,
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
+      eligibilityInstallationId: eligibilityInstallationId,
       generationCursor: generation,
       pendingTombstoneGeneration: generation,
     );
@@ -345,6 +358,7 @@ class BuzzPushLeaseSubscriptionState {
       desired: desired,
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
+      eligibilityInstallationId: eligibilityInstallationId,
       generationCursor: generation,
       pendingTombstoneGeneration: generation,
     );
@@ -359,6 +373,7 @@ class BuzzPushLeaseSubscriptionState {
       desired: desired,
       accepted: accepted,
       acceptedGeneration: acceptedGeneration,
+      eligibilityInstallationId: eligibilityInstallationId,
       generationCursor: generationCursor,
     );
   }
@@ -380,6 +395,8 @@ class BuzzPushLeaseSubscriptionState {
 
   Map<String, dynamic> toJson() => {
     'authority': authority.name,
+    if (eligibilityInstallationId != null)
+      'eligibilityInstallationId': eligibilityInstallationId,
     'desired': [for (final subscription in desired) subscription.toJson()],
     if (accepted != null)
       'accepted': [for (final subscription in accepted!) subscription.toJson()],
@@ -392,12 +409,15 @@ class BuzzPushLeaseSubscriptionState {
   factory BuzzPushLeaseSubscriptionState.fromJson(Map<String, dynamic> json) {
     _rejectUnknownKeys(json, const {
       'authority',
+      'eligibilityInstallationId',
       'desired',
       'accepted',
       'acceptedGeneration',
       'generationCursor',
       'pendingTombstoneGeneration',
     }, 'push subscription state');
+    final eligibilityInstallationId =
+        json['eligibilityInstallationId'] as String?;
     final authority = json['authority'];
     final desired = _subscriptionList(
       json['desired'],
@@ -441,6 +461,7 @@ class BuzzPushLeaseSubscriptionState {
         desired: desired,
         accepted: accepted,
         acceptedGeneration: acceptedGeneration as int?,
+        eligibilityInstallationId: eligibilityInstallationId,
         generationCursor: generationCursor as int?,
         pendingTombstoneGeneration: pendingTombstoneGeneration as int?,
       ),
@@ -449,6 +470,7 @@ class BuzzPushLeaseSubscriptionState {
           desired: desired,
           acceptedSubscriptions: accepted,
           acceptedGeneration: acceptedGeneration,
+          eligibilityInstallationId: eligibilityInstallationId,
           generationCursor: generationCursor as int?,
           pendingTombstoneGeneration: pendingTombstoneGeneration as int?,
         ),

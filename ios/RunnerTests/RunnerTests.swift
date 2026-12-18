@@ -548,12 +548,14 @@ class RunnerTests: XCTestCase {
     let window = try await keyWindow(showing: parent)
     defer { window.isHidden = true }
     let coordinator = NativeConfirmationDialogCoordinator(messenger: messenger, parentViewController: parent)
+    defer { withExtendedLifetime(coordinator) {} }
     let arguments: [String: Any] = ["title": "Remove community?",
       "message": "Are you sure you want to remove “Alpha”? You can pair with it again later.",
       "confirmLabel": "Remove", "cancelLabel": "Cancel", "dark": false]
     var replies: [Bool] = []
     let completed = expectation(description: "Native confirmation dismissed")
     messenger.invoke("present", arguments: arguments) {
+      XCTAssertNil(parent.presentedViewController, "The reply must follow dismissal")
       if let value = $0 as? Bool { replies.append(value); completed.fulfill() }
     }
     let alert = try XCTUnwrap(parent.presentedViewController as? UIAlertController)
@@ -578,8 +580,9 @@ class RunnerTests: XCTestCase {
     attachment.name = "Native remove community alert"
     attachment.lifetime = .keepAlways
     add(attachment)
-    coordinator.cancel()
-    coordinator.cancel()
+    // Exercise real dismissal without waiting for the simulator's animation clock.
+    coordinator.cancel(animated: false)
+    coordinator.cancel(animated: false)
     let waited = await XCTWaiter().fulfillment(of: [completed], timeout: 10)
     XCTAssertEqual(waited, .completed, """
       No reply: alert dismissing \(alert.isBeingDismissed), still presented \(parent.presentedViewController != nil), \
@@ -1151,6 +1154,37 @@ class RunnerTests: XCTestCase {
       messenger.configure(["title": "Home", "largeTitle": true])
       XCTAssertEqual(material.alpha, 0, "Large-title pages keep their existing scroll treatment")
     }
+  }
+
+  @MainActor
+  func testDuoSetButton() throws {
+    let parent = UIViewController()
+    let window = UIWindow(frame: UIScreen.main.bounds)
+    window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    window.rootViewController = parent
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    let messenger = NavigationTestMessenger()
+    let factory = IosNavigationBarFactory(messenger: messenger, parent: parent)
+    let bar = factory.create(
+      withFrame: CGRect(x: 0, y: 0, width: 498, height: 68),
+      viewIdentifier: 999982,
+      arguments: ["title": "Appearance", "horizontalControls": true])
+    let view = bar.view()
+    parent.view.addSubview(view)
+    messenger.configure(["title": "Appearance", "horizontalControls": true,
+                         "centerTitleInPane": true, "titleInsetRight": 76.0,
+                         "actions": [["id": "0", "label": "Set", "enabled": true]]])
+    view.layoutIfNeeded()
+    let button = try XCTUnwrap(descendants(of: view).compactMap { $0 as? UIButton }
+      .first { $0.currentTitle == "Set" })
+    let frame = button.convert(button.bounds, to: view)
+    XCTAssertTrue(view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 76)).contains(frame))
+    XCTAssertGreaterThanOrEqual(frame.height, 44)
+    let hit = try XCTUnwrap(view.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil) as? UIButton)
+    XCTAssertTrue(hit === button)
+    hit.sendActions(for: .touchUpInside)
+    XCTAssertEqual(messenger.actions, ["0"])
   }
 
   @MainActor

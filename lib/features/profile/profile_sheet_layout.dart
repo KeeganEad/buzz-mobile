@@ -441,16 +441,20 @@ class ProfileSheetLayout extends HookConsumerWidget {
                                   right: 0,
                                   child: Opacity(
                                     opacity: progress,
-                                    child: BuzzSheetHeader(
-                                      leading: SizedBox.square(
-                                        dimension:
-                                            Theme.of(context).platform ==
-                                                TargetPlatform.android
-                                            ? Grid.xl
-                                            : buzzNavigationActionSize,
-                                        child: back,
+                                    child: SafeArea(
+                                      top: false,
+                                      bottom: false,
+                                      child: BuzzSheetHeader(
+                                        leading: SizedBox.square(
+                                          dimension:
+                                              Theme.of(context).platform ==
+                                                  TargetPlatform.android
+                                              ? Grid.xl
+                                              : buzzNavigationActionSize,
+                                          child: back,
+                                        ),
+                                        trailing: const SizedBox.shrink(),
                                       ),
-                                      trailing: const SizedBox.shrink(),
                                     ),
                                   ),
                                 )

@@ -177,20 +177,102 @@ class _ActivitySegments extends HookConsumerWidget {
   }
 }
 
-class _InboxPager extends StatelessWidget {
+/// Keep the detail behind the two sliding lists. It remains stationary even
+/// when a drag is reversed or the selected tab changes during the animation.
+class _InboxPager extends HookWidget {
   const _InboxPager({
+    required this.progress,
+    required this.split,
+    required this.activitySelected,
+    required this.visible,
+    required this.children,
+  });
+
+  final Animation<double> progress;
+  final bool split;
+  final bool activitySelected;
+  final bool visible;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final pane = DuoToolbarScope.maybeOf(context);
+    final strip = pane?.strip;
+    // Hold both the divider and fold inset while another tab resizes.
+    final current = split ? DuoWorkspaceSplit.of(context) : null;
+    final held = useRef(current);
+    if (visible || !split || held.value == null) held.value = current;
+    final listWidth = held.value?.divider;
+    final left = strip?.side == FoldStripSide.left ? strip!.width : 0.0;
+    final right = (held.value?.book?.width ?? 0) / 2;
+    Widget page(int index, Widget child) => AnimatedBuilder(
+      animation: progress,
+      child: child,
+      builder: (context, child) => Offstage(
+        offstage:
+            !(split && index == 1 && activitySelected) &&
+            (index - progress.value).abs() >= 1,
+        child: child,
+      ),
+    );
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          page(1, children[1]),
+          Positioned(
+            left: 0,
+            width: listWidth,
+            right: listWidth == null ? 0 : null,
+            top: 0,
+            bottom: 0,
+            child: page(
+              0,
+              MediaQueryOverride(
+                transform: (media) => listWidth == null
+                    ? media
+                    : media.copyWith(size: Size(listWidth, media.size.height)),
+                child: pane == null
+                    ? children[0]
+                    : DuoToolbarScope(
+                        strip: strip,
+                        active: pane.active,
+                        leadingSlots: pane.leadingSlots,
+                        besideConversation: split || pane.besideConversation,
+                        showsAdjacentConversation:
+                            visible &&
+                            !activitySelected &&
+                            pane.showsAdjacentConversation,
+                        contentInsets: split
+                            ? EdgeInsets.only(left: left, right: right)
+                            : pane.contentInsets,
+                        child: children[0],
+                      ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InboxSlide extends StatelessWidget {
+  const _InboxSlide({
+    required this.index,
     required this.progress,
     required this.activity,
     required this.enabled,
     required this.prepare,
     required this.select,
-    required this.children,
+    required this.child,
   });
+  final int index;
   final AnimationController progress;
   final bool activity, enabled;
   final VoidCallback prepare;
   final ValueChanged<bool> select;
-  final List<Widget> children;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -239,35 +321,129 @@ class _InboxPager extends StatelessWidget {
           child: MediaQueryOverride(
             transform: (media) => media.copyWith(gestureSettings: gestures),
             child: ClipRect(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  for (int i = 0; i < 2; i++)
-                    AnimatedBuilder(
-                      animation: progress,
-                      child: InboxPageOffset(
-                        progress: progress,
-                        index: i,
-                        child: children[i],
-                      ),
-                      builder: (context, child) {
-                        final dx = i - progress.value;
-                        return Offstage(
-                          offstage: dx.abs() >= 1,
-                          // Keep the visible tab labels tappable during a slide.
-                          child: FractionalTranslation(
-                            translation: Offset(sign * dx, 0),
-                            child: ClipRect(child: child),
-                          ),
-                        );
-                      },
-                    ),
-                ],
+              child: AnimatedBuilder(
+                animation: progress,
+                child: InboxPageOffset(
+                  progress: progress,
+                  index: index,
+                  distance: bounds.maxWidth,
+                  child: child,
+                ),
+                builder: (context, child) => FractionalTranslation(
+                  translation: Offset(sign * (index - progress.value), 0),
+                  child: ClipRect(child: child),
+                ),
               ),
             ),
           ),
         ),
       );
     },
+  );
+}
+
+void _settleInbox(
+  AnimationController page,
+  MobileTab tab, {
+  required bool animate,
+}) {
+  final target = tab == MobileTab.activity ? 1.0 : 0.0;
+  if (!animate) {
+    page.value = target;
+  } else {
+    // A full slide takes 220 ms. Shorten the finish after a drag.
+    final remaining = (target - page.value).abs();
+    page.animateTo(
+      target,
+      duration: Duration(
+        milliseconds: math.max(150, (220 * remaining).round()),
+      ),
+      curve: Curves.easeOut,
+    );
+  }
+}
+
+// Activity and Agents end above the floating bar's real top, which grows
+// with the system's bottom inset, not above a fixed reserve.
+// As on the platform, padding is what the keyboard leaves of that inset,
+// so a sheet over a chat sits on the keyboard, not above the bar's room.
+MediaQueryData _bottomRoom(MediaQueryData media, double bottom) =>
+    media.copyWith(
+      padding: media.viewPadding.copyWith(
+        bottom: math.max(0, bottom - media.viewInsets.bottom),
+      ),
+      viewPadding: media.viewPadding.copyWith(bottom: bottom),
+    );
+
+Widget Function(int, Widget) _useInboxSlide(
+  AnimationController page,
+  ValueNotifier<bool> prepared,
+  MobileTab currentTab,
+  bool pagingEnabled,
+  bool Function(MobileTab) switchByGesture,
+  ValueChanged<MobileTab> settle,
+) {
+  final homeSelected = currentTab == MobileTab.home;
+  final activitySelected = currentTab == MobileTab.activity;
+  // Folding can dispose the drag recognizer without an end or cancel.
+  // Restore the selected segment before its compact detail is painted.
+  useEffect(() {
+    if (!pagingEnabled && (homeSelected || activitySelected)) {
+      final target = activitySelected ? 1.0 : 0.0;
+      // A running settle already targets this tab. Let it finish under a chat push.
+      if (!page.isAnimating && page.value != target) page.value = target;
+    }
+    return null;
+  }, [pagingEnabled, homeSelected, activitySelected]);
+  Widget slide(int index, Widget child) => _InboxSlide(
+    index: index,
+    progress: page,
+    activity: activitySelected,
+    enabled: pagingEnabled,
+    prepare: () => prepared.value = true,
+    select: (activity) {
+      final next = activity ? MobileTab.activity : MobileTab.home;
+      if (next == currentTab || !switchByGesture(next)) {
+        settle(currentTab);
+      }
+    },
+    child: child,
+  );
+  return slide;
+}
+
+void _pushSearch(
+  BuildContext context,
+  double? sidebarWidth,
+  bool reducedMotion,
+) {
+  Navigator.of(context).push(
+    BottomUpPageRoute<void>(
+      builder: (_) => CoveredRouteKeyboardInsets(
+        child: AdaptiveConversationDestination(
+          preferredListWidth: sidebarWidth,
+          listToolbarSlots: 1,
+          child: const SearchPage(),
+        ),
+      ),
+      reducedMotion: reducedMotion,
+    ),
+  );
+}
+
+void _pushInbox(
+  BuildContext context,
+  double? sidebarWidth,
+  bool reducedMotion,
+) {
+  Navigator.of(context).push(
+    BottomUpPageRoute<void>(
+      builder: (_) => AdaptiveConversationDestination(
+        preferredListWidth: sidebarWidth,
+        listToolbarSlots: 1,
+        child: ActivityPage(attentionGroups: attentionGroupsProvider),
+      ),
+      reducedMotion: reducedMotion,
+    ),
   );
 }

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 
@@ -273,8 +274,7 @@ class CatchUpPage extends HookConsumerWidget {
     final feedKey = useMemoized(GlobalKey.new);
     final fold = FoldGeometry.of(context);
     final strip = DuoToolbarScope.maybeStripOf(context) ?? fold.strip;
-    final window =
-        View.of(context).physicalSize / View.of(context).devicePixelRatio;
+    final window = ProfileWorkspace.windowSizeOf(context);
     final cover =
         defaultTargetPlatform == TargetPlatform.iOS &&
         strip != null &&
@@ -467,10 +467,12 @@ class CatchUpPage extends HookConsumerWidget {
             ),
           );
     final railOwnsHeader =
-        (defaultTargetPlatform == TargetPlatform.iOS && strip != null) ||
-        fullWidth;
+        fullWidth ||
+        (segmentControl == null &&
+            defaultTargetPlatform == TargetPlatform.iOS &&
+            strip != null);
     final scrollHeader = segmentControl != null && !railOwnsHeader;
-    final pinnedInbox = scrollHeader && usesPinnedInboxToolbar(context);
+    final pinnedInbox = scrollHeader && usesPhoneHomeToolbar(context);
     final toolbar = FrostedAppBar(
       useNativeNavigation: !pinnedInbox,
       prefersSoftTopEdge: pinnedInbox,
@@ -818,8 +820,7 @@ class CatchUpPage extends HookConsumerWidget {
           ),
       ],
     );
-    // The Duo rail carries the header's controls in every pose. One wrapper
-    // for all of them keeps the feed and its scroll across folds.
+    // Standalone feeds keep the centered route.
     if (railOwnsHeader) {
       final themedFeed = dark
           ? feed
@@ -899,7 +900,7 @@ class _HomeVisibility extends InheritedModel<_HomeAspect> {
       (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached);
 }
 
-/// Only this leaf watches visibility. Preserve the rendered child when
+/// Preserve the rendered child when visibility changes and
 /// resubscribing delivers the same value as before the tab switch.
 class _VisibleHomeValue<T> extends HookConsumerWidget {
   const _VisibleHomeValue({

@@ -272,6 +272,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Notifications'));
+      await tester.pumpAndSettle();
       expect(find.text('Notification setup failed'), findsOneWidget);
       expect(
         tester

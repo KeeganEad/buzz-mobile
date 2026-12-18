@@ -22,7 +22,7 @@ class _ProfileNavigationHeader extends StatelessWidget {
               ),
             ),
           ),
-        child,
+        SafeArea(top: false, bottom: false, child: child),
       ],
     );
   }

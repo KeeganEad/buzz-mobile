@@ -66,6 +66,7 @@ final hostedRelayAuthProvider = Provider<HostedRelayAuth>((ref) {
   final auth = HostedRelayAuth(
     ref.watch(builderlabAccountProvider),
     organization: ref.watch(organizationAccountProvider),
+    activeConfig: () => ref.read(relayConfigProvider),
     organizationBackup: ref.watch(organizationKeyBackupProvider),
   );
   ref.onDispose(auth.dispose);
@@ -73,12 +74,21 @@ final hostedRelayAuthProvider = Provider<HostedRelayAuth>((ref) {
 });
 
 /// Each transport owns its client lifetime; configuration and auth are shared.
+/// [canSend] is asked once a request's sign-in headers are ready: false
+/// drops it with [HostedRequestExpired] rather than sending it late.
 final hostedHttpClientFactoryProvider =
-    Provider<http.Client Function({HttpTraffic traffic})>((ref) {
+    Provider<
+      http.Client Function({HttpTraffic traffic, bool Function()? canSend})
+    >((ref) {
       final auth = ref.watch(hostedRelayAuthProvider);
       final config = ref.watch(relayConfigProvider);
-      return ({HttpTraffic traffic = HttpTraffic.api}) =>
-          HostedRelayHttpClient(auth, config, inner: newAppHttpClient(traffic));
+      return ({HttpTraffic traffic = HttpTraffic.api, canSend}) =>
+          HostedRelayHttpClient(
+            auth,
+            config,
+            inner: newAppHttpClient(traffic),
+            canSend: canSend,
+          );
     });
 
 /// The build's one Builderlab session, with a short-lived assertion for the
@@ -90,6 +100,7 @@ class HostedRelayAuth extends ChangeNotifier {
   HostedRelayAuth(
     this.account, {
     this.organization,
+    this.activeConfig,
     this.organizationBackup,
     this.organizationRelay = OrganizationEnvironment.protects,
     this.enabled = configured,
@@ -104,7 +115,19 @@ class HostedRelayAuth extends ChangeNotifier {
            (now == null
                ? _monotonic
                : () => Duration(microseconds: now().microsecondsSinceEpoch)),
-       _discover = discover ?? _fetchRequirement;
+       _discover = discover ?? _fetchRequirement {
+    organization?.subjectChanges.addListener(_organizationChanged);
+  }
+
+  final RelayConfig Function()? activeConfig;
+
+  void _organizationChanged() {
+    if (failure == AccountFailure.denied &&
+        identical(_hintAccount, organization) &&
+        _hintSession?.subject != organization?.account?.subject) {
+      _clearFailure();
+    }
+  }
 
   static final _stopwatch = Stopwatch()..start();
   static Duration _monotonic() => _stopwatch.elapsed;
@@ -150,8 +173,8 @@ class HostedRelayAuth extends ChangeNotifier {
         })
       >{};
   // Per account client, so a stalled issuer never delays an unrelated one.
-  // Waiters share account restoration, but only a recorded issuance for their
-  // own relay and key can fail on their behalf.
+  // A foreground refusal belongs to its login, relay and key even when
+  // another community owns the recovery prompt.
   final _pending =
       <
         BuilderlabAccountClient,
@@ -161,13 +184,10 @@ class HostedRelayAuth extends ChangeNotifier {
           String pubkey,
           bool background,
           List<bool Function()> callers,
+          int login,
         })
       >{};
   bool _disposed = false;
-  // Orders issuance and refusals, so a stale result never replaces a newer
-  // failure for another relay or key.
-  int _sequence = 0;
-  int _failureSequence = 0;
   String? failedRelay;
   String? failedPubkey;
   AccountFailure? failure;
@@ -181,6 +201,8 @@ class HostedRelayAuth extends ChangeNotifier {
   int? _clockHint;
   BuilderlabAccountClient? _hintAccount;
   BuilderlabAccount? _hintSession;
+  int? _failureLogin;
+  bool _needsConnection = false;
 
   /// Issuance attempts per acquisition before a token that arrives with no
   /// local lifetime left is reported instead of retried.
@@ -205,6 +227,16 @@ class HostedRelayAuth extends ChangeNotifier {
     return null;
   }
 
+  // Use the assertion's relay scope for recovery too. A saved URL and an
+  // admission link can differ by a trailing slash while sharing one request.
+  String _relayScope(RelayConfig config) =>
+      Uri.parse(config.wsUrl).replace(path: '').toString();
+
+  bool _matchesFailure(RelayConfig config, String? pubkey) =>
+      failedRelay != null &&
+      failedPubkey == pubkey &&
+      _relayScope(RelayConfig(baseUrl: failedRelay!)) == _relayScope(config);
+
   /// Headers for optional reads, without starting account work or changing
   /// recovery state. Null means protected metadata must wait for active auth.
   Map<String, String>? cachedHeaders(RelayConfig config) {
@@ -217,11 +249,7 @@ class HostedRelayAuth extends ChangeNotifier {
     }
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) return null;
-    final cached =
-        _cached[(
-          relay: Uri.parse(config.wsUrl).replace(path: '').toString(),
-          pubkey: pubkey,
-        )];
+    final cached = _cached[(relay: _relayScope(config), pubkey: pubkey)];
     if (cached == null ||
         !identical(cached.account, client.account) ||
         !cached.receipt.usable(_elapsed(), _now())) {
@@ -267,6 +295,7 @@ class HostedRelayAuth extends ChangeNotifier {
   /// next connect; HTTP requests reuse the latest discovery.
   Future<Map<String, String>> headers(
     RelayConfig config, {
+    bool Function()? isCurrentSocket,
     bool background = false,
     bool fresh = false,
     bool refreshOnly = false,
@@ -275,29 +304,77 @@ class HostedRelayAuth extends ChangeNotifier {
     if (canSend?.call() == false) throw StateError('Relay request expired');
     final client = _accountFor(config);
     if (client == null) return const {};
+    var login = client.relayLogin;
     try {
-      if (_hostedOrigin(config, client) case final origin?
-          when !await _requires(origin, fresh)) {
-        return const {};
+      if (_hostedOrigin(config, client) case final origin?) {
+        if (!await _requires(origin, fresh)) return const {};
+        // Discovery is public. Only the current socket may start authentication
+        // with a first sign-in or uninterrupted renewal that finished meanwhile.
+        if (isCurrentSocket != null) {
+          if (_disposed || !isCurrentSocket()) throw AccountFailure.unavailable;
+          if (client.canReconnectSince(login)) login = client.relayLogin;
+        }
       }
-      return await _headers(
-        config,
-        client,
-        background,
-        canSend ?? () => true,
-        refreshOnly,
-      );
-    } on AccountFailure catch (failure) {
-      // Cleanup still reaches a relay that does not enforce assertions; an
-      // enforcing relay refuses, and the caller's durable retry tries again.
+    } on AccountFailure {
+      // Discovery cannot establish that this relay needs a login.
       if (background) return const {};
-      // Without an organization session, connect as before and let the relay
-      // decide: an enforcing relay refuses, and sign-in is offered.
-      if (failure == AccountFailure.signedOut &&
-          identical(client, organization)) {
-        return const {};
-      }
       rethrow;
+    }
+    for (var retried = false; ; retried = true) {
+      try {
+        return await _headers(
+          config,
+          client,
+          background,
+          canSend ?? () => true,
+          refreshOnly,
+          login,
+        );
+      } on AccountFailure catch (failure) {
+        // Cleanup still reaches a relay that does not enforce assertions; an
+        // enforcing relay refuses, and the caller's durable retry tries again.
+        if (background) return const {};
+        if (!_disposed &&
+            !identical(client, organization) &&
+            login != client.relayLogin) {
+          if (client.canReconnectSince(login)) {
+            // Discard the interrupted acquisition. The same socket can reuse
+            // public discovery once, even if sign-in finished during restore.
+            if (retried || isCurrentSocket == null || !isCurrentSocket()) {
+              throw AccountFailure.unavailable;
+            }
+            login = client.relayLogin;
+            continue;
+          }
+          if (client.account == null) {
+            _record(
+              config,
+              pubkeyFromNsec(config.nsec),
+              AccountFailure.signedOut,
+            );
+            throw AccountFailure.signedOut;
+          }
+          // A cleared session breaks continuity even if sign-in has already
+          // completed. Offer Retry without carrying this key into a new login.
+          if (isCurrentSocket != null && isCurrentSocket()) {
+            final key = pubkeyFromNsec(config.nsec);
+            // Keep a more specific failure already reported by the new session.
+            if (!_matchesFailure(config, key) ||
+                !identical(_hintAccount, client) ||
+                _failureLogin != client.relayLogin) {
+              _record(config, key, AccountFailure.unavailable, account: client);
+            }
+          }
+          throw AccountFailure.denied;
+        }
+        // Without an organization session, connect as before and let the relay
+        // decide: an enforcing relay refuses, and sign-in is offered.
+        if (failure == AccountFailure.signedOut &&
+            identical(client, organization)) {
+          return const {};
+        }
+        rethrow;
+      }
     }
   }
 
@@ -330,8 +407,9 @@ class HostedRelayAuth extends ChangeNotifier {
     bool background,
     bool Function() active,
     bool refreshOnly,
+    int login,
   ) async {
-    final relay = Uri.parse(config.wsUrl).replace(path: '').toString();
+    final relay = _relayScope(config);
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) throw AccountFailure.denied;
     // A key backup belongs to the account. Start it on first ordinary use,
@@ -360,6 +438,10 @@ class HostedRelayAuth extends ChangeNotifier {
 
     while (!_disposed) {
       if (!active()) throw StateError('Relay request expired');
+      // Never retry a previous login's key or take a new login's cached token.
+      if (login != client.relayLogin) {
+        throw AccountFailure.denied;
+      }
       final cached = background
           ? null
           : _cached[(relay: relay, pubkey: pubkey)];
@@ -373,6 +455,7 @@ class HostedRelayAuth extends ChangeNotifier {
         // Only callers that can consume this assertion keep issuance alive.
         if (!background &&
             !pending.background &&
+            pending.login == login &&
             pending.relay == relay &&
             pending.pubkey == pubkey) {
           pending.callers.add(active);
@@ -383,10 +466,9 @@ class HostedRelayAuth extends ChangeNotifier {
           await pending.operation;
         } on AccountFailure {
           if (!pending.background &&
+              pending.login == login &&
               pending.relay == relay &&
-              pending.pubkey == pubkey &&
-              failedRelay == config.baseUrl &&
-              failedPubkey == pubkey) {
+              pending.pubkey == pubkey) {
             rethrow;
           }
         }
@@ -404,6 +486,7 @@ class HostedRelayAuth extends ChangeNotifier {
       _pending[client] = (
         operation: operation,
         callers: callers,
+        login: login,
         relay: relay,
         pubkey: pubkey,
         background: background,
@@ -420,7 +503,6 @@ class HostedRelayAuth extends ChangeNotifier {
     throw AccountFailure.unavailable;
   }
 
-  /// The issued token, or null when the account session changed meanwhile.
   Future<String?> _issue(
     RelayConfig config,
     BuilderlabAccountClient account,
@@ -453,7 +535,7 @@ class HostedRelayAuth extends ChangeNotifier {
     bool Function() active,
     int? Function() clockHint,
   ) async {
-    final started = ++_sequence;
+    final issuingLogin = account.relayLogin;
     try {
       if (account.account == null && await account.restore() == null) {
         if (!active()) return null;
@@ -464,10 +546,13 @@ class HostedRelayAuth extends ChangeNotifier {
         return _token(value, pubkey).token;
       }
       if (!active()) return null;
+      if (issuingLogin != account.relayLogin) throw AccountFailure.denied;
       final session = account.account!;
       final current = await account.currentIdentity(signer: pubkey);
       if (!active()) return null;
-      if (!identical(session, account.account)) throw AccountFailure.denied;
+      if (issuingLogin != account.relayLogin) {
+        throw AccountFailure.denied;
+      }
       final identity = current['identity'];
       if (current['error'] != null) throw AccountFailure.invalidResponse;
       if (identity == null && background) {
@@ -504,6 +589,9 @@ class HostedRelayAuth extends ChangeNotifier {
       for (var attempt = 0; token == null; attempt++) {
         if (!active()) return null;
         if (attempt == _acquireAttempts) throw AccountFailure.unavailable;
+        if (issuingLogin != account.relayLogin) {
+          throw AccountFailure.denied;
+        }
         // Sampled before the request, so time in flight counts against the
         // token's life.
         final requestStart = _elapsed();
@@ -529,8 +617,8 @@ class HostedRelayAuth extends ChangeNotifier {
         if (_disposed) throw AccountFailure.unavailable;
       }
       final remaining = (deadline - receipt).inSeconds;
-      if (!identical(session, account.account)) {
-        return null;
+      if (issuingLogin != account.relayLogin) {
+        throw AccountFailure.denied;
       }
       // A background caller may be removing this community: it must not clear
       // recovery, back up a discarded key or seed the shared cache.
@@ -542,33 +630,34 @@ class HostedRelayAuth extends ChangeNotifier {
       _cached[(relay: relay, pubkey: pubkey)] = (
         token: token,
         receipt: CachedReceipt(receipt, wall, refreshAt - receipt),
-        account: session,
+        account: account.account!,
         backupPending: identical(account, organization),
       );
-      if (_clockHint != null &&
-          failedRelay == config.baseUrl &&
-          failedPubkey == pubkey) {
+      if (_clockHint != null && _matchesFailure(config, pubkey)) {
         _clockHint = null;
         notifyListeners();
       }
-      // Issuance alone cannot prove admission after a relay refusal.
-      if (failure != AccountFailure.denied) connected(config);
+      // A media request can obtain an assertion while the socket is offline.
+      if (!_needsConnection && failure != AccountFailure.denied) {
+        connected(config);
+      }
       return token;
     } on AccountFailure catch (error) {
       if (!active()) return null;
-      // Issuers run in parallel, so a failure that started before another
-      // relay's unresolved failure was recorded must not replace it.
-      final otherScope =
-          failure != null &&
-          (failedRelay != config.baseUrl || failedPubkey != pubkey);
-      if (!background &&
-          !_disposed &&
-          !(otherScope && _failureSequence > started)) {
+      // A browser switch leaves no account until the callback arrives.
+      // Only a session expiry belongs in organization recovery during that gap.
+      final expired =
+          identical(account, organization) &&
+          account.account == null &&
+          error == AccountFailure.signedOut;
+      if (issuingLogin != account.relayLogin && !expired) {
+        throw AccountFailure.denied;
+      }
+      if (!background && !_disposed) {
         _record(
-          config.baseUrl,
+          config,
           pubkey,
           error,
-          started,
           clockHint: error == AccountFailure.denied ? clockHint() : null,
           account: account,
         );
@@ -613,11 +702,31 @@ class HostedRelayAuth extends ChangeNotifier {
     return (token: token, expiry: expiry);
   }
 
+  /// A stopped socket has no scheduled retry. HTTP authentication cannot
+  /// dismiss its recovery prompt, even if a later request changes the error.
+  void connectionStopped(RelayConfig config) {
+    if (!_disposed &&
+        identical(_accountFor(config), account) &&
+        _matchesFailure(config, pubkeyFromNsec(config.nsec))) {
+      _needsConnection = true;
+    }
+  }
+
   /// Clear a scoped failure only after this community actually reconnects.
   void connected(RelayConfig config) {
-    if (_disposed || (failedRelay != null && failedRelay != config.baseUrl)) {
+    if (_disposed ||
+        (failedRelay != null &&
+            !_matchesFailure(config, pubkeyFromNsec(config.nsec)))) {
       return;
     }
+    _clearFailure();
+  }
+
+  void _clearFailure() {
+    _hintAccount = null;
+    _hintSession = null;
+    _failureLogin = null;
+    _needsConnection = false;
     failure = null;
     failedRelay = null;
     failedPubkey = null;
@@ -634,40 +743,55 @@ class HostedRelayAuth extends ChangeNotifier {
     _cached.removeWhere((_, entry) => 'Bearer ${entry.token}' == usedToken);
     if (terminal && !_disposed) {
       _record(
-        config.baseUrl,
+        config,
         pubkeyFromNsec(config.nsec),
         AccountFailure.denied,
-        ++_sequence,
+        account: _accountFor(config),
       );
     }
   }
 
   void _record(
-    String relay,
+    RelayConfig config,
     String? pubkey,
-    AccountFailure error,
-    int sequence, {
+    AccountFailure error, {
     int? clockHint,
     BuilderlabAccountClient? account,
   }) {
-    failedRelay = relay;
+    // An admission probe must fail for its caller without taking over the
+    // active socket's recovery prompt.
+    final active = activeConfig?.call();
+    if (active != null &&
+        (_relayScope(active) != _relayScope(config) ||
+            pubkeyFromNsec(active.nsec) != pubkey)) {
+      return;
+    }
+    if (!_matchesFailure(config, pubkey)) _needsConnection = false;
+    failedRelay = (active ?? config).baseUrl;
     failedPubkey = pubkey;
     failure = error;
-    _failureSequence = sequence;
     _clockHint = clockHint;
     _hintAccount = account;
     _hintSession = account?.account;
+    _failureLogin = account?.relayLogin;
     notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    organization?.subjectChanges.removeListener(_organizationChanged);
     _cached.clear();
     _discovering.clear();
     _required.clear();
     super.dispose();
   }
+}
+
+/// A request dropped before it was sent because its caller no longer
+/// wanted it once the sign-in headers were ready.
+class HostedRequestExpired extends StateError {
+  HostedRequestExpired() : super('Relay request expired');
 }
 
 /// Captures the signing context with the request. Never follows redirects with
@@ -696,9 +820,7 @@ class HostedRelayHttpClient extends http.BaseClient {
         await auth.headers(config, canSend: canSend, refreshOnly: refreshOnly),
       );
     }
-    if (canSend != null && !canSend!()) {
-      throw StateError('Relay request expired');
-    }
+    if (canSend != null && !canSend!()) throw HostedRequestExpired();
     final response = await _inner.send(request);
     if (scoped &&
         (canSend?.call() ?? true) &&
