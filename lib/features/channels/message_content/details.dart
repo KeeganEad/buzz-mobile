@@ -7,6 +7,8 @@ bool isDetailsMessage(List<List<String>> tags) => tags.any(
 const _briefLines = 4;
 // Bound the preview even if the first paragraph has no line breaks.
 const _previewLimit = 1000;
+// A comment can run past the bounded prefix, including across blank lines.
+final _previewComment = RegExp(r'<!--.*?(?:-->|$)', dotAll: true);
 final _leadingHeading = RegExp(r'^(#{1,6})[ \t]+[^\n]+\n\s*');
 
 class _DetailsBody extends HookConsumerWidget {
@@ -96,7 +98,9 @@ class _DetailsBody extends HookConsumerWidget {
     final cut = end < content.length;
     // The preview helper cuts before a link too long to keep intact.
     final prefix = content.substring(0, end).trim();
-    final source = cut && prefix.isEmpty ? 'Link' : prefix;
+    final source = cut && prefix.isEmpty
+        ? 'Link'
+        : prefix.replaceAll(_previewComment, ' ').trim();
     final heading = _leadingHeading.firstMatch(source);
     final body = source.substring(heading?.end ?? 0);
     final split = body.indexOf(RegExp(r'\n[ \t\r]*\n'));
@@ -105,6 +109,9 @@ class _DetailsBody extends HookConsumerWidget {
     // for display without turning them into bindings for plain mentions.
     final title = heading?[0]?.trim();
     final channel = IdentityLinkChannel.of(context);
+    // Like a mounted identity pill, leave retries to the cache. Widening
+    // the preview can still reveal a key for the first time.
+    final requested = useMemoized(() => <String>{}, [channel, id]);
     final titleKeys = channel != null && title != null
         ? messagePreviewIdentityKeys(title, maxLines: 1)
         : const <String>{};
@@ -156,8 +163,9 @@ class _DetailsBody extends HookConsumerWidget {
         if (!expanded && more && linkedPubkeys.isNotEmpty) {
           requestLinkedProfiles(ref, [
             for (final key in linkedPubkeys)
-              if (titleKeys.contains(key) ||
-                  (offsets[key] ?? visible.length) < visible.length)
+              if ((titleKeys.contains(key) ||
+                      (offsets[key] ?? visible.length) < visible.length) &&
+                  requested.add(key))
                 key,
           ]);
         }

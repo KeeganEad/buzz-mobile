@@ -20345,7 +20345,7 @@ void main() {
       final wrapped = 'b' * 64;
       final later = 'c' * 64;
       String link(String key) => '[@Name](nostr:${fullNpub(key)})';
-      final preloaded = <String>{};
+      final preloaded = <String>[];
       await tester.pumpWidget(
         _buildTestable(
           messages: [
@@ -20353,6 +20353,7 @@ void main() {
               id: 'folded-links',
               pubkey: 'alice',
               content:
+                  '<!-- ${link(commented)} -->\nSummary '
                   '${link(visible)} ${'word ' * 60}${link(wrapped)}\n\n${link(later)}',
               createdAt: 1001,
               extraTags: const [
@@ -20382,7 +20383,14 @@ void main() {
       expect(find.byType(MessageMentionPill), findsOneWidget);
       expect(preloaded, contains(drawn));
       expect(preloaded, isNot(anyOf(contains(quoted), contains(commented))));
-      expect(preloaded, contains(visible));
+      expect(find.textContaining('Summary @Name'), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('Summary @Name')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('<!--')), findsNothing);
+      // This cache admits every request, even for a previous miss.
+      addTearDown(tester.view.resetPhysicalSize);
+      tester.view.physicalSize = tester.view.physicalSize * 0.9;
+      await tester.pumpAndSettle();
+      expect(preloaded.where((key) => key == visible), hasLength(1));
       expect(preloaded, isNot(anyOf(contains(wrapped), contains(later))));
       await tester.tap(find.text('Show more'));
       await tester.pumpAndSettle();
