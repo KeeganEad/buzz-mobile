@@ -11,6 +11,16 @@ import 'buzz_navigation_metrics.dart';
 import 'ios_glass_navigation_button.dart';
 import 'native_route_controls.dart';
 
+typedef NavigationProfile = ({
+  String name,
+  String presence,
+  int presenceColor,
+  Uint8List? avatar,
+  VoidCallback? appearance,
+});
+typedef NavigationProfileBuilder =
+    Widget Function(Widget Function(NavigationProfile) child);
+
 /// One icon control's content, for drawing it inside a
 /// [NavigationButtonGroup].
 @immutable
@@ -21,6 +31,7 @@ class NavigationGroupItem {
     required this.semanticLabel,
     required this.onPressed,
     this.overlay,
+    this.profileBuilder,
   });
 
   /// The native glyph on iOS.
@@ -33,6 +44,7 @@ class NavigationGroupItem {
 
   /// Drawn over the glyph without taking taps, such as an unread dot.
   final Widget? overlay;
+  final NavigationProfileBuilder? profileBuilder;
 }
 
 /// A header control that joins the controls beside it in one pill.
@@ -148,21 +160,22 @@ class NavigationButtonGroup extends HookWidget {
     if (!useNativeRouteControlsVisible(context)) {
       return SizedBox(width: width, height: size);
     }
+    final index = items.indexWhere((item) => item.profileBuilder != null);
+    Widget glass([NavigationProfile? profile]) => _IosGlassGroup(
+      key: ValueKey(
+        [for (final item in items) (item.icon, item.semanticLabel)].join(),
+      ),
+      items: items,
+      profile: profile,
+      profileIndex: index,
+    );
     return SizedBox(
       width: width,
       height: size,
       child: Stack(
         children: [
           Positioned.fill(
-            child: _IosGlassGroup(
-              // New icons or labels need a new native view.
-              key: ValueKey(
-                [
-                  for (final item in items) (item.icon, item.semanticLabel),
-                ].join(),
-              ),
-              items: items,
-            ),
+            child: index < 0 ? glass() : items[index].profileBuilder!(glass),
           ),
           for (final (index, item) in items.indexed)
             if (item.overlay case final overlay?)
@@ -182,13 +195,21 @@ class NavigationButtonGroup extends HookWidget {
 /// The native glass group and its channel, mounted only while the header's
 /// native controls are visible.
 class _IosGlassGroup extends HookWidget {
-  const _IosGlassGroup({required this.items, super.key});
+  const _IosGlassGroup({
+    required this.items,
+    required this.profile,
+    required this.profileIndex,
+    super.key,
+  });
+  final NavigationProfile? profile;
+  final int profileIndex;
 
   final List<NavigationGroupItem> items;
 
   @override
   Widget build(BuildContext context) {
     final nativeChannel = useState<MethodChannel?>(null);
+    final profileRef = useRef(profile)..value = profile;
     final itemsRef = useRef(items)..value = items;
     final brightness = context.theme.brightness.name;
     final foreground = context.colors.onSurface.toARGB32();
@@ -198,6 +219,7 @@ class _IosGlassGroup extends HookWidget {
       final channel = nativeChannel.value;
       if (channel == null) return null;
       channel.setMethodCallHandler((call) async {
+        if (call.method == 'appearance') profileRef.value?.appearance?.call();
         if (call.method == 'pressed' && call.arguments is int) {
           final index = call.arguments as int;
           if (index < itemsRef.value.length) {
@@ -212,14 +234,37 @@ class _IosGlassGroup extends HookWidget {
       'brightness': brightness,
       'foregroundColor': foreground,
       'enabled': enabled,
+      if (profile case final data?)
+        'profile': {
+          'index': profileIndex,
+          'name': data.name,
+          'presence': data.presence,
+          'color': data.presenceColor,
+          'appearance': data.appearance != null,
+          'avatar': data.avatar,
+        },
     };
-    useEffect(() {
-      final channel = nativeChannel.value;
-      if (channel != null) {
-        unawaited(channel.invokeMethod<void>('setAppearance', appearance));
-      }
-      return null;
-    }, [nativeChannel.value, brightness, foreground, ...enabled]);
+    useEffect(
+      () {
+        final channel = nativeChannel.value;
+        if (channel != null) {
+          unawaited(channel.invokeMethod<void>('setAppearance', appearance));
+        }
+        return null;
+      },
+      [
+        nativeChannel.value,
+        brightness,
+        foreground,
+        profile?.name,
+        profile?.presence,
+        profile?.presenceColor,
+        profile?.avatar,
+        profile?.appearance != null,
+        profileIndex,
+        ...enabled,
+      ],
+    );
 
     return UiKitView(
       viewType: NavigationButtonGroup.viewType,

@@ -28,21 +28,26 @@ class NativeMessagePresentation {
   }
 
   /// Completes after dismissal so callers can safely open the next surface.
+  /// [onCall] answers other calls from the presented surface while it is
+  /// open, returning null for any it doesn't handle.
   static Future<Map<Object?, Object?>?> present(
     String method,
     Map<String, Object?> arguments, {
     ValueChanged<String>? onReaction,
+    Future<Object?>? Function(MethodCall call)? onCall,
   }) async {
     if (!isSupportedPlatform) return null;
     final requestId =
         arguments['requestId'] as String? ?? 'message-${_nextRequest++}';
-    if (onReaction != null) {
-      _reactionRequest = requestId;
+    final handlesCalls = onReaction != null || onCall != null;
+    if (onReaction != null) _reactionRequest = requestId;
+    if (handlesCalls) {
       channel.setMethodCallHandler((call) async {
+        if (onCall?.call(call) case final pending?) return pending;
         if (call.method == 'toggleReaction') {
           final data = call.arguments as Map;
           if (data['requestId'] == requestId && data['emoji'] is String) {
-            onReaction.call(data['emoji'] as String);
+            onReaction?.call(data['emoji'] as String);
           }
         }
       });
@@ -57,10 +62,12 @@ class NativeMessagePresentation {
     } on PlatformException {
       return null;
     } finally {
-      if (onReaction != null) {
-        if (_reactionRequest == requestId) _reactionRequest = null;
-        channel.setMethodCallHandler(null);
+      // Updates to the open sheet reuse its request ID, so only the call
+      // that opened it lets go of it.
+      if (onReaction != null && _reactionRequest == requestId) {
+        _reactionRequest = null;
       }
+      if (handlesCalls) channel.setMethodCallHandler(null);
     }
   }
 

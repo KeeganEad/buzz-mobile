@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -55,8 +56,7 @@ const double duoHeaderTopClearance = 24;
 bool isCompactDuoWindow(BuildContext context) {
   // Subscribe to resizing even inside a pane whose MediaQuery is narrower.
   MediaQuery.sizeOf(context);
-  final view = View.of(context);
-  return (view.physicalSize / view.devicePixelRatio).shortestSide < 600;
+  return ProfileWorkspace.windowSizeOf(context).shortestSide < 600;
 }
 
 /// Carries window geometry through the independently sized conversation panes.
@@ -183,8 +183,7 @@ class DuoToolbarPortal extends HookConsumerWidget {
         if (strip == null || actions.isEmpty) {
           return const SizedBox.shrink();
         }
-        final windowSize =
-            View.of(context).physicalSize / View.of(context).devicePixelRatio;
+        final windowSize = ProfileWorkspace.windowSizeOf(context);
         final anchor = duoRailAnchor(
           windowSize,
           strip,

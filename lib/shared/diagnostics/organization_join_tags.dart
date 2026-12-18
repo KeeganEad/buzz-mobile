@@ -5,9 +5,8 @@ import '../hosted/organization_join_failure.dart';
 /// Says which step of an organization join failed and why, on a report whose
 /// error is an [OrganizationJoinFailure], and names the member it is about.
 ///
-/// The join runs before its community is active, so no member is set yet:
-/// the report's user is the account's bound key when known, the same form
-/// as every other report's member.
+/// A previous member can still be on the SDK scope during sign-in.
+/// Only the key bound to this attempt can identify the member.
 abstract final class OrganizationJoinTags {
   /// Tag naming the [OrganizationJoinStep].
   static const stepTag = 'join.step';
@@ -25,7 +24,8 @@ abstract final class OrganizationJoinTags {
     if (failure is! OrganizationJoinFailure) return event;
     final step = failure.step.name;
     event.tags = {...?event.tags, stepTag: step, causeTag: failure.cause};
-    if (failure.pubkey case final pubkey?) event.user = SentryUser(id: pubkey);
+    final pubkey = failure.pubkey;
+    event.user = pubkey == null ? null : SentryUser(id: pubkey);
     event.fingerprint = [
       SentryEvent.defaultFingerprint,
       '$stepTag:$step',

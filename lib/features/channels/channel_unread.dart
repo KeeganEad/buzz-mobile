@@ -113,7 +113,8 @@ const _rowUnread = 2;
 const _attention = 4;
 
 /// One channel's highlight flags. Stops reading events once no later event
-/// could change the outcome.
+/// could change the outcome, and looks up read marks only for an event that
+/// could still change it.
 int _channelHighlights({
   required Channel channel,
   required ReadStateState readState,
@@ -143,22 +144,31 @@ int _channelHighlights({
       ? readState.contexts['seen:${channel.id}']
       : null;
   for (final event in observedEvents.values) {
+    // What this event sets if it is unread.
+    var sets = 0;
+    if (!separateAttention || channel.isDm || !event.attention) {
+      sets |= _unread;
+      if (separateAttention &&
+          (channel.isDm || seenAt == null || event.createdAt > seenAt)) {
+        sets |= _rowUnread;
+      }
+    }
+    if (separateAttention && (channel.isDm || event.attention)) {
+      sets |= _attention;
+    }
+    // Finding an event's read time builds its mark keys, so skip it for an
+    // event that could add nothing: after a backlog's first unread post, the
+    // rest of the backlog. The channel mark, already in hand, is among the
+    // marks, so an event it covers is read whatever the others say.
+    if (flags | sets == flags) continue;
+    if (channelReadAt != null && event.createdAt <= channelReadAt) continue;
     final readAt = observedUnreadEventReadAt(
       event,
       channel.id,
       readState.effectiveTimestamp,
     );
     if (readAt != null && event.createdAt <= readAt) continue;
-    if (!separateAttention || channel.isDm || !event.attention) {
-      flags |= _unread;
-      if (separateAttention &&
-          (channel.isDm || seenAt == null || event.createdAt > seenAt)) {
-        flags |= _rowUnread;
-      }
-    }
-    if (separateAttention && (channel.isDm || event.attention)) {
-      flags |= _attention;
-    }
+    flags |= sets;
     if (flags == decided) break;
   }
   return flags;

@@ -1,6 +1,10 @@
+import '../../shared/widgets/agent_artwork_panel.dart';
+import 'profile_sheet_layout.dart';
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../shared/widgets/profile_action_chip.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
@@ -17,14 +21,13 @@ import '../../shared/widgets/buzz_toast.dart';
 import '../../shared/identity_names/identity_names.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/hosted/organization_environment.dart';
+import '../../shared/hosted/hosted_environment.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/utils/string_utils.dart';
 import '../../shared/widgets/avatar_shape.dart';
 import '../../shared/widgets/avatar_image.dart';
-import '../../shared/widgets/agent_artwork_panel.dart';
-import '../../shared/widgets/buzz_sheet_header.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
-import '../../shared/widgets/buzz_action_tile.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../channels/channel.dart';
@@ -32,8 +35,15 @@ import '../channels/channel_detail_page.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/message_content.dart';
 import 'presence_cache_provider.dart';
+import 'set_status_sheet.dart';
+import 'profile_edit_page.dart';
+import 'profile_details.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import 'user_status_cache_provider.dart';
+import 'status_mention.dart';
+
+part 'user_profile_sheet/thought_bubble.dart';
+part 'user_profile_sheet/status_ticker.dart';
 
 /// Show a user profile bottom sheet for the given [pubkey].
 ///
@@ -44,34 +54,130 @@ import 'user_status_cache_provider.dart';
 /// the identity is compared only with itself.
 Future<void> showUserProfileSheet(
   BuildContext context,
-  String pubkey, {
+  String? pubkey, {
+  ProfileLead? initialPerson,
+  bool initiallyExpanded = false,
   ProviderListenable<IdentityNames>? names,
   WidgetBuilder? contextualActions,
+  ProfileDetails details = const ProfileDetails(),
 }) async {
-  final channel = await showBuzzModalBottomSheet<Channel>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: false,
-    builder: (_) => UserProfileSheet(
-      pubkey: pubkey,
-      names: names,
-      contextualActions: contextualActions,
-    ),
-  );
-  if (channel == null || !context.mounted) return;
+  final rootNavigator = Navigator.of(context, rootNavigator: true);
+  ProfileLead? current = initialPerson;
+  var editRequested = false;
+  Channel? channel;
+  do {
+    ProfileLead? next;
+    TransitionRoute<dynamic>? closingRoute;
+    final person = current;
+    final expanded = person != null || initiallyExpanded;
+    // UIKit can reject presentation after the first frame. Keep even a
+    // completed lookup for the Flutter fallback, scoped to this person.
+    final key = (person == null ? pubkey : person.pubkey)?.toLowerCase();
+    Future<String?>? about;
+    final newMentions = _mentionChanges(key);
+    channel = await showBuzzModalBottomSheet<Channel>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: utilitySurfaceThemeData(
+        Theme.of(context),
+      ).scaffoldBackgroundColor,
+      showCloseButton: false,
+      showRailCloseButton: true,
+      detentCorners: true,
+      nativeDuoProfile: true,
+      // ProfileSheetLayout insets the scroll content and paints to every edge.
+      padHorizontal: false,
+      padBottom: defaultTargetPlatform == TargetPlatform.android,
+      initiallyExpanded: expanded,
+      builder: (sheetContext) => UserProfileSheet(
+        pubkey: key,
+        loadProfile: (ref, pk) => about ??= _loadProfile(ref, pk),
+        newMentions: newMentions,
+        rosterName: person?.name,
+        initialAvatarUrl: person?.avatarUrl,
+        sheetControls: true,
+        initiallyExpanded: expanded,
+        details: person == null ? details : const ProfileDetails(),
+        names: person == null ? names : null,
+        contextualActions: person == null ? contextualActions : null,
+        onLead: (lead) {
+          final route = ModalRoute.of(sheetContext);
+          if (next != null || route?.isCurrent != true) return;
+          next = lead;
+          closingRoute = route;
+          Navigator.of(sheetContext).pop();
+        },
+        onEditProfile: () {
+          editRequested = true;
+          Navigator.of(sheetContext).pop();
+        },
+      ),
+    );
+    if (next == null) break;
+    await closingRoute?.completed;
+    if (!context.mounted) return;
+    current = next;
+  } while (true);
+  if (editRequested && rootNavigator.mounted) {
+    await rootNavigator.push(
+      MaterialPageRoute<void>(builder: (_) => const ProfileEditPage()),
+    );
+    return;
+  }
+  final conversation = channel;
+  if (conversation == null || !context.mounted) return;
   if (!mayCoverConversation(context)) return;
   await Navigator.of(context).push(
     ConversationPageRoute<void>(
       builder: (_) => ChannelDetailPage(
-        channel: channel,
+        channel: conversation,
         placement: ChannelRoutePlacement.ordinary,
       ),
     ),
   );
 }
 
+Future<void> _openLead(BuildContext context, ProfileLead lead) =>
+    showUserProfileSheet(context, lead.pubkey, initialPerson: lead);
+
+Future<String?> _loadProfile(WidgetRef ref, String pk) {
+  ref.read(userStatusCacheProvider.notifier).track([pk]);
+  unawaited(ref.read(userCacheProvider.notifier).refreshMissingProfiles([pk]));
+  return ref
+      .read(relaySessionProvider.notifier)
+      .fetchHistory(NostrFilters.profile(pk))
+      .then<String?>((events) {
+        if (events.isEmpty) return null;
+        return ProfileData.fromEvent(events.first).about ?? '';
+      })
+      .catchError((_) => null);
+}
+
+// Fallback repeats the same ordered keys. Any change can expose a new
+// profile for a retained mention, so retry every miss except the subject.
+List<String> Function(Set<String>) _mentionChanges(String? subject) {
+  var previous = <String>[];
+  return (current) {
+    final ordered = current.toList();
+    if (listEquals(previous, ordered)) return const [];
+    previous = ordered;
+    return ordered.where((key) => key != subject).toList();
+  };
+}
+
 class UserProfileSheet extends HookConsumerWidget {
-  final String pubkey;
+  final String? pubkey;
+
+  /// Shared by native presentation and its fallback for one opening.
+  final Future<String?> Function(WidgetRef, String)? loadProfile;
+  final List<String> Function(Set<String>)? newMentions;
+  final String? rosterName;
+  final bool sheetControls, initiallyExpanded;
+  final VoidCallback? onEditProfile;
+  final ValueChanged<ProfileLead>? onLead;
+  final ProfileDetails details;
 
   /// Opens a conversation from an embedded profile without popping its pane.
   final ValueChanged<Channel>? onOpenChannel;
@@ -84,6 +190,7 @@ class UserProfileSheet extends HookConsumerWidget {
 
   /// Agent artwork treatment within the profile sheet.
   final bool agentPresentation;
+  final String? initialAvatarUrl;
   final String? agentSubtitle;
   final Widget? agentSubtitleIcon;
 
@@ -111,10 +218,19 @@ class UserProfileSheet extends HookConsumerWidget {
   const UserProfileSheet({
     super.key,
     required this.pubkey,
+    this.rosterName,
+    this.loadProfile,
+    this.newMentions,
+    this.sheetControls = false,
+    this.initiallyExpanded = false,
+    this.onEditProfile,
+    this.onLead,
+    this.details = const ProfileDetails(),
     this.onOpenChannel,
     this.embedded = false,
     this.contentPadding = EdgeInsets.zero,
     this.agentPresentation = false,
+    this.initialAvatarUrl,
     this.agentSubtitle,
     this.agentSubtitleIcon,
     this.names,
@@ -128,13 +244,17 @@ class UserProfileSheet extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final pk = pubkey.toLowerCase();
+    final pk = pubkey?.toLowerCase();
     final currentPubkey = ref.watch(currentPubkeyProvider);
 
     // Watch cached profile, presence, and user status.
-    final profile =
-        ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
-        ref.read(userCacheProvider.notifier).get(pk);
+    final profile = pk == null
+        ? null
+        : ref.watch(userCacheProvider.select((cache) => cache[pk]));
+    // A name only a background lookup cached still gets its verified name.
+    final users = ref.read(userCacheProvider.notifier);
+    if (pk != null && users.needsSeenTracking(pk)) users.trackSeen([pk]);
+    final effectiveDetails = details.withSharedTimeZone(profile?.timeZone);
     final presenceMap = ref.watch(presentedPresenceProvider);
     final presence = presenceMap[pk];
     final statusCache = ref.watch(userStatusCacheProvider);
@@ -142,50 +262,68 @@ class UserProfileSheet extends HookConsumerWidget {
 
     // Fetch about from the user's kind:0 profile event.
     final aboutFuture = useMemoized(
-      () => ref
-          .read(relaySessionProvider.notifier)
-          .fetchHistory(NostrFilters.profile(pk))
-          .then((events) {
-            if (events.isEmpty) return '';
-            return ProfileData.fromEvent(events.first).about ?? '';
-          })
-          .catchError((_) => ''),
+      () => pk == null ? null : (loadProfile ?? _loadProfile)(ref, pk),
       [pk],
     );
-    final aboutSnapshot = useFuture(aboutFuture);
+    final mentions = useMemoized(() => newMentions ?? _mentionChanges(pk), [
+      pk,
+      newMentions,
+    ]);
+    final aboutSnapshot = useFuture(aboutFuture, preserveState: false);
     final about = aboutSnapshot.data ?? profile?.about ?? '';
 
-    // Ensure presence and status are tracked.
+    // Presence owns a release callback and must follow each mount.
     useEffect(() {
-      final release = ref.read(presenceCacheProvider.notifier).track([pk]);
-      ref.read(userStatusCacheProvider.notifier).track([pk]);
-      ref.read(userCacheProvider.notifier).preload([pk]);
-      return release;
+      if (pk == null) return null;
+      return ref.read(presenceCacheProvider.notifier).track([pk]);
     }, [pk]);
+    final photoOpen = useState(false);
+    final hideHeaderPortrait = useState(false);
+    final photoTransform = useTransformationController(keys: [photoOpen.value]);
+    final swipeStart = useRef<Offset?>(null);
+    final pointers = useMemoized(() => <int>{}, [photoOpen.value]);
+    final portraitKey = useMemoized(GlobalKey.new);
+
+    final isAgent = agentPresentation || profile?.isAgent == true;
     final copied = useState(false);
     final isOpeningDirectMessage = useState(false);
 
     // Canonical npub for the copy action; null when [pubkey] is not a valid
     // identity, in which case the copy tile is disabled — an invalid key is
     // never placed on the clipboard.
-    final npub = fullNpub(pubkey);
+    final relay = Uri.parse(
+      ref.watch(relayConfigProvider.select((c) => c.baseUrl)),
+    );
+    final showPublicKey =
+        !(OrganizationEnvironment.protects(relay) ||
+            HostedEnvironment.requiresAuth(relay.host));
+    final npub = showPublicKey && pk != null ? fullNpub(pk) : null;
 
     // Keep the opening surface's comparison context and qualified identity.
     final opener = names;
-    final displayName =
-        (opener != null ? ref.watch(opener) : watchIdentityNames(ref, {pk}))
-            .labelFor(pk);
-    final verifiedFullName = ref.watch(
-      verifiedProfilesProvider.select((all) => all[pk]?.fullName),
+    final identityNames = pk == null
+        ? null
+        : opener != null
+        ? ref.watch(opener)
+        : watchIdentityNames(ref, {pk}, preloaded: {pk});
+    final displayName = pk == null
+        ? rosterName ?? '?'
+        : identityNames!.labelFor(pk);
+    final verified = ref.watch(
+      verifiedProfilesProvider.select((all) => all[pk]),
     );
     final titleName = agentPresentation
         ? displayName
-        : verifiedFullName ?? displayName;
-    final secondaryName = titleName != displayName ? displayName : null;
-    final avatarUrl = profile?.avatarUrl;
-    final nip05 = profile?.nip05Handle;
+        : verified?.fullName ?? displayName;
+    final avatarUrl = profilePortraitUrl(
+      profile?.avatarUrl,
+      profilePortraitUrl(initialAvatarUrl, effectiveDetails.directoryAvatarUrl),
+    );
+    final nip05 = profile?.nip05Handle?.trim();
     final initial =
-        profile?.initial ?? (pubkey.isNotEmpty ? pubkey[0].toUpperCase() : '?');
+        profile?.initial ??
+        displayName.characters.firstOrNull?.toUpperCase() ??
+        '?';
 
     final copyGeneration = useRef(0);
 
@@ -207,6 +345,13 @@ class UserProfileSheet extends HookConsumerWidget {
 
     Future<void> openDirectMessage() async {
       if (isOpeningDirectMessage.value) return;
+      if (pk == null) {
+        showBuzzToast(
+          context,
+          'No verified Buzz account found for this person',
+        );
+        return;
+      }
       isOpeningDirectMessage.value = true;
       try {
         final channel = await ref
@@ -224,396 +369,370 @@ class UserProfileSheet extends HookConsumerWidget {
       }
     }
 
-    final content = ConstrainedBox(
-      constraints: BoxConstraints(
-        maxHeight: embedded
-            ? double.infinity
-            : MediaQuery.sizeOf(context).height * 0.7,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Flexible(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                Grid.gutter,
-                0,
-                Grid.gutter,
-                MediaQuery.viewInsetsOf(context).bottom,
-              ),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: Grid.xs),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Center the presence chip on the avatar's lower edge.
-                    Padding(
-                      padding: EdgeInsets.only(
-                        bottom: agentPresentation ? 0 : Grid.xl / 2,
-                      ),
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Align(
-                            alignment: Alignment.center,
-                            child: agentPresentation
-                                ? SizedBox(
-                                    width: Grid.xxl * 2,
-                                    child: _ProfileAvatar(
-                                      avatarUrl: avatarUrl,
-                                      initial: initial,
-                                      isAgent: true,
-                                    ),
-                                  )
-                                : FractionallySizedBox(
-                                    widthFactor: 0.5,
-                                    child: _ProfileAvatar(
-                                      avatarUrl: avatarUrl,
-                                      initial: initial,
-                                      isAgent: profile?.isAgent == true,
-                                    ),
-                                  ),
-                          ),
-                          if (!agentPresentation)
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: -(Grid.xl / 2),
-                              child: _ProfilePresenceChip(presence: presence),
-                            ),
-                        ],
-                      ),
-                    ),
-                    SizedBox(height: agentPresentation ? Grid.xs : Grid.half),
-
-                    // Display name — centered, large
-                    Center(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              titleName,
-                              style: agentPresentation
-                                  ? context.textTheme.bodyLarge?.copyWith(
-                                      fontSize: 20,
-                                      height: 1.4,
-                                      letterSpacing: -0.2,
-                                    )
-                                  : context.textTheme.headlineSmall?.copyWith(
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (secondaryName != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: Grid.xxs),
-                        child: Center(
-                          child: Text(
-                            secondaryName,
-                            textAlign: TextAlign.center,
-                            style: context.textTheme.bodySmall?.copyWith(
-                              color: context.colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (!agentPresentation && agentSubtitle != null) ...[
-                      const SizedBox(height: Grid.xxs),
-                      Center(
-                        child: Wrap(
-                          alignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: Grid.half,
-                          children: [
-                            if (agentSubtitleIcon != null)
-                              ExcludeSemantics(
-                                child: IconTheme(
-                                  data: IconThemeData(
-                                    color: context.colors.onSurfaceVariant,
-                                  ),
-                                  child: agentSubtitleIcon!,
-                                ),
-                              ),
-                            Text(
-                              agentSubtitle!,
-                              style: context.textTheme.bodySmall?.copyWith(
-                                color: context.colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                    if (about.trim().isNotEmpty) ...[
-                      const SizedBox(height: Grid.xxs),
-                      SizedBox(
-                        width: double.infinity,
-                        child: Text(
-                          about,
-                          textAlign: TextAlign.center,
-                          style: context.textTheme.bodyMedium?.copyWith(
-                            color: context.colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                    // Keep the current status centered beneath the profile identity.
-                    if (userStatus != null && !userStatus.isEmpty)
-                      SizedBox(
-                        width: double.infinity,
-                        child: Padding(
-                          padding: const EdgeInsets.only(
-                            top: Grid.xxs,
-                            left: Grid.gutter,
-                            right: Grid.gutter,
-                            bottom: Grid.xxs,
-                          ),
-                          child: MessageContent(
-                            content: userStatus.text.isNotEmpty
-                                ? '${userStatus.emoji.isNotEmpty ? '${userStatus.emoji} ' : ''}${userStatus.text}'
-                                : userStatus.emoji,
-                            baseStyle: context.textTheme.bodySmall?.copyWith(
-                              color: context.colors.onSurfaceVariant,
-                            ),
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
-                          ),
-                        ),
-                      ),
-
-                    // NIP-05 handle — centered, secondary
-                    if (nip05 != null && nip05.isNotEmpty) ...[
-                      const SizedBox(height: Grid.half),
-                      Center(
-                        child: Text(
-                          nip05,
-                          style: context.textTheme.bodyMedium?.copyWith(
-                            color: context.colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-
-                    // The 48-point target adds 8 points above the 32-point capsule.
-                    SizedBox(
-                      height: agentPresentation
-                          ? Grid.xxs
-                          : primaryActionsSpacing,
-                    ),
-
-                    if (agentPresentation) ...[
-                      Center(
-                        child: Wrap(
-                          alignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: Grid.xxs,
-                          runSpacing: Grid.xxs,
-                          children: [
-                            if (pk != currentPubkey)
-                              ProfileActionChip(
-                                onPressed: isOpeningDirectMessage.value
-                                    ? null
-                                    : openDirectMessage,
-                                label: isOpeningDirectMessage.value
-                                    ? 'Opening…'
-                                    : 'Message',
-                              ),
-                            if (contextualActions != null)
-                              Builder(builder: contextualActions!),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: Grid.sm),
-                      if (agentIdentity != null)
-                        Builder(builder: agentIdentity!),
-                      AppListCard.sheet(
-                        label: 'Public key',
-                        horizontalPadding: 0,
-                        children: [
-                          Semantics(
-                            button: true,
-                            enabled: npub != null,
-                            label: copied.value
-                                ? 'Copied public key'
-                                : 'Copy public key',
-                            value: npub,
-                            liveRegion: true,
-                            child: Tooltip(
-                              message: 'Copy public key',
-                              excludeFromSemantics: true,
-                              child: InkWell(
-                                onTap: npub == null ? null : copyPublicKey,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(Grid.xs),
-                                  child: ExcludeSemantics(
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            npub ?? 'Public key unavailable',
-                                            style: context.textTheme.bodySmall,
-                                          ),
-                                        ),
-                                        const SizedBox(width: Grid.xs),
-                                        AnimatedSwitcher(
-                                          duration:
-                                              MediaQuery.disableAnimationsOf(
-                                                context,
-                                              )
-                                              ? Duration.zero
-                                              : const Duration(
-                                                  milliseconds: 180,
-                                                ),
-                                          switchInCurve: Curves.easeOutCubic,
-                                          switchOutCurve: Curves.easeInCubic,
-                                          transitionBuilder:
-                                              (child, animation) =>
-                                                  ScaleTransition(
-                                                    scale: animation,
-                                                    child: child,
-                                                  ),
-                                          child: Icon(
-                                            copied.value
-                                                ? BuzzIcons.check
-                                                : BuzzIcons.copy,
-                                            key: ValueKey(copied.value),
-                                            size: 18,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (agentSettings != null)
-                        Builder(builder: agentSettings!),
-                    ] else ...[
-                      Row(
-                        children: [
-                          if (pk != currentPubkey) ...[
-                            Expanded(
-                              child: BuzzActionTile(
-                                icon: isOpeningDirectMessage.value
-                                    ? null
-                                    : BuzzIcons.messageSquare,
-                                label: isOpeningDirectMessage.value
-                                    ? 'Opening…'
-                                    : 'Message',
-                                isLoading: isOpeningDirectMessage.value,
-                                loadingSemanticLabel: 'Opening direct message',
-                                onTap: openDirectMessage,
-                              ),
-                            ),
-                            const SizedBox(width: Grid.twelve),
-                          ],
-                          Expanded(
-                            child: BuzzActionTile(
-                              icon: copied.value
-                                  ? BuzzIcons.check
-                                  : BuzzIcons.key,
-                              label: copied.value
-                                  ? 'Copied'
-                                  : 'Copy public key',
-                              isEnabled: npub != null,
-                              onTap: copyPublicKey,
-                            ),
-                          ),
-                        ],
-                      ),
-                      SizedBox(height: contextualActionsSpacing),
-                      if (contextualActions != null)
-                        Builder(builder: contextualActions!),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (!agentPresentation) return content;
-    return AgentArtworkPanel(
-      imageUrl: avatarUrl,
-      borderRadius: BorderRadius.zero,
-      child: SafeArea(
-        top: false,
-        bottom: false,
-        minimum: contentPadding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            BuzzSheetHeader(leading: headerLeading),
-            Flexible(child: SafeArea(top: false, child: content)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The read-only version of the presence control in Settings. A viewed profile
-/// reflects its owner's availability but does not allow another user to change
-/// it.
-class _ProfilePresenceChip extends StatelessWidget {
-  const _ProfilePresenceChip({required this.presence});
-
-  final String? presence;
-
-  @override
-  Widget build(BuildContext context) {
-    final effectivePresence = switch (presence) {
-      'online' || 'away' || 'offline' => presence,
-      _ => null,
-    };
-    final backgroundColor = switch (effectivePresence) {
-      'online' => context.appColors.success,
-      'away' => context.appColors.warning,
-      _ => context.colors.onSurfaceVariant,
-    };
-    final label = switch (effectivePresence) {
+    final presenceLabel = switch (presence) {
       'online' => 'Online',
       'away' => 'Away',
       'offline' => 'Offline',
       _ => 'Unknown',
     };
+    final hasBadge = ['online', 'away', 'offline'].contains(presence);
+    final status = [
+      if (userStatus != null) userStatus.emoji,
+      if (userStatus != null) userStatus.text,
+    ].where((part) => part.trim().isNotEmpty).join(' ');
+    if (status.isEmpty) mentions(const {});
+    final appTheme = Theme.of(context);
+    final statusFill = appTheme.brightness == Brightness.light
+        ? Colors.white
+        : appTheme.colorScheme.surface;
+    Widget actionChip({
+      required String label,
+      required VoidCallback? onPressed,
+    }) {
+      final sampled = !isAgent && appTheme.platform == TargetPlatform.iOS;
+      final chip = ProfileActionChip(
+        label: label,
+        onPressed: onPressed,
+        sampled: sampled,
+        useThreeButtonWidth: appTheme.platform == TargetPlatform.iOS,
+      );
+      return sampled ? chip : Theme(data: appTheme, child: chip);
+    }
 
-    return Semantics(
-      label: 'Presence: $label',
-      excludeSemantics: true,
-      child: SizedBox(
-        height: Grid.xl,
-        child: Center(
-          child: Material(
-            color: backgroundColor,
-            borderRadius: BorderRadius.circular(Radii.full),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: Grid.xs,
-                vertical: Grid.xxs,
+    final edgeToEdgeRoster =
+        !isAgent && Theme.of(context).platform == TargetPlatform.iOS;
+    return ProfileSheetLayout(
+      avatarUrl: avatarUrl,
+      agent: isAgent,
+      embedded: embedded,
+      sheetControls: sheetControls,
+      initiallyExpanded: initiallyExpanded,
+      leading: headerLeading,
+      contentPadding: contentPadding,
+      status: status.isEmpty
+          ? null
+          : Theme(
+              data: appTheme,
+              child: _ThoughtBubble(
+                newMentions: mentions,
+                text: status,
+                color: statusFill,
+                tags: userStatus!.renderTags,
               ),
-              child: Text(
-                label,
-                style: filterChipTextStyle.copyWith(
-                  color: context.colors.onPrimary,
-                  fontWeight: FontWeight.w500,
+            ),
+      memberActions: !agentPresentation && contextualActions != null
+          ? Builder(builder: contextualActions!)
+          : null,
+      hero: Builder(
+        builder: (context) => Column(
+          children: [
+            SizedBox.square(
+              key: portraitKey,
+              dimension: edgeToEdgeRoster
+                  ? teamPortraitSize
+                  : profilePortraitSize,
+              child: Opacity(
+                opacity: hideHeaderPortrait.value && avatarUrl != null ? 0 : 1,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    ClipPath(
+                      clipper: hasBadge ? _StatusNotch(isAgent) : null,
+                      child: _ProfileAvatar(
+                        avatarUrl: avatarUrl,
+                        initial: initial,
+                        isAgent: isAgent,
+                        onEnlarge: avatarUrl == null
+                            ? null
+                            : () {
+                                hideHeaderPortrait.value = true;
+                                photoOpen.value = true;
+                              },
+                      ),
+                    ),
+                    if (!hasBadge)
+                      Semantics(
+                        label: 'Presence: Unknown',
+                        child: const SizedBox.shrink(),
+                      ),
+                    if (hasBadge)
+                      Positioned(
+                        right: 2,
+                        bottom: 2,
+                        child: Semantics(
+                          label: 'Presence: $presenceLabel',
+                          child: Container(
+                            width: 20,
+                            height: 20,
+                            decoration: ShapeDecoration(
+                              shape: avatarShape(isAgent: isAgent),
+                              color: presence == 'online'
+                                  ? context.appColors.success
+                                  : presence == 'away'
+                                  ? context.appColors.warning
+                                  : context.colors.outline,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (status.isNotEmpty) ...[
+                      for (final dot in [
+                        (left: 5.0, top: -6.0, size: 13.0),
+                        (left: 15.0, top: 7.0, size: 7.0),
+                      ])
+                        Positioned(
+                          left: dot.left,
+                          top: dot.top,
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: statusFill,
+                                shape: BoxShape.circle,
+                              ),
+                              child: SizedBox.square(dimension: dot.size),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ],
                 ),
               ),
             ),
+            const SizedBox(height: 14),
+            Builder(
+              builder: (context) => ProfileSectionLabel(
+                label: titleName,
+                opaqueTitle: !isAgent,
+                center: true,
+                textStyle: Theme.of(context).platform == TargetPlatform.iOS
+                    ? context.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.onSurface,
+                      )
+                    : context.textTheme.titleMedium,
+              ),
+            ),
+            if (isAgent && about.isNotEmpty)
+              ProfileSectionLabel(
+                label: about,
+                center: true,
+                body: true,
+                textStyle: context.textTheme.bodyMedium,
+              ),
+            if (!isAgent &&
+                (effectiveDetails.city != null ||
+                    effectiveDetails.timeZone != null))
+              CompactProfileSummary(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: ProfileHeaderClock(
+                    city: effectiveDetails.city,
+                    zoneName: effectiveDetails.timeZone,
+                  ),
+                ),
+              ),
+            SizedBox(height: edgeToEdgeRoster ? Grid.xs : Grid.xxs),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: Grid.xxs,
+              runSpacing: Grid.xxs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (pk != null && pk == currentPubkey && !isAgent) ...[
+                  actionChip(
+                    label: 'Edit profile',
+                    onPressed:
+                        onEditProfile ??
+                        () => Navigator.of(context, rootNavigator: true).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const ProfileEditPage(),
+                          ),
+                        ),
+                  ),
+                  actionChip(
+                    label: status.isEmpty ? 'Set a status' : 'Update status',
+                    onPressed: () =>
+                        showSetStatusSheet(context, currentStatus: userStatus),
+                  ),
+                ] else if (rosterName != null ||
+                    (pk != null && pk != currentPubkey))
+                  actionChip(
+                    label: isOpeningDirectMessage.value
+                        ? 'Opening…'
+                        : 'Message',
+                    onPressed: isOpeningDirectMessage.value
+                        ? null
+                        : openDirectMessage,
+                  ),
+                if (agentPresentation && contextualActions != null)
+                  Builder(builder: contextualActions!),
+              ],
+            ),
+          ],
+        ),
+      ),
+      body: Builder(
+        builder: (context) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            edgeToEdgeRoster ? 0 : 16,
+            8,
+            edgeToEdgeRoster ? 0 : 16,
+            16,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (isAgent) ...[
+                if (verified != null && verified.username.isNotEmpty)
+                  AppListCard.sheet(
+                    label: 'Username',
+                    children: [Text(verified.username)],
+                  ),
+                if (nip05 != null && nip05.isNotEmpty)
+                  AppListCard.sheet(label: 'NIP-05', children: [Text(nip05)]),
+                if (agentIdentity != null) Builder(builder: agentIdentity!),
+                if (showPublicKey)
+                  AppListCard.sheet(
+                    outlined: true,
+                    label: 'Public key',
+                    horizontalPadding: 0,
+                    children: [
+                      Semantics(
+                        button: true,
+                        enabled: npub != null,
+                        label: copied.value
+                            ? 'Copied public key'
+                            : 'Copy public key',
+                        value: npub,
+                        liveRegion: true,
+                        child: Tooltip(
+                          message: 'Copy public key',
+                          excludeFromSemantics: true,
+                          child: InkWell(
+                            onTap: npub == null ? null : copyPublicKey,
+                            child: Padding(
+                              padding: const EdgeInsets.all(Grid.xs),
+                              child: ExcludeSemantics(
+                                child: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        npub == null
+                                            ? 'Public key unavailable'
+                                            : profilePublicKeyLabel(npub),
+                                        style: context.textTheme.bodySmall,
+                                      ),
+                                    ),
+                                    const SizedBox(width: Grid.xs),
+                                    AnimatedSwitcher(
+                                      duration: profileReduceMotion(context)
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 180),
+                                      switchInCurve: Curves.easeOutCubic,
+                                      switchOutCurve: Curves.easeInCubic,
+                                      transitionBuilder: (child, animation) =>
+                                          ScaleTransition(
+                                            scale: animation,
+                                            child: child,
+                                          ),
+                                      child: Icon(
+                                        copied.value
+                                            ? BuzzIcons.check
+                                            : BuzzIcons.copy,
+                                        key: ValueKey(copied.value),
+                                        size: 18,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                if (agentSettings != null) Builder(builder: agentSettings!),
+              ] else
+                ProfileDetailsCards(
+                  horizontalInset: edgeToEdgeRoster ? 16 : 0,
+                  details: effectiveDetails,
+                  about: about,
+                  ldap: verified?.username,
+                  username: verified?.username,
+                  nip05: nip05,
+                  avatarUrl: avatarUrl,
+                  publicKey: showPublicKey && pk != null
+                      ? npub ?? 'Unavailable'
+                      : null,
+                  onLead: onLead ?? (lead) => _openLead(context, lead),
+                  onCopyKey: npub == null ? null : copyPublicKey,
+                  copied: copied.value,
+                ),
+            ],
           ),
         ),
       ),
+      portraitKey: portraitKey,
+      photoOpen: photoOpen.value && avatarUrl != null,
+      onPhotoBack: () => photoOpen.value = false,
+      onPhotoClosed: () => hideHeaderPortrait.value = false,
+      enlargedPhoto: avatarUrl == null
+          ? null
+          : AvatarClip(
+              key: const ValueKey('enlarged-profile-portrait'),
+              isAgent: isAgent,
+              child: Listener(
+                onPointerDown: (event) {
+                  pointers.add(event.pointer);
+                  swipeStart.value =
+                      pointers.length == 1 &&
+                          photoTransform.value.getMaxScaleOnAxis() <= 1.001
+                      ? event.position
+                      : null;
+                },
+                onPointerCancel: (event) {
+                  pointers.remove(event.pointer);
+                  swipeStart.value = null;
+                },
+                onPointerUp: (event) {
+                  pointers.remove(event.pointer);
+                  final start = swipeStart.value;
+                  swipeStart.value = null;
+                  if (start == null) return;
+                  final delta = event.position - start;
+                  if (delta.dy >= 40 && delta.dy > delta.dx.abs()) {
+                    photoOpen.value = false;
+                  }
+                },
+                child: InteractiveViewer(
+                  transformationController: photoTransform,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      FittedBox(
+                        child: SizedBox.square(
+                          dimension: profilePortraitSize,
+                          child: AvatarImageContent(
+                            imageUrl:
+                                parseAnimatedAvatarUrl(avatarUrl)?.posterUrl ??
+                                avatarUrl,
+                            preferThumbnail: true,
+                            fallback: _AvatarFallback(initial: initial),
+                          ),
+                        ),
+                      ),
+                      _ProfileAvatar(
+                        avatarUrl: avatarUrl,
+                        initial: initial,
+                        isAgent: isAgent,
+                        transparentFallback: true,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
     );
   }
 }
@@ -621,9 +740,13 @@ class _ProfilePresenceChip extends StatelessWidget {
 class _ProfileAvatar extends HookWidget {
   final String? avatarUrl;
   final String initial;
+  final bool transparentFallback;
   final bool isAgent;
 
+  final VoidCallback? onEnlarge;
   const _ProfileAvatar({
+    this.onEnlarge,
+    this.transparentFallback = false,
     required this.avatarUrl,
     required this.initial,
     required this.isAgent,
@@ -639,37 +762,55 @@ class _ProfileAvatar extends HookWidget {
 
     return AspectRatio(
       aspectRatio: 1,
-      child: GestureDetector(
-        key: const ValueKey('selected-profile-avatar'),
-        onTap: animatedAvatar == null
-            ? null
-            : () => stoppedAnimationUrl.value =
-                  stoppedAnimationUrl.value == animatedAvatar.animationUrl
-                  ? null
-                  : animatedAvatar.animationUrl,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final avatar = isPlaying
-                ? ProgressiveAnimatedAvatar(
-                    key: ValueKey(animatedAvatar.animationUrl),
-                    descriptor: animatedAvatar,
-                    fallback: _AvatarFallback(initial: initial),
-                  )
-                : AvatarImageContent(
-                    imageUrl: animatedAvatar?.posterUrl ?? avatarUrl,
-                    preferThumbnail: true,
-                    fallback: _AvatarFallback(initial: initial),
+      child: Semantics(
+        button: animatedAvatar != null || onEnlarge != null,
+        label: animatedAvatar != null
+            ? (isPlaying ? 'Pause profile animation' : 'Play profile animation')
+            : (onEnlarge != null ? 'Enlarge profile photo' : null),
+        onLongPressHint: animatedAvatar != null && onEnlarge != null
+            ? 'enlarge profile photo'
+            : null,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: const ValueKey('selected-profile-avatar'),
+            onLongPress: animatedAvatar == null ? null : onEnlarge,
+            onTap: animatedAvatar == null
+                ? onEnlarge
+                : () => stoppedAnimationUrl.value =
+                      stoppedAnimationUrl.value == animatedAvatar.animationUrl
+                      ? null
+                      : animatedAvatar.animationUrl,
+            child: ExcludeSemantics(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final fallback = transparentFallback
+                      ? const SizedBox.shrink()
+                      : _AvatarFallback(initial: initial);
+                  final avatar = isPlaying
+                      ? ProgressiveAnimatedAvatar(
+                          key: ValueKey(animatedAvatar.animationUrl),
+                          descriptor: animatedAvatar,
+                          fallback: fallback,
+                        )
+                      : AvatarImageContent(
+                          imageUrl: animatedAvatar?.posterUrl ?? avatarUrl,
+                          fallbackWhileLoading: true,
+                          fallback: fallback,
+                        );
+                  return AvatarClip(
+                    isAgent: isAgent,
+                    child: !isAgent || !usesInsetAgentArtwork(avatarUrl)
+                        ? avatar
+                        : Transform.scale(
+                            scale: animatedAvatarArtworkScale,
+                            child: avatar,
+                          ),
                   );
-            return AvatarClip(
-              isAgent: isAgent,
-              child: !isAgent || !usesInsetAgentArtwork(avatarUrl)
-                  ? avatar
-                  : Transform.scale(
-                      scale: animatedAvatarArtworkScale,
-                      child: avatar,
-                    ),
-            );
-          },
+                },
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -695,4 +836,86 @@ class _AvatarFallback extends StatelessWidget {
       ),
     );
   }
+}
+
+class _StatusNotch extends CustomClipper<Path> {
+  const _StatusNotch(this.isAgent);
+  final bool isAgent;
+  @override
+  Path getClip(Size size) {
+    if (!isAgent && size.width == teamPortraitSize) {
+      final radius = size.width / 2;
+      final portrait = size.center(Offset.zero);
+      final badge = Offset(size.width - 12, size.height - 12);
+      const notch = 16.0; // 10-point badge radius plus 6 points of clearance.
+      const fillet = 5.0;
+      // A fillet tangent to both circles has its centre on their offset circles.
+      final delta = badge - portrait;
+      final axis = delta / delta.distance;
+      final inner = radius - fillet;
+      const outer = notch + fillet;
+      final along =
+          (inner * inner - outer * outer + delta.distanceSquared) /
+          (2 * delta.distance);
+      final across = math.sqrt(inner * inner - along * along);
+      final middle = portrait + axis * along;
+      final normal = Offset(axis.dy, -axis.dx) * across;
+      final upper = middle + normal;
+      final lower = middle - normal;
+      Offset onPortrait(Offset join) =>
+          portrait + (join - portrait) * (radius / inner);
+      Offset onNotch(Offset join) => badge + (join - badge) * (notch / outer);
+      final start = onPortrait(lower);
+      return Path()
+        ..moveTo(start.dx, start.dy)
+        ..arcToPoint(
+          onPortrait(upper),
+          radius: Radius.circular(radius),
+          largeArc: true,
+        )
+        ..arcToPoint(onNotch(upper), radius: const Radius.circular(fillet))
+        ..arcToPoint(
+          onNotch(lower),
+          radius: const Radius.circular(notch),
+          clockwise: false,
+        )
+        ..arcToPoint(start, radius: const Radius.circular(fillet))
+        ..close();
+    }
+    final outline = isAgent
+        ? (Path()
+            ..moveTo(39.909, 24.629)
+            ..cubicTo(39.837, 26.228, 37.956, 26.169, 36.360, 26.064)
+            ..cubicTo(35.660, 26.018, 34.877, 26, 34, 26)
+            ..cubicTo(27.12, 26, 26, 27.12, 26, 34)
+            ..cubicTo(26, 34.877, 26.018, 35.660, 26.064, 36.360)
+            ..cubicTo(26.169, 37.956, 26.228, 39.837, 24.629, 39.909)
+            ..cubicTo(23.216, 39.973, 21.676, 40, 20, 40)
+            ..cubicTo(2.8, 40, 0, 37.2, 0, 20)
+            ..cubicTo(0, 2.8, 2.8, 0, 20, 0)
+            ..cubicTo(37.2, 0, 40, 2.8, 40, 20)
+            ..cubicTo(40, 21.676, 39.973, 23.216, 39.909, 24.629)
+            ..close())
+        : (Path()
+            ..moveTo(39.271, 25.349)
+            ..cubicTo(38.844, 26.891, 36.913, 26.379, 35.335, 26.112)
+            ..arcToPoint(
+              const Offset(26.112, 35.335),
+              radius: const Radius.circular(8),
+              clockwise: false,
+            )
+            ..cubicTo(26.379, 36.913, 26.891, 38.844, 25.349, 39.271)
+            ..arcToPoint(
+              const Offset(39.271, 25.349),
+              radius: const Radius.circular(20),
+              largeArc: true,
+            )
+            ..close());
+    return outline.transform(
+      Matrix4.diagonal3Values(size.width / 40, size.height / 40, 1).storage,
+    );
+  }
+
+  @override
+  bool shouldReclip(_StatusNotch oldClipper) => oldClipper.isAgent != isAgent;
 }

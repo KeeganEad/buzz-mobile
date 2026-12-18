@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
-import 'package:buzz/features/channels/open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
@@ -280,7 +280,10 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   Future<List<Channel>> build() => channels;
 
   @override
-  Future<Channel?> fetchOpenChannel(String channelId) async => null;
+  Future<Channel?> fetchOpenChannel(
+    String channelId, {
+    bool strong = false,
+  }) async => null;
 }
 
 final _channel = Channel(

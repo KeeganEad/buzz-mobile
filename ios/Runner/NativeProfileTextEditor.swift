@@ -237,6 +237,13 @@ final class NativeProfileTextEditorCoordinator: NSObject,
   }
 
   @MainActor
+  func interrupt(_ controller: UIViewController) {
+    guard controller === presentedController else { return }
+    let editor = (controller as? UINavigationController)?.viewControllers.first as? NativeStatusEditorViewController
+    resolve(value: editor?.interruptedDraft)
+  }
+
+  @MainActor
   private func finish(value: Any?) {
     guard let controller = presentedController else {
       resolve(value: value)

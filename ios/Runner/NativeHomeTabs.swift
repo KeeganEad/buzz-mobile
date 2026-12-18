@@ -17,16 +17,18 @@ private final class NativeHomeTabs: NSObject, FlutterPlatformView, UITabBarContr
   let host: HomeTabHost
   let channel: FlutterMethodChannel
   private var tabImages: [(item: UITabBarItem, outline: UIImage, filled: UIImage)] = []
-  private let names = ["home", "activity", "messages", "agents"]
+  private let names: [String]
 
   init(frame: CGRect, id: Int64, arguments: Any?, messenger: FlutterBinaryMessenger) {
+    let search = (arguments as? [String: Any])?["search"] as? Bool == true
+    names = ["activity", "messages", search ? "search" : "agents"]
     host = HomeTabHost(frame: frame)
     channel = FlutterMethodChannel(name: "buzz/home_tabs/\(id)", binaryMessenger: messenger)
     super.init()
     let controller = host.tabs
     controller.mode = .tabBar
     controller.traitOverrides.horizontalSizeClass = .compact
-    controller.viewControllers = zip(names, ["house", "bell", "message.circle", "agent"]).map { name, symbol in
+    controller.viewControllers = zip(names, ["tray", "message.circle", search ? "magnifyingglass" : "agent"]).map { name, symbol in
       let page = UIViewController()
       page.view.backgroundColor = .clear
       let icon = NativeTabler.image(symbol, size: 24)
@@ -167,7 +169,7 @@ private final class RailTabBarHost: UIView {
 private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDelegate {
   private let host: RailTabBarHost
   private let channel: FlutterMethodChannel
-  private let names = ["home", "activity", "messages", "agents"]
+  private let names = ["activity", "messages", "agents"]
   private var tabImages: [(item: UITabBarItem, outline: UIImage, filled: UIImage)] = []
 
   init(frame: CGRect, id: Int64, arguments: Any?, messenger: FlutterBinaryMessenger) {
@@ -175,7 +177,7 @@ private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDeleg
     channel = FlutterMethodChannel(name: "buzz/home_tabs/\(id)", binaryMessenger: messenger)
     super.init()
     host.bar.items = names.enumerated().map { index, name in
-      let outline = NativeTabler.image(["house", "bell", "message.circle", "agent"][index], size: 24)
+      let outline = NativeTabler.image(["tray", "message.circle", "agent"][index], size: 24)
       let filled = homeTabFilledImage(name) ?? outline
       let item = UITabBarItem(title: nil, image: upright(outline), selectedImage: upright(filled))
       item.tag = index
@@ -226,26 +228,27 @@ private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDeleg
 /// Marks the Activity tab with a small dot, like the header bell had, while
 /// anything in it is unread. Runs after the tab colors reset its images.
 private func applyActivityDot(_ values: [String: Any], to items: [UITabBarItem], rotated: Bool = false) {
-  guard items.count > 1 else { return }
-  let item = items[1]
+  guard let item = items.first else { return }
   let unread = values["activityUnread"] as? Bool == true
   item.accessibilityValue = unread ? "Unread items" : nil
-  guard unread, let bits = (values["dot"] as? NSNumber)?.uint32Value else { return }
+  let scale = CGFloat((values["dotScale"] as? NSNumber)?.doubleValue ?? 0)
+  guard scale > 0, let bits = (values["dot"] as? NSNumber)?.uint32Value else { return }
   let dot = UIColor(red: CGFloat((bits >> 16) & 255) / 255, green: CGFloat((bits >> 8) & 255) / 255,
                     blue: CGFloat(bits & 255) / 255, alpha: CGFloat(bits >> 24) / 255)
-  item.image = item.image.map { dotted($0, color: dot, rotated: rotated) }
-  item.selectedImage = item.selectedImage.map { dotted($0, color: dot, rotated: rotated) }
+  item.image = item.image.map { dotted($0, color: dot, scale: scale, rotated: rotated) }
+  item.selectedImage = item.selectedImage.map { dotted($0, color: dot, scale: scale, rotated: rotated) }
 }
 
 /// [rotated] icons are pre-turned for the rail's rotated bar, so the corner
 /// that reads as top right on screen is the bitmap's top left.
-private func dotted(_ icon: UIImage, color: UIColor, rotated: Bool = false) -> UIImage {
-  let diameter: CGFloat = 8
-  let ring: CGFloat = 2
-  let rect = CGRect(x: rotated ? 0 : icon.size.width - diameter, y: 0, width: diameter, height: diameter)
+private func dotted(_ icon: UIImage, color: UIColor, scale: CGFloat, rotated: Bool = false) -> UIImage {
+  let radius = 4 * scale
+  let ring = 2 * scale
+  let centerX = rotated ? 4 : icon.size.width - 4
+  let rect = CGRect(x: centerX - radius, y: 4 - radius, width: 2 * radius, height: 2 * radius)
   return UIGraphicsImageRenderer(size: icon.size).image { context in
     icon.draw(at: .zero)
-    // Clear a ring so the dot reads apart from the bell's outline.
+    // Clear a ring so the dot reads apart from the inbox outline.
     context.cgContext.setBlendMode(.clear)
     context.cgContext.fillEllipse(in: rect.insetBy(dx: -ring, dy: -ring))
     context.cgContext.setBlendMode(.normal)
@@ -254,10 +257,10 @@ private func dotted(_ icon: UIImage, color: UIColor, rotated: Bool = false) -> U
   }.withRenderingMode(.alwaysOriginal)
 }
 
-/// The selected icon for a Home tab; Activity and Agents have no filled variant yet.
+/// Search and Agents keep their outlines when selected.
 private func homeTabFilledImage(_ name: String) -> UIImage? {
   switch name {
-  case "home": return UIImage(named: "tabler-home-filled")
+  case "activity": return UIImage(named: "tabler-inbox-filled")
   case "messages": return UIImage(named: "tabler-message-circle-filled")
   default: return nil
   }

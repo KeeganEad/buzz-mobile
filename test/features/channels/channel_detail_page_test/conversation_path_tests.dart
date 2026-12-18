@@ -545,6 +545,7 @@ class _StagingUploadService extends MediaUploadService {
     XFile image, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async => const BlobDescriptor(
     url: 'https://relay.example/photo.png',
     sha256: 'photo',

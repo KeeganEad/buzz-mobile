@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:duo_kit/duo_kit.dart';
 
 import '../../../shared/widgets/duo_toolbar.dart';
+import '../../../shared/widgets/profile_workspace.dart';
 import '../../../shared/widgets/adaptive_conversation_pane.dart';
 import '../open_conversation.dart';
 import '../../../shared/widgets/frosted_app_bar.dart';
@@ -211,20 +212,15 @@ class _SectionChatsPage extends HookConsumerWidget {
     final searchColor = context.colors.brightness == Brightness.light
         ? lightColorScheme.surfaceContainerLow
         : darkColorScheme.surfaceContainerHigh;
+    final windowSize = ProfileWorkspace.windowSizeOf(context);
     final splitDuo =
         ios &&
         strip != null &&
-        usesConversationPanes(
-          context,
-          strip: strip,
-          windowSize:
-              View.of(context).physicalSize / View.of(context).devicePixelRatio,
-        );
+        usesConversationPanes(context, strip: strip, windowSize: windowSize);
     final regularPhone = ios && strip == null && isCompactDuoWindow(context);
     final android = defaultTargetPlatform == TargetPlatform.android;
     final searchGutter = android ? Grid.gutter : Grid.xs;
-    final view = View.of(context);
-    final windowSize = view.physicalSize / view.devicePixelRatio;
+
     final row = ios
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
         : null;

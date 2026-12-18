@@ -20,6 +20,7 @@
 /// default. Extension tests use `package:buzz_extension_api/testing.dart`.
 library;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 /// The most filters one [ExtensionHost.subscribe] call may pass, the limit
@@ -49,6 +50,91 @@ abstract base class BuzzExtension {
   /// community menu. Where there is room, it also gets a navigation button;
   /// the order here sets which get one first.
   List<ExtensionDestination> destinations(ExtensionHost host);
+
+  /// Conversations where messages written by agents are quiet, for the
+  /// active identity, or `null` (the default) to name none.
+  ///
+  /// In a quiet conversation an agent's message doesn't count as unread,
+  /// doesn't earn attention (even when it mentions the user), isn't listed in
+  /// Activity or the Home recap, and doesn't move its conversation up the
+  /// list. It still draws as an ordinary message. People's messages there are
+  /// unaffected. Push notifications are unchanged.
+  ///
+  /// Direct messages are never quiet: the app ignores a named channel, or a
+  /// thread in one, that is a direct message, and treats a channel whose
+  /// type it doesn't know yet the same way, so an agent's DM always counts.
+  ///
+  /// The extension only names conversations; the app decides who is an
+  /// agent. A sender is an agent when its agent directory entry or its
+  /// profile's verified owner attestation says so, or when a message carries
+  /// one `relayed-from` tag naming an agent whose verified owner signed it.
+  /// Anyone else is a person, including a sender whose profile hasn't loaded:
+  /// their messages count until it loads and shows an agent. A message the
+  /// app has found quiet stays quiet until the app quits, even after its
+  /// conversation leaves every list, so removing a conversation doesn't turn
+  /// old messages unread. The app remembers the newest 10,000 quiet messages
+  /// per community and identity; once a conversation leaves every list, a
+  /// message older than those can count again when the app reads it next.
+  /// Changes apply to messages the app reads afterwards
+  /// and to unread messages it already holds.
+  ///
+  /// The app calls this at most once per run, with the host the destinations
+  /// get, and applies the listenable's value only while that value's
+  /// [QuietAgentConversations.identity] is active. Keep the value current
+  /// for the identity: list the conversations again after
+  /// [ExtensionHost.identityChanges] emits, or set the value to `null`.
+  ///
+  /// It is input, not authority: naming a conversation grants and hides
+  /// nothing. A call or a value that throws names nothing.
+  ValueListenable<QuietAgentConversations?>? quietAgentConversations(
+    ExtensionHost host,
+  ) => null;
+}
+
+/// The conversations an extension names for [identity] (see
+/// [BuzzExtension.quietAgentConversations]).
+final class QuietAgentConversations {
+  const QuietAgentConversations({
+    required this.identity,
+    required this.conversations,
+  });
+
+  /// The identity these conversations are for. The app ignores the value
+  /// while another identity is active.
+  final ExtensionIdentity identity;
+
+  final List<QuietAgentConversation> conversations;
+}
+
+/// A whole channel, or one thread in it.
+final class QuietAgentConversation {
+  /// Every message in the channel, threads included.
+  const QuietAgentConversation.channel(this.channelId) : rootId = null;
+
+  /// The thread whose root event is [rootId] (64 lowercase hex characters):
+  /// the root message and every reply under it. The app ignores a thread
+  /// whose root isn't a root event id of that form.
+  const QuietAgentConversation.thread(this.channelId, String this.rootId);
+
+  /// The channel's id, its `h` tag.
+  final String channelId;
+
+  /// The thread's root event id, or `null` for the whole channel.
+  final String? rootId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is QuietAgentConversation &&
+      other.channelId == channelId &&
+      other.rootId == rootId;
+
+  @override
+  int get hashCode => Object.hash(channelId, rootId);
+
+  @override
+  String toString() => rootId == null
+      ? 'QuietAgentConversation.channel($channelId)'
+      : 'QuietAgentConversation.thread($channelId, $rootId)';
 }
 
 /// A top-level entry an extension adds to the app's navigation.

@@ -41,7 +41,7 @@ import 'channel.dart';
 import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
 import 'channel_link_navigation.dart';
-import 'open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'open_conversation.dart';
 import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
@@ -1139,6 +1139,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                             liveHead,
                           ...replies,
                         ],
+                        prefillWholeLevel: relayRepliesAvailable,
                       ),
                     ],
                   ),

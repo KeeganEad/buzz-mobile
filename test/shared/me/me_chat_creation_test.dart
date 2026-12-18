@@ -56,6 +56,7 @@ void main() {
         agent,
         project: 'workspace-deleted-since-drafting',
         initialMessage: message,
+        mediaFingerprint: 'draft-hash',
       );
       Future<String> send(MeChatCreation intent) => intent.complete(
         service(),
@@ -70,6 +71,7 @@ void main() {
       await prefs.reload();
       final pending = MeChatCreation.pending(service())!;
       expect(pending.initialMessage?.toJson(), message.toJson());
+      expect(pending.mediaFingerprint, 'draft-hash');
       expect(
         prefs.getString(MeChatCreation.storageKey(service())),
         isNot(contains('Plan my trip')),

@@ -7,7 +7,6 @@ import 'dart:ui' as ui;
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +14,9 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_actions_sheet.dart';
+import 'package:buzz/features/channels/channel_link_navigation.dart';
+import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -31,11 +33,16 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart'
 import 'package:buzz/features/channels/channel_unread.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/channel_sort/channel_sort_storage.dart';
 import 'package:buzz/features/channels/saved_channel_page.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
+import 'package:buzz/shared/agents/quiet_agent_messages.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
@@ -60,6 +67,12 @@ part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
 part 'channels_provider_saved_page_cases.dart';
+
+FutureProvider<ChannelDetails> _detailsFor(ProviderContainer container) =>
+    channelDetailsProvider((
+      container.read(membershipAuthorityStoreProvider),
+      _channelA,
+    ));
 
 /// Tests for [ChannelsNotifier] in the pure-Nostr world.
 ///
@@ -320,12 +333,13 @@ void main() {
         metadata: [_meta(id: _channelA, name: 'general', createdAt: 100)],
       );
       final sessions = [session];
+      final writes = <Future<bool>>[];
       ProviderContainer launch() {
         final container = _buildContainer(
           session: session,
           overrides: [
             openChannelDirectoryStorageProvider.overrideWithValue(
-              OpenChannelDirectoryStorage(Future.value(file)),
+              _RecordingDirectoryStorage(Future.value(file), writes),
             ),
             channelDirectoryClockProvider.overrideWithValue(() => now),
           ],
@@ -344,7 +358,8 @@ void main() {
         for (final channel in container.read(channelsProvider).requireValue)
           channel.name,
       ];
-      // Saving runs behind the list update, on real file I/O.
+      // Saving runs behind the list update, on real file I/O: waits for
+      // every save started so far, not for a fixed time.
       Future<void> expectSaved(List<String> expected) async {
         List<String> saved() {
           if (!file.existsSync()) return const [];
@@ -356,8 +371,11 @@ void main() {
           ]..sort();
         }
 
-        for (var i = 0; i < 200 && !listEquals(saved(), expected); i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
+        await _settle();
+        for (var seen = -1; seen != writes.length;) {
+          seen = writes.length;
+          await Future.wait(writes);
+          await _settle();
         }
         expect(saved(), expected);
       }
@@ -469,7 +487,7 @@ void main() {
       await session.nextDirectoryQueryStarted;
       session.metadata = [];
       await expectLater(
-        container.read(channelDetailsProvider(_channelA).future),
+        container.read(_detailsFor(container).future),
         throwsException,
       );
       await _settle();
@@ -3725,6 +3743,325 @@ void main() {
       expect(session.messageHistoryCount, 0);
     });
 
+    test('a refresh dates the conversation by its newest message, an '
+        '`audience: agents` one included, as on main', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [message('m1', 30)],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      await _settle();
+      session.recentMessages = [
+        message('person', 45),
+        message('agents-only', 50, quiet: true),
+      ];
+      await container.read(channelsProvider.notifier).refresh();
+      await _settle();
+      expect(
+        container.read(channelsProvider).value!.single.lastMessageAt,
+        DateTime.fromMillisecondsSinceEpoch(50 * 1000, isUtc: true),
+      );
+    });
+
+    test('with no known time, a window of only quiet messages dates the '
+        'conversation by its newest message', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [message('agents-only', 60, quiet: true)],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      await _settle();
+      expect(
+        container.read(channelsProvider).value!.single.lastMessageAt,
+        DateTime.fromMillisecondsSinceEpoch(60 * 1000, isUtc: true),
+      );
+    });
+
+    // Senders' messages count until their profiles show agents. A full
+    // window that then turns quiet can hide an older unread message, so it
+    // keeps a backlog marker, as catch-up does, even when the window filled
+    // with messages that were quiet already or that turned quiet earlier.
+    NostrEvent post(String id, int at, {String by = 'alice'}) => NostrEvent(
+      id: id,
+      pubkey: by,
+      createdAt: at,
+      kind: EventKind.streamMessageV2,
+      tags: const [
+        ['h', _channelA],
+      ],
+      content: 'hi',
+      sig: 'sig',
+    );
+    for (final (name, posts, held, found, expected, latest) in [
+      (
+        '999 from one sender',
+        [for (var i = 0; i < 999; i++) post('m-$i', 100 + i)],
+        999,
+        ['alice'],
+        <String>[],
+        null,
+      ),
+      (
+        '1,000 from one sender',
+        [for (var i = 0; i < 1000; i++) post('m-$i', 100 + i)],
+        1000,
+        ['alice'],
+        ['m-0'],
+        100,
+      ),
+      (
+        '999 quiet already and one from a sender',
+        [
+          post('m-0', 100),
+          for (var i = 1; i < 1000; i++) message('m-$i', 100 + i, quiet: true),
+        ],
+        1,
+        ['alice'],
+        ['m-0'],
+        100,
+      ),
+      (
+        '500 each from two senders found one at a time',
+        [
+          for (var i = 0; i < 500; i++) post('m-$i', 100 + i),
+          for (var i = 500; i < 1000; i++) post('m-$i', 100 + i, by: 'bob'),
+        ],
+        1000,
+        ['alice', 'bob'],
+        ['m-500'],
+        600,
+      ),
+    ]) {
+      test('$name, found to be agents later, leave $expected', () async {
+        final session = _FakeRelaySession(
+          memberships: [_membership(_channelA, myPk)],
+          metadata: [_meta(id: _channelA, name: 'general')],
+          recentMessages: posts.reversed.toList(),
+        );
+        final container = _buildContainer(
+          session: session,
+          overrides: [
+            quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+            knownAgentPubkeysProvider.overrideWith(
+              (ref) => ref.watch(_laterAgentsProvider),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        // The channel list is on screen, so it hears classifier changes.
+        container.listen(channelsProvider, (_, _) {});
+        await container.read(channelsProvider.future);
+        await _waitUntil(() => session.queryBatches.any(isUnread));
+        await _settle();
+        final notifier = container.read(channelsProvider.notifier);
+        expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, held);
+
+        for (final sender in found) {
+          container.read(_laterAgentsProvider.notifier).found(sender);
+          await _settle();
+        }
+        final kept = notifier.observedUnreadEventsByChannel[_channelA];
+        expect(kept?.keys ?? const [], expected);
+        for (final event in kept?.values ?? const <ObservedUnreadEvent>[]) {
+          expect(event.highPriority, isFalse);
+          expect(event.recapEvent, isNull);
+        }
+        expect(notifier.latestObservedByChannel[_channelA], latest);
+      });
+    }
+
+    test('a window live posts filled stays unread when its senders turn '
+        'quiet one at a time', () async {
+      // One person and 998 from alice; two live posts from bob then fill the
+      // window and push the person's message out.
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 1; i--) post('m-$i', 100 + i),
+          post('m-0', 100, by: 'carol'),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, 999);
+
+      session
+        ..emit(post('b-0', 2000, by: 'bob'))
+        ..emit(post('b-1', 2001, by: 'bob'));
+      await _settle();
+      final held = notifier.observedUnreadEventsByChannel[_channelA]!;
+      expect(held.length, 1000);
+      expect(held.keys, isNot(contains('m-0')));
+
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      expect(
+        notifier.observedUnreadEventsByChannel[_channelA]?.keys,
+        unorderedEquals(['b-0', 'b-1']),
+      );
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+      expect(notifier.latestObservedByChannel[_channelA], 2000);
+    });
+
+    test('a window live posts filled during a catch-up stays unread when '
+        'its senders turn quiet one at a time', () async {
+      // The catch-up returns 999 messages, but two live posts from bob landed
+      // while it ran, so the merge fills the window and pushes carol out.
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 1; i--) post('m-$i', 100 + i),
+          post('m-0', 100, by: 'carol'),
+        ],
+      )..pauseNextUnreadCatchUpQuery();
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await session.nextUnreadCatchUpQueryStarted;
+      session
+        ..emit(post('b-0', 2000, by: 'bob'))
+        ..emit(post('b-1', 2001, by: 'bob'));
+      await _settle();
+      session.resumePausedUnreadCatchUpQuery();
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      final held = notifier.observedUnreadEventsByChannel[_channelA]!;
+      expect(held.length, 1000);
+      expect(held.keys, isNot(contains('m-0')));
+
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+      expect(notifier.latestObservedByChannel[_channelA], 2000);
+    });
+
+    test('a window live posts overflowed during a catch-up that turned '
+        'short stays incomplete and unread', () async {
+      // The read mark is recent, so each refresh rereads the whole window.
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 0; i--) post('a-$i', now - 1000 + i),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          readStateProvider.overrideWith(_ActivityReadState.new),
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      (container.read(readStateProvider.notifier) as _ActivityReadState)
+          .markReadThrough(_channelA, now - 1200);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, 999);
+      expect(notifier.hasCompleteUnreadWindow(_channelA), isTrue);
+
+      // While a refresh reads, carol's delayed post fills the window and
+      // bob's newer one pushes it out; then alice turns out to be an agent,
+      // so the read comes back with nothing to hold.
+      session.pauseNextUnreadCatchUpQuery();
+      final refreshing = notifier.refresh();
+      await session.nextUnreadCatchUpQueryStarted;
+      session
+        ..emit(post('c-0', now - 1100, by: 'carol'))
+        ..emit(post('b-0', now, by: 'bob'));
+      await _settle();
+      expect(
+        notifier.observedUnreadEventsByChannel[_channelA]?.keys,
+        isNot(contains('c-0')),
+      );
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      session.resumePausedUnreadCatchUpQuery();
+      await refreshing;
+      await notifier.waitForUnreadCatchUp();
+      await _settle();
+      expect(notifier.hasCompleteUnreadWindow(_channelA), isFalse);
+
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+    });
+
+    test('a read channel forgets that its window filled', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 999; i >= 0; i--) message('m-$i', 100 + i, quiet: true),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['m-0']);
+
+      notifier.clearObservedUnreadForChannel(_channelA);
+      session.emit(post('live', 2000));
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['live']);
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA], isNull);
+    });
+
     test(
       'a cold-start latest-message deadline is filled by unread catch-up',
       () async {
@@ -4454,6 +4791,228 @@ void main() {
     expect(notifier.channelById(_channelA), isNull);
   });
 
+  testWidgets('reopen a Search hit after a failed list without another read', (
+    tester,
+  ) async {
+    final session = _FakeRelaySession(
+      memberships: const [],
+      membershipFailures: 1,
+      metadata: [_meta(id: _channelA, name: 'general')],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    await expectLater(container.read(channelsProvider.future), throwsException);
+    final opened = <Channel?>[];
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (context, ref, _) => TextButton(
+                onPressed: () async {
+                  opened.add(
+                    await resolveChannelToOpen(context, ref, _channelA),
+                  );
+                },
+                child: const Text('Search hit'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Search hit'));
+    await tester.pumpAndSettle();
+    expect(opened.single?.name, 'general');
+    final before = session.historyFilters.length;
+    session.metadata = [];
+    await tester.tap(find.text('Search hit'));
+    await tester.pumpAndSettle();
+    expect(opened.last, same(opened.first));
+    expect(session.historyFilters, hasLength(before));
+  });
+
+  for (final result in ['success', 'error', 'independent details']) {
+    test('overlapping opens retain only accepted metadata ($result)', () async {
+      final session = _FakeRelaySession(
+        memberships: const [],
+        metadata: [
+          _meta(
+            id: _channelA,
+            name: 'general',
+            createdAt: 100,
+            membershipAuthority: 'a' * 64,
+          ),
+        ],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      final channels = container.read(channelsProvider.notifier);
+      final store = container.read(membershipAuthorityStoreProvider);
+
+      session.pauseNextMemberMetadataQuery();
+      final started = session.nextMemberMetadataQueryStarted;
+      final first = channels.fetchOpenChannel(_channelA);
+      await started;
+      session.metadata = [
+        _meta(id: _channelA, name: 'general', createdAt: 200),
+      ];
+      await channels.ensureDirectoryLoaded();
+      session.metadata = [];
+      expect(await channels.fetchOpenChannel(_channelA), isNull);
+      expect(store.wantsMetadata(_channelA), isTrue);
+      expect(store[_channelA], isNull);
+
+      if (result == 'independent details') {
+        session.metadata = [
+          _meta(
+            id: _channelA,
+            name: 'general',
+            createdAt: 300,
+            membershipAuthority: 'b' * 64,
+          ),
+        ];
+        await container.read(_detailsFor(container).future);
+      }
+      session.failClaimedMemberMetadataQuery = result != 'success';
+      session.resumePausedMemberMetadataQuery();
+      if (result == 'success') {
+        expect((await first)?.metadataRevision?.createdAt, 100);
+        expect(store[_channelA]?.revision?.createdAt, 200);
+        expect(store[_channelA]?.authority, isNull);
+      } else {
+        await expectLater(first, throwsException);
+        if (result == 'error') {
+          expect(store.wantsMetadata(_channelA), isFalse);
+        } else {
+          expect(store[_channelA]?.authority, 'b' * 64);
+        }
+      }
+    });
+  }
+
+  test('interrupted details resume only in the opening scope', () async {
+    final session = _FakeRelaySession(
+      memberships: const [],
+      metadata: [
+        _meta(id: _channelA, name: 'old', membershipAuthority: 'a' * 64),
+      ],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    final details = _detailsFor(container);
+    session.pauseNextMemberMetadataQuery();
+    final started = session.nextMemberMetadataQueryStarted;
+    container.listen(details, (_, _) {});
+    await started;
+    container.read(_testPubkeyProvider.notifier).set('other');
+    session.resumePausedMemberMetadataQuery();
+    await _settle();
+    expect(container.read(details).hasError, isTrue);
+    expect(
+      container.read(membershipAuthorityStoreProvider).tracks(_channelA),
+      isFalse,
+    );
+    expect(session.historyFilters, hasLength(1));
+    session.metadata = [_meta(id: _channelA, name: 'fresh')];
+    container.read(_testPubkeyProvider.notifier).set('me');
+    expect((await container.read(details.future)).name, 'fresh');
+    expect(session.historyFilters, hasLength(2));
+  });
+
+  for (final active in [true, false]) {
+    test('returning to a scope reuses its details (active: $active)', () async {
+      final session = _FakeRelaySession(
+        memberships: const [],
+        metadata: [
+          _meta(
+            id: _channelA,
+            name: 'original',
+            unlisted: true,
+            membershipAuthority: 'a' * 64,
+          ),
+        ],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      final initial = container.read(relayConfigProvider).baseUrl;
+      final details = _detailsFor(container);
+      final sub = container.listen(details, (_, _) {});
+      final first = await container.read(details.future);
+      if (!active) sub.close();
+      int reads() => session.historyFilters
+          .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
+          .length;
+      expect(reads(), 1);
+      session.metadata = [];
+      container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'https://other.example');
+      await _settle();
+      expect(reads(), 1);
+      container.read(relayConfigProvider.notifier).update(baseUrl: initial);
+      await _settle();
+      expect(await container.read(_detailsFor(container).future), same(first));
+      expect(reads(), 1);
+      expect(
+        container.read(membershipAuthorityStoreProvider)[_channelA]?.authority,
+        'a' * 64,
+      );
+    });
+  }
+
+  for (final changeSigner in [false, true]) {
+    test(
+      'unlisted channel metadata stays with its ${changeSigner ? "signer" : "relay"}',
+      () async {
+        final session = _FakeRelaySession(
+          memberships: const [],
+          metadata: [
+            _meta(
+              id: _channelA,
+              name: 'old',
+              createdAt: 300,
+              unlisted: true,
+              membershipAuthority: 'a' * 64,
+            ),
+          ],
+        );
+        final container = _buildContainer(session: session);
+        addTearDown(container.dispose);
+        await container.read(channelsProvider.future);
+        final details = _detailsFor(container);
+        final old = await container
+            .read(channelsProvider.notifier)
+            .fetchOpenChannel(_channelA);
+        expect(
+          (await container.read(details.future)).membershipAuthority,
+          'a' * 64,
+        );
+
+        session.metadata = [
+          _meta(id: _channelA, name: 'new', createdAt: 200, unlisted: true),
+        ];
+        if (changeSigner) {
+          container.read(_testPubkeyProvider.notifier).set('other');
+        } else {
+          container
+              .read(relayConfigProvider.notifier)
+              .update(baseUrl: 'https://community-b.example');
+        }
+        await container.read(channelsProvider.future);
+        final store = container.read(membershipAuthorityStoreProvider);
+        store.acceptChannel(old!.copyWith(isMember: false));
+        expect(store.tracks(_channelA), isFalse);
+        final fresh = await container.read(_detailsFor(container).future);
+        expect(fresh.name, 'new');
+        expect(fresh.membershipAuthority, isNull);
+        expect(store[_channelA]?.revision?.createdAt, 200);
+      },
+    );
+  }
+
   test('a DM opened ahead of the list stays in its community', () async {
     final session = _FakeRelaySession(
       memberships: [_membership(_channelA, myPk)],
@@ -4512,7 +5071,12 @@ void main() {
           _membership(_channelB, myPk),
         ],
         metadata: [
-          _meta(id: _channelA, name: 'active', unlisted: true),
+          _meta(
+            id: _channelA,
+            name: 'active',
+            unlisted: true,
+            membershipAuthority: 'b' * 64,
+          ),
           _meta(
             id: _channelB,
             name: 'expired-ttl',
@@ -4535,6 +5099,20 @@ void main() {
       // name in the relay's listed-name rule (starter setup relies on it).
       expect(active.isUnlisted, isTrue);
       expect(expired.isUnlisted, isFalse);
+      // NIP-MA: the key that signs the member list reaches the list and
+      // survives the saved channel list.
+      expect(active.membershipAuthority, 'b' * 64);
+      expect(Channel.fromJson(active.toJson()).membershipAuthority, 'b' * 64);
+      expect(expired.membershipAuthority, isNull);
+      // Channels without an authority save the same bytes as before, so the
+      // saved list doesn't grow toward its size cap.
+      expect(expired.toJson().containsKey('membership_authority'), isFalse);
+      // The kind:39000 revision that orders metadata copies stays in memory:
+      // saving drops it and adds no bytes.
+      expect(expired.metadataRevision, isNotNull);
+      final saved = Channel.fromJson(expired.toJson());
+      expect(saved.metadataRevision, isNull);
+      expect(jsonEncode(saved.toJson()), jsonEncode(expired.toJson()));
     },
   );
 
@@ -4562,7 +5140,7 @@ void main() {
       final detailsFiltersBefore = session.historyFilters
           .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
           .length;
-      await container.read(channelDetailsProvider(_channelA).future);
+      await container.read(_detailsFor(container).future);
       final detailsFetchesAfterPrime =
           session.historyFilters
               .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
@@ -4592,13 +5170,66 @@ void main() {
       // the prior cache was invalidated by the archive transition. Without
       // invalidation, Riverpod would return the cached pre-archive details and
       // no new `kinds:[39000], #d:[id]` filter would be sent.
-      await container.read(channelDetailsProvider(_channelA).future);
+      await container.read(_detailsFor(container).future);
       final detailsFetchesFromInvalidation =
           session.historyFilters
               .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
               .length -
           detailsFiltersAfterRefresh;
       expect(detailsFetchesFromInvalidation, greaterThan(0));
+    },
+  );
+
+  test(
+    'a membership authority change does not reread channel details',
+    () async {
+      // The authority row reads the channel list, so a manager-only change
+      // must not send a details read beyond the list's own refresh.
+      final a = 'a' * 64;
+      final b = 'b' * 64;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [
+          _meta(id: _channelA, name: 'managed', membershipAuthority: a),
+        ],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+
+      // Hold a listener, as an open conversation does.
+      final sub = container.listen(_detailsFor(container), (_, _) {});
+      addTearDown(sub.close);
+      await container.read(_detailsFor(container).future);
+
+      int detailsReads() => session.historyFilters
+          .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
+          .length;
+
+      Future<int> refreshReads(String? authority) async {
+        session.metadata
+          ..clear()
+          ..add(
+            _meta(
+              id: _channelA,
+              name: 'managed',
+              membershipAuthority: authority,
+            ),
+          );
+        final before = detailsReads();
+        await container.read(channelsProvider.notifier).refresh();
+        await container.read(_detailsFor(container).future);
+        return detailsReads() - before;
+      }
+
+      final unchanged = await refreshReads(a);
+      for (final next in [b, null]) {
+        expect(await refreshReads(next), unchanged);
+        expect(
+          container.read(channelsProvider).value!.single.membershipAuthority,
+          next,
+        );
+      }
     },
   );
 
@@ -4910,6 +5541,7 @@ NostrEvent _hiddenDms(List<String> channelIds, {required String pubkey}) =>
 
 /// Build a kind:39000 channel metadata event.
 NostrEvent _meta({
+  String? eventId,
   required String id,
   required String name,
   String channelType = 'stream',
@@ -4921,9 +5553,10 @@ NostrEvent _meta({
   String? description,
   bool archived = false,
   bool unlisted = false,
+  String? membershipAuthority,
   List<String> participants = const [],
 }) => NostrEvent(
-  id: 'meta-$id',
+  id: eventId ?? 'meta-$id',
   pubkey: 'creator',
   createdAt: createdAt,
   kind: 39000,
@@ -4938,6 +5571,8 @@ NostrEvent _meta({
     if (ttlSeconds != null) ['ttl', '$ttlSeconds'],
     if (archived) ['archived', 'true'],
     if (unlisted) ['unlisted'],
+    if (membershipAuthority != null)
+      ['membership_authority', membershipAuthority],
     for (final participant in participants) ['p', participant],
   ],
   content: '',
@@ -4963,6 +5598,25 @@ ProviderContainer _buildContainer({
       myPubkeyProvider.overrideWith((ref) => ref.watch(_testPubkeyProvider)),
     ],
   );
+}
+
+/// Agents a test finds after the app has read their messages.
+final _laterAgentsProvider = NotifierProvider<_LaterAgents, Set<String>>(
+  _LaterAgents.new,
+);
+
+class _LaterAgents extends Notifier<Set<String>> {
+  @override
+  Set<String> build() => const {};
+
+  void found(String pubkey) => state = {...state, pubkey};
+}
+
+/// Names the test's first channel quiet for agents.
+class _NamedForAgents extends QuietAgentScopesNotifier {
+  @override
+  QuietAgentScopes build() =>
+      QuietAgentScopes.of([const QuietAgentConversation.channel(_channelA)]);
 }
 
 /// Channel mutes a test sets directly.

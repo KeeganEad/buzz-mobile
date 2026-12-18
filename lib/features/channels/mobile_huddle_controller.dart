@@ -70,7 +70,13 @@ final huddleHumanCountProvider = Provider<HuddleHumanCountLoader>((ref) {
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       throw StateError('Relay disconnected during Huddle member lookup.');
     }
-    if (events.isEmpty) return 0;
+    // Ending the room for everyone takes a member list that says who is in
+    // it. No list at all (a relay that hasn't stored one yet, or a read that
+    // came back empty) leaves the head count unknown, not zero, so leave
+    // keeps the Huddle open.
+    if (events.isEmpty) {
+      throw StateError('No member list for the Huddle.');
+    }
     final members = membersFromEvent(events.first);
     final nonBotCount = members.where((member) => member.role != 'bot').length;
     // A managed-agent record can only lower this count. With at most one

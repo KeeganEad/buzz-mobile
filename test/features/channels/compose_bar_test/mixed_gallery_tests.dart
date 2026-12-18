@@ -3,11 +3,16 @@ part of '../compose_bar_test.dart';
 class _MixedGalleryService extends _FakeVideoUploadService {
   _MixedGalleryService(super.video);
   final uploaded = <String>[];
+  int posters = 0;
   @override
-  Future<Uint8List?> prepareVideoPoster(String path) async => _gifBytes;
+  Future<Uint8List?> prepareVideoPoster(String path) async {
+    posters++;
+    return _decodablePngBytes;
+  }
+
   @override
   Future<List<XFile>> pickGalleryImages() async => [
-    XFile.fromData(_pngBytes, name: 'photo.png'),
+    XFile.fromData(Uint8List.fromList(_decodablePngBytes), name: 'photo.png'),
     video,
   ];
   @override
@@ -15,6 +20,7 @@ class _MixedGalleryService extends _FakeVideoUploadService {
     XFile image, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     uploaded.add('image');
     return const BlobDescriptor(
@@ -31,12 +37,14 @@ class _MixedGalleryService extends _FakeVideoUploadService {
     XFile video, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     uploaded.add('video');
     return super.uploadVideo(
       video,
       onProgress: onProgress,
       cancellationToken: cancellationToken,
+      usage: usage,
     );
   }
 }
@@ -128,12 +136,21 @@ void _mixedGalleryTests() {
       tester,
     ) async {
       // XFile.fromData ignores its name on IO platforms; picker results are paths.
-      final video = XFile('/fixtures/$filename');
+      final root = Directory.systemTemp.createTempSync('mixed-gallery-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final source = File('${root.path}/$filename')
+        ..writeAsBytesSync([1, 2, 3]);
+      final video = XFile(source.path);
+      final prefs = _ComposerSpeechPrefs(_testPrefs);
+      _testPrefs = prefs;
+      final files = _ControlledDraftFiles(() async => root)
+        ..copying = Completer<void>();
       final service = _MixedGalleryService(video);
       String? sent;
       await tester.pumpWidget(
         _buildComposeBar(
           uploadService: service,
+          overrides: [draftFilesProvider.overrideWithValue(files)],
           onSend:
               (content, mentions, {mediaTags = const <List<String>>[]}) async {
                 sent = content;
@@ -144,12 +161,39 @@ void _mixedGalleryTests() {
       await tester.pumpAndSettle();
       expect(find.byTooltip('Remove attachment'), findsNWidgets(2));
       expect(service.uploaded, isEmpty);
+      final previews = find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            w.key.toString().contains('compose-attachment:'),
+      );
+      final before = previews.evaluate().toList();
+      expect(before, hasLength(2));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ComposeBar)),
+      );
+      files.copying!.complete();
+      await _pumpUntilUpload(
+        tester,
+        () => container
+            .read(composeDraftsProvider)
+            .single
+            .attachments
+            .every((a) => a.leaf != null),
+      );
+      await tester.pumpAndSettle();
+      expect(previews.evaluate(), orderedEquals(before));
+      expect(service.posters, 1);
+      expect(prefs.draftWrites, 1);
+      source.deleteSync();
       expect(
         find.byWidgetPredicate(
           (widget) =>
               widget is Image &&
               widget.image is MemoryImage &&
-              identical((widget.image as MemoryImage).bytes, _gifBytes),
+              identical(
+                (widget.image as MemoryImage).bytes,
+                _decodablePngBytes,
+              ),
         ),
         findsOneWidget,
       );
@@ -157,7 +201,8 @@ void _mixedGalleryTests() {
       await tester.tap(find.byIcon(BuzzIcons.arrowUp));
       await tester.pumpAndSettle();
       expect(service.uploaded, ['image', 'video']);
-      expect(service.uploadedVideo, same(video));
+      expect(service.uploadedVideo!.path, isNot(video.path));
+      expect(service.uploadedVideo!.name, filename);
       expect(sent, contains('![video]'));
     });
   }

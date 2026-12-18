@@ -38,6 +38,19 @@ class Channel {
   /// [ChannelData.joinsAsGuest]).
   final bool joinsAsGuest;
 
+  /// See [ChannelData.membershipAuthority].
+  final String? membershipAuthority;
+
+  /// The kind:39000 event this channel was read from: its own `created_at`
+  /// (not the channel's creation tag, which [createdAt] prefers) and id.
+  /// Orders two copies of the metadata, newest first and the lower id on a
+  /// tie. Kept in memory only: not saved by [toJson].
+  final ({int createdAt, String id})? metadataRevision;
+
+  /// In-memory identity of the relay and signer that supplied this row.
+  /// A retained row must never seed another scope's manager store.
+  final Object? authorityScope;
+
   /// Metadata watched by the detail page. Stream activity belongs to the
   /// sidebar. Keep this record in sync with the fields above.
   Record get detailPageMetadata => (
@@ -61,6 +74,7 @@ class Channel {
     ttlDeadline,
     isUnlisted,
     joinsAsGuest,
+    membershipAuthority,
   );
 
   const Channel({
@@ -84,9 +98,16 @@ class Channel {
     this.ttlDeadline,
     this.isUnlisted = false,
     this.joinsAsGuest = false,
+    this.membershipAuthority,
+    this.metadataRevision,
+    this.authorityScope,
   });
 
-  factory Channel.fromJson(Map<String, dynamic> json) => Channel(
+  factory Channel.fromJson(
+    Map<String, dynamic> json, {
+    Object? authorityScope,
+  }) => Channel(
+    authorityScope: authorityScope,
     id: json['id'] as String,
     name: json['name'] as String,
     channelType: json['channel_type'] as String,
@@ -116,6 +137,7 @@ class Channel {
         : null,
     isUnlisted: json['unlisted'] as bool? ?? false,
     joinsAsGuest: json['joins_as_guest'] as bool? ?? false,
+    membershipAuthority: json['membership_authority'] as String?,
   );
 
   /// Inverse of [Channel.fromJson].
@@ -140,6 +162,7 @@ class Channel {
     'ttl_deadline': ttlDeadline?.toIso8601String(),
     'unlisted': isUnlisted,
     'joins_as_guest': joinsAsGuest,
+    'membership_authority': ?membershipAuthority,
   };
 
   bool get isEphemeral => ttlSeconds != null || ttlDeadline != null;
@@ -227,6 +250,8 @@ class Channel {
     ttlDeadline: details.ttlDeadline,
     isUnlisted: isUnlisted,
     joinsAsGuest: joinsAsGuest,
+    membershipAuthority: details.membershipAuthority,
+    metadataRevision: details.metadataRevision,
   );
 
   Channel copyWith({
@@ -262,6 +287,9 @@ class Channel {
     ttlDeadline: ttlDeadline,
     isUnlisted: isUnlisted,
     joinsAsGuest: joinsAsGuest ?? this.joinsAsGuest,
+    membershipAuthority: membershipAuthority,
+    metadataRevision: metadataRevision,
+    authorityScope: authorityScope,
   );
 }
 
@@ -284,6 +312,12 @@ class ChannelDetails {
   final int? ttlSeconds;
   final DateTime? ttlDeadline;
 
+  /// See [ChannelData.membershipAuthority].
+  final String? membershipAuthority;
+
+  /// See [Channel.metadataRevision]. Kept in memory only.
+  final ({int createdAt, String id})? metadataRevision;
+
   const ChannelDetails({
     required this.id,
     required this.name,
@@ -299,6 +333,8 @@ class ChannelDetails {
     this.archivedAt,
     this.ttlSeconds,
     this.ttlDeadline,
+    this.membershipAuthority,
+    this.metadataRevision,
   });
 
   factory ChannelDetails.fromJson(Map<String, dynamic> json) => ChannelDetails(
@@ -320,6 +356,7 @@ class ChannelDetails {
     ttlDeadline: json['ttl_deadline'] != null
         ? DateTime.parse(json['ttl_deadline'] as String)
         : null,
+    membershipAuthority: json['membership_authority'] as String?,
   );
 
   factory ChannelDetails.fromChannel(Channel channel) => ChannelDetails(
@@ -337,5 +374,7 @@ class ChannelDetails {
     archivedAt: channel.archivedAt,
     ttlSeconds: channel.ttlSeconds,
     ttlDeadline: channel.ttlDeadline,
+    membershipAuthority: channel.membershipAuthority,
+    metadataRevision: channel.metadataRevision,
   );
 }

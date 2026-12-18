@@ -622,7 +622,7 @@ void main() {
       );
     });
 
-    testWidgets('own messages offer reply, copy and reminder quick actions', (
+    testWidgets('own messages offer reply, copy and reminder actions', (
       tester,
     ) async {
       final message = _message(pubkey: 'self');
@@ -641,7 +641,7 @@ void main() {
     });
 
     testWidgets(
-      'places four quick action tiles between reactions and sections',
+      'groups reminders with thread following below the three quick actions',
       (tester) async {
         final prefs = await _mockPrefs();
         await _pumpSheet(
@@ -662,25 +662,28 @@ void main() {
         expect(mark.dx, lessThan(reply.dx));
         expect(mark.dy, reply.dy);
         expect(reply.dy, link.dy);
-        expect(link.dy, remind.dy);
+        expect(link.dy, lessThan(remind.dy));
         expect(reply.dx, lessThan(link.dx));
-        expect(link.dx, lessThan(remind.dx));
+
         expect(
           tester
               .getBottomLeft(find.byKey(const ValueKey('quick-reaction-more')))
               .dy,
           lessThan(reply.dy),
         );
-        expect(
-          remind.dy,
-          lessThan(tester.getTopLeft(find.byType(SheetActionSection).first).dy),
+        final section = find.ancestor(
+          of: find.text('Follow thread'),
+          matching: find.byType(SheetActionSection),
         );
-        for (final label in [
-          'Mark unread',
-          'Reply',
-          'Copy link',
-          'Remind me',
-        ]) {
+        expect(
+          find.descendant(of: section, matching: find.text('Remind me')),
+          findsOneWidget,
+        );
+        expect(
+          tester.getCenter(find.text('Follow thread')).dy,
+          lessThan(remind.dy),
+        );
+        for (final label in ['Mark unread', 'Reply', 'Copy link']) {
           expect(
             find.ancestor(
               of: find.text(label),
@@ -692,6 +695,10 @@ void main() {
         // Keep the existing labels.
         expect(find.text('Reply in thread'), findsNothing);
         expect(find.text('Remind me later'), findsNothing);
+        await tester.ensureVisible(find.text('Remind me'));
+        await tester.tap(find.text('Remind me'));
+        await tester.pumpAndSettle();
+        expect(find.text('Remind me about this message'), findsOneWidget);
       },
     );
 

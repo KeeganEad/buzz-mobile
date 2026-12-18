@@ -43,7 +43,12 @@ class BuilderlabAccount {
     required this.expiresAt,
     this.email,
     this.needsAccountSetup = false,
+    this.buzzEnabled,
   });
+
+  /// Evidence from the last session check, never an authorization decision.
+  /// Older responses may omit the list.
+  final bool? buzzEnabled;
   final bool needsAccountSetup;
   final String subject;
   final String? email;
@@ -111,9 +116,15 @@ class BuilderlabAccountClient {
   /// unexpected status such as `http302`. Safe to show; callers clear it.
   String? lastUnavailableCause;
 
-  /// The key of the last relay assertion issued, which the account has bound
-  /// by then. Callers clear it.
-  String? lastAssertedPubkey;
+  // A late assertion from a previous login cannot replace this session's key.
+  final _assertedKeys = Expando<String>();
+
+  String? assertedPubkeyFor(BuilderlabAccount? session) =>
+      session == null ? null : _assertedKeys[session];
+
+  void clearAssertedPubkey(BuilderlabAccount? session) {
+    if (session != null) _assertedKeys[session] = null;
+  }
 
   /// Runs [operation], giving it the clock hint of the last refusal (403) that
   /// its own requests to any account client received: how many minutes the
@@ -123,11 +134,8 @@ class BuilderlabAccountClient {
   static Future<T> observingRefusals<T>(
     Future<T> Function(int? Function() clockHint) operation,
   ) {
-    final evidence = _RefusalEvidence();
-    return runZoned(
-      () => operation(() => evidence.clockHint),
-      zoneValues: {_RefusalEvidence: evidence},
-    );
+    final evidence = RefusalEvidence();
+    return evidence.observe(() => operation(() => evidence.clockHint));
   }
 
   // The local wall clock, compared with a refusal's `Date`.
@@ -423,6 +431,11 @@ class BuilderlabAccountClient {
       email: result['email'] is String ? result['email'] as String : null,
       expiresAt: parsed,
       needsAccountSetup: needsSetup,
+      buzzEnabled: switch (result['enabled_products']) {
+        final List products when products.every((item) => item is String) =>
+          products.contains('BUILDERLAB_PRODUCT_BUZZ'),
+        _ => null,
+      },
     );
   }
 
@@ -535,13 +548,16 @@ class BuilderlabAccountClient {
     required String expectedSubject,
   }) async {
     final pubkey = AccountIdentityStore.publicKeyForNsec(nsec);
+    final session = account;
     final value = await _post(
       '/v1/buzz/identity/assertions',
       {'relay_url': relay, 'nostr_pubkey': pubkey},
       signingKey: nsec,
       expectedSubject: expectedSubject,
     );
-    lastAssertedPubkey = pubkey;
+    if (session != null && identical(session, account)) {
+      _assertedKeys[session] = pubkey;
+    }
     return value;
   }
 
@@ -726,13 +742,22 @@ class BuilderlabAccountClient {
         onHeaders: (headers) {
           final status = headers.statusCode;
           if (status >= 200 && status < 300) return;
-          if (status == 403) {
-            final evidence = Zone.current[_RefusalEvidence];
-            if (evidence is _RefusalEvidence) {
-              evidence.clockHint = clockHintMinutes(
-                headers.headers['date'],
-                _now(),
+          if (status == 401 || status == 403) {
+            final evidence = Zone.current[RefusalEvidence];
+            if (evidence is RefusalEvidence) {
+              evidence._refusals.add(
+                IdentityRefusal(
+                  sessionCheck: path == '/v1/auth/me',
+                  status: status,
+                  cfRay: headers.headers.entries
+                      .where((entry) => entry.key.toLowerCase() == 'cf-ray')
+                      .singleOrNull
+                      ?.value,
+                ),
               );
+              evidence._clockHint = status == 401
+                  ? null
+                  : clockHintMinutes(headers.headers['date'], _now());
             }
           }
           if (const {401, 403, 400, 404, 409, 422}.contains(status) &&
@@ -850,7 +875,46 @@ class BuilderlabAccountClient {
   }
 }
 
+/// One refused request during identity lookup. Only the hexadecimal Ray ID
+/// is useful for correlation. Discard the optional data center and all
+/// malformed values, including lists of multiple headers.
+final class IdentityRefusal {
+  IdentityRefusal({
+    required this.sessionCheck,
+    required this.status,
+    String? cfRay,
+  }) : rayId = cfRay == null
+           ? null
+           : _ray.firstMatch(cfRay)?.group(1)?.toLowerCase();
+
+  static final _ray = RegExp(r'^([0-9a-fA-F]{16})(?:-[A-Z]{3})?$');
+  final bool sessionCheck;
+  final int status;
+  final String? rayId;
+}
+
 /// What [BuilderlabAccountClient.observingRefusals] collects for one operation.
-class _RefusalEvidence {
-  int? clockHint;
+class RefusalEvidence {
+  final _refusals = <IdentityRefusal>[];
+  List<IdentityRefusal> get refusals => List.unmodifiable(_refusals);
+  int? _clockHint;
+  int? get clockHint => _clockHint;
+
+  Future<T> observe<T>(Future<T> Function() operation) =>
+      runZoned(operation, zoneValues: {RefusalEvidence: this});
+
+  /// A product snapshot and a clock offset are clues, not proof of cause.
+  String lookupDenial(bool? buzzEnabled, {required bool setupRequired}) =>
+      switch (_refusals.lastOrNull?.status) {
+        403 when _refusals.last.sessionCheck =>
+          'account.denied.http401.sessionCheck403',
+        403 when setupRequired => 'account.denied.http403.setupRequired',
+        401 => 'account.denied.http401.validSession',
+        403 when buzzEnabled == false => 'account.denied.http403.buzzNotListed',
+        403 when clockHint != null =>
+          'account.denied.http403.clockSkewSuspected',
+        403 when buzzEnabled == true => 'account.denied.http403.buzzListed',
+        403 => 'account.denied.http403.unknown',
+        _ => 'account.denied',
+      };
 }

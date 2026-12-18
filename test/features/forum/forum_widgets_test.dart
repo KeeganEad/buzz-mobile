@@ -1,8 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:nostr/nostr.dart' as nostr;
+import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/drafts/draft_attachments.dart';
+import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
@@ -17,6 +22,8 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+part 'forum_reply_draft.dart';
 
 const _channelId = 'forum-channel';
 
@@ -67,10 +74,13 @@ Widget _buildPostCard({
   void Function(String)? onDelete,
   TextScaler textScaler = TextScaler.noScaling,
   Set<String> knownAgentPubkeys = const {},
+  UserCacheNotifier Function()? cache,
 }) {
   return ProviderScope(
     overrides: [
-      userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(users)),
+      userCacheProvider.overrideWith(
+        cache ?? () => _FakeUserCacheNotifier(users),
+      ),
       knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
     ],
     child: MaterialApp(
@@ -96,6 +106,7 @@ Widget _buildPostsView({
   required ForumPostsResponse postsResponse,
   Channel? channel,
   double? headerHeight,
+  _ReplySession? session,
   Map<String, UserProfile> users = const {},
 }) {
   final ch = channel ?? _forumChannel;
@@ -103,6 +114,8 @@ Widget _buildPostsView({
     overrides: [
       userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(users)),
       profileProvider.overrideWith(() => _FakeProfileNotifier()),
+      savedPrefsProvider.overrideWithValue(_testPrefs),
+      if (session != null) ...session.overrides,
       forumPostsProvider(ch.id).overrideWith((ref) async => postsResponse),
       relayClientProvider.overrideWithValue(
         RelayClient(baseUrl: 'http://localhost:3000'),
@@ -127,6 +140,7 @@ late SharedPreferences _testPrefs;
 
 Widget _buildThreadPage({
   required ForumThreadResponse threadResponse,
+  _ReplySession? session,
   String postEventId = 'post1',
   String? currentPubkey = 'self',
   bool isMember = true,
@@ -135,15 +149,19 @@ Widget _buildThreadPage({
   Set<String> knownAgentPubkeys = const {},
   Set<String> channelBotPubkeys = const {},
   TextScaler textScaler = TextScaler.noScaling,
+  UserCacheNotifier Function()? cache,
 }) {
   return ProviderScope(
     overrides: [
-      userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(users)),
+      userCacheProvider.overrideWith(
+        cache ?? () => _FakeUserCacheNotifier(users),
+      ),
       knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
       channelBotPubkeysProvider(
         _channelId,
       ).overrideWith((ref) async => channelBotPubkeys),
       profileProvider.overrideWith(() => _FakeProfileNotifier()),
+      if (session != null) ...session.overrides,
       forumThreadProvider((
         channelId: _channelId,
         eventId: postEventId,
@@ -398,6 +416,18 @@ void main() {
 
       expect(find.text('Alice'), findsOneWidget);
       expect(find.text('Hello forum'), findsOneWidget);
+    });
+
+    testWidgets('an author only a background read cached gets its verified '
+        'name', (tester) async {
+      final cache = _SeenUsers(const {'alice': _aliceProfile}, {'alice'});
+      await tester.pumpWidget(
+        _buildPostCard(post: _makePost(), cache: () => cache),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Alice'), findsOneWidget);
+      expect(cache.seen, {'alice'});
     });
 
     testWidgets('asks once for a referenced key that has no profile', (
@@ -919,30 +949,47 @@ void main() {
       expect(isAgent('forum-reply-avatar-human-reply'), isFalse);
     });
 
-    testWidgets('reply draft uses the published reply text style', (
-      tester,
-    ) async {
+    testWidgets('the post and reply authors only a background read cached '
+        'get their verified names', (tester) async {
+      final cache = _SeenUsers(
+        const {
+          'alice': _aliceProfile,
+          'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+        },
+        {'alice', 'bob'},
+      );
       await tester.pumpWidget(
         _buildThreadPage(
           threadResponse: ForumThreadResponse(
             post: _makePost(),
-            replies: const [],
-            totalReplies: 0,
+            replies: const [
+              ThreadReply(
+                eventId: 'bob-reply',
+                pubkey: 'bob',
+                content: 'A reply',
+                kind: 45003,
+                createdAt: 2000,
+                channelId: _channelId,
+                tags: [
+                  ['h', _channelId],
+                ],
+                depth: 1,
+              ),
+            ],
+            totalReplies: 1,
           ),
+          cache: () => cache,
         ),
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Reply to this post\u2026'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(EditableText), 'Draft reply');
-      await tester.pump();
-
-      // A draft wraps exactly as the reply it publishes.
-      final field = tester.widget<EditableText>(find.byType(EditableText));
-      expect(field.style.fontSize, messageBodyTextStyle.fontSize);
-      expect(field.style.height, messageBodyTextStyle.height);
+      expect(cache.seen, {'alice', 'bob'});
     });
+
+    testWidgets(
+      'reply draft keeps its style and retries only on the original post',
+      _replyDraft,
+    );
 
     testWidgets('shows original post and replies header', (tester) async {
       await tester.pumpWidget(
@@ -1248,6 +1295,22 @@ class _FakeUserCacheNotifier extends UserCacheNotifier {
 
   @override
   UserProfile? get(String pubkey) => _users[pubkey.toLowerCase()];
+}
+
+/// A cache whose [untracked] names only a background read stored, so
+/// whoever shows one tracks its verified name ([seen]).
+class _SeenUsers extends _FakeUserCacheNotifier {
+  _SeenUsers(super.users, this.untracked);
+
+  final Set<String> untracked;
+  final seen = <String>{};
+
+  @override
+  bool needsSeenTracking(String pubkey) =>
+      untracked.contains(pubkey) && !seen.contains(pubkey);
+
+  @override
+  void trackSeen(Iterable<String> pubkeys) => seen.addAll(pubkeys);
 }
 
 class _FakeProfileNotifier extends ProfileNotifier {

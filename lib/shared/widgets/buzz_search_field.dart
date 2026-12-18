@@ -18,13 +18,16 @@ const double _searchIdleIconInset = Grid.xxs;
 const double _searchCompactTextInset =
     _searchIdleIconInset + _searchCompactIconSize + Grid.xxs;
 
-double buzzSearchPageFieldHeight(BuildContext context) {
+double buzzSearchPageFieldHeight(
+  BuildContext context, {
+  double minimum = Grid.xl,
+}) {
   final scaledFontSize = MediaQuery.textScalerOf(
     context,
   ).scale(buzzSearchIdleTextSize);
   final contentHeight =
       scaledFontSize * (20 / buzzSearchIdleTextSize) + Grid.xxs * 2;
-  return contentHeight > Grid.xl ? contentHeight : Grid.xl;
+  return contentHeight > minimum ? contentHeight : minimum;
 }
 
 /// Buzz's global-search text field treatment, shared by search-like inputs.
@@ -45,6 +48,8 @@ class BuzzSearchField extends StatelessWidget {
     required this.onChanged,
     required this.onSubmitted,
     this.fieldKey = const Key('search-field'),
+    this.cornerRadius,
+    this.leadingControlSize,
     this.autocorrect = true,
     this.enableSuggestions = true,
     this.enabled = true,
@@ -72,6 +77,12 @@ class BuzzSearchField extends StatelessWidget {
 
   /// Background color of the field.
   final Color surfaceColor;
+
+  /// Overrides the platform radius when the field provides its own capsule.
+  final double? cornerRadius;
+
+  /// Align the magnifier with a square toolbar control.
+  final double? leadingControlSize;
 
   /// Whether the field is in its compact editing state.
   final bool isEditing;
@@ -111,11 +122,16 @@ class BuzzSearchField extends StatelessWidget {
     final android = defaultTargetPlatform == TargetPlatform.android;
     final idleIconSize = android
         ? buzzSearchControlIconSize * 0.75
-        : _searchIdleIconSize;
-    final idleTextInset = _searchIdleIconInset + idleIconSize + Grid.xxs;
+        : leadingControlSize == null
+        ? _searchIdleIconSize
+        : leadingControlSize! / 2;
+    final inset = leadingControlSize == null
+        ? _searchIdleIconInset
+        : (leadingControlSize! - idleIconSize) / 2;
+    final idleTextInset = inset + idleIconSize + Grid.xxs;
     final textInset = isEditing ? _searchCompactTextInset : idleTextInset;
     final searchIcon = Padding(
-      padding: const EdgeInsets.only(left: _searchIdleIconInset),
+      padding: EdgeInsets.only(left: inset),
       child: AnimatedScale(
         duration: reduceMotion ? Duration.zero : motionDuration,
         curve: Curves.easeInOutCubic,
@@ -132,7 +148,9 @@ class BuzzSearchField extends StatelessWidget {
       decoration: BoxDecoration(
         color: surfaceColor,
         border: Border.fromBorderSide(context.navigationControlStroke),
-        borderRadius: BorderRadius.circular(android ? Radii.full : Radii.lg),
+        borderRadius: BorderRadius.circular(
+          cornerRadius ?? (android ? Radii.full : Radii.lg),
+        ),
       ),
       child: Stack(
         children: [

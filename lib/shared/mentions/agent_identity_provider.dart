@@ -71,6 +71,10 @@ class _AgentDirectoryMemo {
   List<AgentDirectoryEntry>? agents;
   Map<String, String>? owners;
   List<AgentDirectoryEntry>? ownersOf;
+
+  /// The kind:0 profiles the owner read fetched, by agent, kept with
+  /// [owners].
+  Map<String, NostrEvent>? profiles;
 }
 
 /// One memo per community, so nothing read in one reaches another.
@@ -127,10 +131,29 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
   if (identical(agents, memo.agents)) {
     memo
       ..owners = owners
-      ..ownersOf = agents;
+      ..ownersOf = agents
+      ..profiles = _newestProfiles(events);
   }
   return owners;
 });
+
+Map<String, NostrEvent> _newestProfiles(List<NostrEvent> events) {
+  final newest = <String, NostrEvent>{};
+  for (final event in events) {
+    if (event.kind != 0) continue;
+    final key = event.pubkey.toLowerCase();
+    if ((newest[key]?.createdAt ?? -1) < event.createdAt) newest[key] = event;
+  }
+  return newest;
+}
+
+/// The kind:0 profiles [agentOwnersProvider] last fetched in this
+/// community for the directory's agents, by agent, so a reader that needs
+/// one of them signed doesn't download it again. Empty until that read
+/// ends; reading this never starts it. Unchecked: a reader admits them as
+/// it would its own.
+Map<String, NostrEvent> agentDirectoryProfiles(Ref ref) =>
+    ref.read(_agentDirectoryMemoProvider).profiles ?? const {};
 
 /// The agent directory, or while a reconnect rereads it, the one last read
 /// in this community, so derived names and keys do not empty and refill.
@@ -138,6 +161,39 @@ List<AgentDirectoryEntry> _heldAgentDirectory(Ref ref) =>
     ref.watch(agentDirectoryProvider).asData?.value ??
     ref.watch(_agentDirectoryMemoProvider).agents ??
     const [];
+
+/// Agents identified one at a time, such as a DM partner whose own kind
+/// 10100 a conversation looked up directly, which can fall outside the
+/// latest-100 directory. Only positive evidence is added, and it lasts for the
+/// relay scope, so a send reads it without waiting on the network.
+final resolvedAgentPubkeysProvider =
+    NotifierProvider<ResolvedAgentPubkeys, Set<String>>(
+      ResolvedAgentPubkeys.new,
+    );
+
+class ResolvedAgentPubkeys extends Notifier<Set<String>> {
+  @override
+  Set<String> build() {
+    ref.watch(relayConfigProvider);
+    return const {};
+  }
+
+  void add(String pubkey) {
+    final key = pubkey.toLowerCase();
+    if (state.contains(key)) return;
+    state = Set.unmodifiable({...state, key});
+  }
+}
+
+/// The agents a send can count without waiting on the network: the directory
+/// only if something already built it (a cold notification reply must not
+/// start that read), plus agents a conversation resolved directly. Live
+/// sends and queued text both decide a 1:1 partner's tag from this.
+Set<String> readSendAgentPubkeys(Ref ref) => {
+  if (ref.exists(knownAgentPubkeysProvider))
+    ...ref.read(knownAgentPubkeysProvider),
+  ...ref.read(resolvedAgentPubkeysProvider),
+};
 
 /// Pubkeys currently known to represent agents across the active relay.
 ///

@@ -46,7 +46,11 @@ class AgentAvatarSelection {
       _uploaded = null;
     }
     final upload = _uploaded ??= service
-        .uploadBytes(bytes!, mimeType: 'image/png')
+        .uploadBytes(
+          bytes!,
+          mimeType: 'image/png',
+          usage: MediaUploadUsage.avatar,
+        )
         .then((value) => value.url);
     try {
       return await upload;

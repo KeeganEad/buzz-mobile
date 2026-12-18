@@ -25,6 +25,8 @@ import 'huddle_timeline.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/share/share_suggestions.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/native_profile_sheet.dart';
+import '../../shared/widgets/profile_sheet_bottom_inset.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import 'message_footer_layout.dart';
 import 'reply_summary_link.dart';
@@ -121,6 +123,7 @@ import 'message_long_press_region.dart';
 import 'message_reply_drag_target.dart';
 import 'message_content.dart';
 import 'message_mention_pill.dart';
+import 'membership_authority_store.dart';
 import 'message_media_avatar.dart';
 import 'message_skeleton_body.dart';
 import '../../shared/read_state/deferred_read_state_update.dart';
@@ -136,7 +139,7 @@ import 'sticky_date_header.dart';
 import 'date_header_scroll_activity.dart';
 import 'thread_detail_page.dart';
 import 'thread_replies_provider.dart';
-import 'open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'reading_marks.dart';
 import 'message_row_cache.dart';
 import 'timeline_message.dart';
@@ -189,6 +192,7 @@ double _conversationHeaderHeight(
 );
 
 class _ResolvedChannelDetailPage extends HookConsumerWidget {
+  final MembershipAuthorityStore openingAuthorities;
   final Channel channel;
 
   /// Uses personal assistant routing for a chat placed in Me.
@@ -210,6 +214,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
 
   const _ResolvedChannelDetailPage({
+    required this.openingAuthorities,
     super.key,
     required this.channel,
     required this.personalChat,
@@ -268,7 +273,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       initial: initialAssistant,
       messages: relayMessagesState.value ?? const [],
     );
-    final detailsAsync = ref.watch(channelDetailsProvider(channel.id));
+    final detailsAsync = ref.watch(
+      channelDetailsProvider((openingAuthorities, channel.id)),
+    );
     final isOrdinaryStream = channel.isStream && !personalChat;
     final listedChannel = _watchListedChannel(
       ref,
@@ -682,6 +689,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
 
     Future<void> openChannelDetails() async {
       final shouldClose = await showChannelDetailsPage(
+        openingAuthorities: openingAuthorities,
         context: context,
         channel: resolvedChannel,
         currentPubkey: currentPubkey,

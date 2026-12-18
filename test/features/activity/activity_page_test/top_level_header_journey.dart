@@ -30,7 +30,8 @@ void _activityTopLevelHeaderJourneys(
   final filters = find.byKey(const ValueKey('activity-filters'));
   final list = find.byType(CustomScrollView);
   // The fade that runs from the top of the screen past the chips. It only
-  // appears once rows are under the header.
+  // appears once rows are under the header, and only where UIKit draws no
+  // scroll edge of its own (before iOS 26).
   final headerSurface = find.byWidgetPredicate(
     (w) => w is NavigationBackdrop && w.fade && w.suppressNativeView,
   );
@@ -42,9 +43,11 @@ void _activityTopLevelHeaderJourneys(
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      await buildTab(
-        feed: longFeed,
-        mediaPadding: const EdgeInsets.only(top: 47),
+      IosNavigationMetricsHost(
+        child: await buildTab(
+          feed: longFeed,
+          mediaPadding: const EdgeInsets.only(top: 47),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -74,6 +77,21 @@ void _activityTopLevelHeaderJourneys(
       findsOneWidget,
       reason: 'rows under the header are covered',
     );
+    // From iOS 26 UIKit draws the soft scroll edge instead, even when the
+    // report carries an unusable zero-height row (Duo), which keeps the
+    // measured layout.
+    final chipsTop = tester.getTopLeft(filters).dy;
+    IosNavigationMetrics.update(tester.element(find.byType(ActivityPage)), {
+      'compactHeight': 0.0,
+      'systemScrollEdge': true,
+    });
+    await tester.pump();
+    expect(
+      headerSurface,
+      findsNothing,
+      reason: 'UIKit supplies the scrolled backdrop',
+    );
+    expect(tester.getTopLeft(filters).dy, chipsTop);
 
     // The chips still work from there, down to a status message that
     // doesn't scroll: the title is back and the chips sit under it again.

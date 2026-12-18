@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
@@ -233,9 +234,9 @@ class IosNavigationBar extends HookConsumerWidget {
     final viewKey = useMemoized(GlobalKey.new);
     final reportedSlot = useState<({int layout, Rect rect})?>(null);
     final layoutCounter = useRef(0);
-    final portraitHeader = IosNavigationMetrics.of(context).portraitHeaderFor(
-      View.of(context).physicalSize / View.of(context).devicePixelRatio,
-    );
+    final portraitHeader = IosNavigationMetrics.of(
+      context,
+    ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context));
     final inlinePortrait = portraitHeader != null && titleAvatars.isNotEmpty;
     final portraitLayout = useMemoized(() => ++layoutCounter.value, [
       inlinePortrait,
@@ -591,6 +592,13 @@ class IosNavigationBar extends HookConsumerWidget {
     }, [channel.value, offset, collapseRange]);
 
     final route = ModalRoute.of(context);
+    // Create the native bar once its route has been current. A page first
+    // built under another route (Home, while the join flow still covers it)
+    // would otherwise create its bar there and keep it through the reveal,
+    // which can leave iOS with an empty accessibility tree. Once created, the
+    // bar stays while later routes cover it.
+    final created = useRef(false);
+    if (route == null || route.isCurrent) created.value = true;
     useEffect(() {
       var active = true;
       Future<void> restoreOnReveal() async {
@@ -645,18 +653,20 @@ class IosNavigationBar extends HookConsumerWidget {
       };
     }, [channel.value, offset, collapseRange, route]);
 
-    final nativeBar = UiKitView(
-      key: viewKey,
-      viewType: viewType,
-      creationParams: {
-        ...payload,
-        if (largeTitle) 'initialScrollOffset': offset?.value ?? 0.0,
-      },
-      creationParamsCodec: const StandardMessageCodec(),
-      onPlatformViewCreated: (id) {
-        channel.value = MethodChannel('$viewType/$id');
-      },
-    );
+    final Widget nativeBar = !created.value
+        ? const SizedBox.expand()
+        : UiKitView(
+            key: viewKey,
+            viewType: viewType,
+            creationParams: {
+              ...payload,
+              if (largeTitle) 'initialScrollOffset': offset?.value ?? 0.0,
+            },
+            creationParamsCodec: const StandardMessageCodec(),
+            onPlatformViewCreated: (id) {
+              channel.value = MethodChannel('$viewType/$id');
+            },
+          );
     return Stack(
       fit: StackFit.expand,
       children: [

@@ -6,6 +6,7 @@ const _channelDetailsSectionPadding = Grid.twelve;
 
 /// Opens the combined mobile channel settings page.
 Future<bool?> showChannelDetailsPage({
+  MembershipAuthorityStore? openingAuthorities,
   required BuildContext context,
   required Channel channel,
   required String? currentPubkey,
@@ -14,20 +15,29 @@ Future<bool?> showChannelDetailsPage({
   String? sectionId,
   Widget Function(Widget)? soloSettings,
   bool personalChat = false,
-}) => Navigator.of(context).push<bool>(
-  MaterialPageRoute<bool>(
-    builder: (_) => CoveredRouteKeyboardInsets(
-      child: ChannelDetailsPage(
-        channel: channel,
-        currentPubkey: currentPubkey,
-        onMemberTap: onMemberTap,
-        sectionId: sectionId,
-        personalChat: personalChat,
-        soloSettings: soloSettings,
+}) {
+  final original =
+      openingAuthorities ??
+      ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(membershipAuthorityStoreProvider);
+  return Navigator.of(context).push<bool>(
+    MaterialPageRoute<bool>(
+      builder: (_) => CoveredRouteKeyboardInsets(
+        child: ChannelDetailsPage(
+          openingAuthorities: original,
+          channel: channel,
+          currentPubkey: currentPubkey,
+          onMemberTap: onMemberTap,
+          sectionId: sectionId,
+          personalChat: personalChat,
+          soloSettings: soloSettings,
+        ),
       ),
     ),
-  ),
-);
+  );
+}
 
 /// Opens the channel settings page as a bottom sheet, presented like the
 /// channel list's long-press actions sheet.
@@ -42,9 +52,15 @@ Future<bool?> showChannelDetailsSheet({
   Widget Function(Widget, Widget Function(MeChatSettings))? soloSettings,
   bool personalChat = false,
 }) {
+  final authorities = ProviderScope.containerOf(
+    context,
+    listen: false,
+  ).read(membershipAuthorityStoreProvider);
+  authorities.acceptChannel(channel);
   // Solo reuses the title menu, including its live agent and workspace pickers.
   Widget content(BuildContext context, {bool nativePresentation = false}) =>
       ChannelDetailsPage(
+        openingAuthorities: authorities,
         channel: channel,
         currentPubkey: currentPubkey,
         onMemberTap:
@@ -68,7 +84,9 @@ Future<bool?> showChannelDetailsSheet({
 
 /// Combined channel identity, membership, organization, and lifecycle page.
 class ChannelDetailsPage extends HookConsumerWidget {
+  final MembershipAuthorityStore? openingAuthorities;
   const ChannelDetailsPage({
+    this.openingAuthorities,
     super.key,
     required this.channel,
     required this.currentPubkey,
@@ -247,6 +265,75 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
+    // Only the scoped store can supply signed revisions. A route can have
+    // merged cached details or retained a listing from another community.
+    final authorities = ref.watch(membershipAuthorityStoreProvider);
+    final original = useRef(openingAuthorities ?? authorities);
+    final showManager =
+        regularChannel && identical(original.value, authorities);
+    String? newestAuthority(Channel? listed) {
+      final signed = authorities[resolvedChannel.id];
+      if (signed != null) return signed.authority;
+      final snapshot = listed ?? resolvedChannel;
+      if (snapshot.metadataRevision != null ||
+          (snapshot.authorityScope != null &&
+              !identical(snapshot.authorityScope, authorities.scope))) {
+        return null;
+      }
+      return snapshot.membershipAuthority;
+    }
+
+    final authority = showManager
+        ? ref.watch(
+            channelByIdProvider(resolvedChannel.id).select(newestAuthority),
+          )
+        : null;
+    // While covered (TickerMode off), settings neither rebuilds for a store
+    // change nor looks a manager up, even when something else rebuilds it
+    // (a rotation changing its padding). Once visible it checks once: a
+    // winner it hasn't shown, or shown but not looked up, rebuilds it.
+    final visible = TickerMode.getValuesNotifier(context);
+    final shownAuthority = useRef(authority);
+    shownAuthority.value = authority;
+    final requestedAuthority = useRef<String?>(null);
+    final authorityChanges = useState(0);
+    useEffect(() {
+      if (!showManager) return null;
+      var active = true;
+      final id = resolvedChannel.id;
+      void onAccepted() {
+        if (!active || !visible.value.enabled) return;
+        if (SchedulerBinding.instance.schedulerPhase ==
+            SchedulerPhase.persistentCallbacks) {
+          // A conversation route opening this channel accepts its copy while
+          // it builds; rebuild after the frame.
+          SchedulerBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted) onAccepted();
+          });
+          return;
+        }
+        final next = newestAuthority(ref.read(channelByIdProvider(id)));
+        if (next != shownAuthority.value ||
+            (next != null && next != requestedAuthority.value)) {
+          authorityChanges.value++;
+        }
+      }
+
+      final stop = authorities.listen(id, onAccepted);
+      visible.addListener(onAccepted);
+      return () {
+        active = false;
+        stop();
+        visible.removeListener(onAccepted);
+      };
+    }, [authorities, visible, showManager, resolvedChannel]);
+    if (visible.value.enabled) {
+      if (authority != null) requestLinkedProfiles(ref, {authority});
+      requestedAuthority.value = authority;
+    }
+    final authorityLabel = authority == null
+        ? null
+        : watchChannelIdentityLabel(ref, resolvedChannel.id, authority);
     final participants = resolvedChannel.participantPubkeys
         .map((pubkey) => pubkey.toLowerCase())
         .toSet();
@@ -254,6 +341,23 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final counterpart =
         isDirectDm && participants.contains(resolvedCurrentPubkey)
         ? participants.where((pubkey) => pubkey != resolvedCurrentPubkey).single
+        : null;
+    final profileRow = !solo && counterpart != null
+        ? AppListRow(
+            icon: BuzzIcons.user,
+            title: 'View profile',
+            trailing: const _ChannelDetailsChevron(),
+            onTap: () => showUserProfileSheet(
+              context,
+              counterpart,
+              initiallyExpanded: true,
+              names: channelIdentityNamesProvider(resolvedChannel.id),
+              contextualActions: (_) => ChannelMemberProfileActions(
+                channel: resolvedChannel,
+                pubkey: counterpart,
+              ),
+            ),
+          )
         : null;
     final counterpartProfile = userCache[counterpart];
     final identityNames = ref.watch(identityNameSourcesProvider);
@@ -400,9 +504,16 @@ class ChannelDetailsPage extends HookConsumerWidget {
     Future<void> joinChannel() async {
       if (isJoining.value) return;
       isJoining.value = true;
+      // Opened as a sheet, this page's snackbar sits behind it, and the page
+      // may be gone when the relay answers: the root overlay outlives both.
+      final overlay = Overlay.of(context, rootOverlay: true);
       try {
         await ref.read(channelActionsProvider).joinChannel(resolvedChannel.id);
         if (context.mounted) Navigator.of(context).pop(false);
+      } on MembershipRequestPending catch (request) {
+        if (overlay.mounted) {
+          showBuzzToastOn(overlay, request.message, kind: ToastKind.generic);
+        }
       } on ChannelJoinUnconfirmed {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showFeedbackSnackBar(
@@ -424,7 +535,8 @@ class ChannelDetailsPage extends HookConsumerWidget {
           );
         }
       } finally {
-        isJoining.value = false;
+        // The page can close while the relay answers.
+        if (context.mounted) isJoining.value = false;
       }
     }
 
@@ -544,6 +656,13 @@ class ChannelDetailsPage extends HookConsumerWidget {
       iconColumnWidth: aligned ? Grid.md : null,
       verticalPadding: _channelDetailsSectionPadding,
       children: [
+        if (authority != null)
+          _MembershipAuthorityRow(
+            key: const ValueKey('channel-details-membership-authority-row'),
+            pubkey: authority,
+            label: authorityLabel,
+            onMemberTap: onMemberTap,
+          ),
         if (canAddMembers)
           AppListRowRaw(
             key: const ValueKey('channel-details-add-members-row'),
@@ -784,6 +903,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
                 ),
             ],
           ),
+          if (profileRow != null) SheetActionSection(children: [profileRow]),
           if (settings != null)
             SheetActionSection(
               children: [
@@ -939,6 +1059,12 @@ class ChannelDetailsPage extends HookConsumerWidget {
             ),
           ),
         ),
+        if (profileRow != null)
+          AppListCard(
+            iconColumnWidth: aligned ? Grid.md : null,
+            verticalPadding: _channelDetailsSectionPadding,
+            children: [profileRow],
+          ),
         if (solo)
           (sheetSoloSettings?.call(renameRow, (settings) => settings) ??
               soloSettings?.call(renameRow) ??

@@ -83,6 +83,10 @@ final class NativeConfirmationDialogCoordinator: NSObject {
     presenter.present(alert, animated: !UIAccessibility.isReduceMotionEnabled)
   }
 
+  func interrupt(_ controller: UIViewController) {
+    if controller === alert { resolve(cancelValue) }
+  }
+
   /// Dismisses an outstanding alert without authorizing any action.
   func cancel() { finish(cancelValue) }
 

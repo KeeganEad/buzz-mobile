@@ -318,16 +318,31 @@ class _AgentsNavigation extends HookConsumerWidget {
                       // workspace, not the window: the rail may take some.
                       final wide =
                           defaultTargetPlatform == TargetPlatform.iOS &&
-                          usesConversationPanes(context, strip: strip);
+                          usesConversationPanes(
+                            listContext,
+                            strip: strip,
+                            windowSize:
+                                View.of(listContext).physicalSize /
+                                View.of(listContext).devicePixelRatio,
+                          );
+                      final directoryAvatar = ref
+                          .read(ownedAgentDirectoryProvider)
+                          .asData
+                          ?.value
+                          .where((entry) => entry.pubkey == pubkey)
+                          .firstOrNull
+                          ?.avatarUrl;
                       Widget profile({
                         ValueChanged<Channel>? onOpenChannel,
                         EdgeInsets contentPadding = EdgeInsets.zero,
                       }) => UserProfileSheet(
                         onOpenChannel: onOpenChannel,
                         embedded: onOpenChannel != null,
+                        sheetControls: onOpenChannel == null,
                         contentPadding: contentPadding,
                         pubkey: pubkey,
                         agentPresentation: true,
+                        initialAvatarUrl: directoryAvatar,
                         agentSubtitleIcon:
                             controller.agents.any(
                               (agent) => agent['agent_pubkey'] == pubkey,
@@ -386,6 +401,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                       }
                       final channel = await showBuzzModalBottomSheet<Channel>(
                         context: listContext,
+                        useSafeArea: true,
                         // Over the tab bar and New too, which a tab tap
                         // would otherwise destroy the sheet under.
                         useRootNavigator: true,
@@ -393,6 +409,10 @@ class _AgentsNavigation extends HookConsumerWidget {
                         showDragHandle: false,
                         showCloseButton: false,
                         showRailCloseButton: true,
+                        detentCorners: true,
+                        backgroundColor: utilitySurfaceThemeData(
+                          Theme.of(listContext),
+                        ).scaffoldBackgroundColor,
                         padHorizontal: false,
                         padBottom: false,
                         // The artwork paints edge to edge; clip it to the
