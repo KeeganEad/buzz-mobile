@@ -35,9 +35,9 @@ bool _useNotificationsVisible(WidgetRef ref, {required bool selected}) {
 }
 
 class _NotificationsSection extends HookConsumerWidget {
-  const _NotificationsSection({required this.listMessenger});
+  const _NotificationsSection({required this.visibleMessenger});
 
-  final GlobalKey<ScaffoldMessengerState> listMessenger;
+  final ScaffoldMessengerState? Function() visibleMessenger;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -93,17 +93,12 @@ class _NotificationsSection extends HookConsumerWidget {
       }
       // Turning on saves nothing when it fails, so the switch stays off; say
       // so, and a second tap retries (rule 29).
-      final detailMessenger = ScaffoldMessenger.of(context);
       unawaited(
         communities.setPushNotificationsEnabled(community.id, true).catchError((
           Object error,
         ) {
           debugPrint('Turning on notifications failed: $error');
-          // Back may have returned to the list while the request was pending.
-          final messenger =
-              context.mounted && ModalRoute.of(context)?.isCurrent == true
-              ? detailMessenger
-              : listMessenger.currentState;
+          final messenger = visibleMessenger();
           if (messenger == null || !messenger.mounted) return;
           messenger.showFeedbackSnackBar(
             const SnackBar(

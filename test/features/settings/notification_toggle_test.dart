@@ -383,19 +383,26 @@ void main() {
       // next tap retries.
       final afterBack = outcome == 'accepted';
       final afterClose = outcome == 'scaled';
-      if (afterBack || afterClose) secure.delayedWrite = Completer<void>();
+      final reopen = outcome == 'unanswered';
+      if (afterBack || afterClose || reopen) {
+        secure.delayedWrite = Completer<void>();
+      }
       secure.failWrites = true;
       await tester.tap(
         find.byKey(const ValueKey('push-notifications-setting')),
       );
       await tester.pumpAndSettle();
-      if (afterBack || afterClose) {
-        if (afterBack) {
+      if (secure.delayedWrite != null) {
+        if (afterBack || reopen) {
           await tester.binding.handlePopRoute();
         } else {
           showingSettings.value = false;
         }
         await tester.pumpAndSettle();
+        if (reopen) {
+          await tester.tap(find.text('Notifications'));
+          await tester.pumpAndSettle();
+        }
         secure.delayedWrite!.completeError(Exception('Write failed'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -404,15 +411,17 @@ void main() {
           expect(find.byType(SnackBar), findsNothing);
           showingSettings.value = true;
           await tester.pumpAndSettle();
-        } else {
+        } else if (afterBack) {
           expect(find.text('Set status'), findsOneWidget);
           expect(
             find.text('Couldn’t turn on notifications. Try again.'),
             findsOneWidget,
           );
         }
-        await tester.tap(find.text('Notifications'));
-        await tester.pumpAndSettle();
+        if (!reopen) {
+          await tester.tap(find.text('Notifications'));
+          await tester.pumpAndSettle();
+        }
       }
       if (!afterBack && !afterClose) {
         expect(
@@ -428,6 +437,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
       expect((await storage.loadAll()).single.pushNotificationsEnabled, isTrue);
+      if (reopen) {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Set status'), findsOneWidget);
+        expect(
+          find.text('Couldn’t turn on notifications. Try again.'),
+          findsNothing,
+        );
+        await tester.tap(find.text('Notifications'));
+        await tester.pumpAndSettle();
+      }
       expect(
         session.leases.where((lease) => lease['active'] == true).length,
         2,

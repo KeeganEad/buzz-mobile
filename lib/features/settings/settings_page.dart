@@ -112,7 +112,16 @@ class SettingsPage extends HookConsumerWidget {
     final listMessenger = useMemoized(
       () => GlobalKey<ScaffoldMessengerState>(),
     );
+    final detailMessenger = useMemoized(
+      () => GlobalKey<ScaffoldMessengerState>(),
+    );
     final controller = useMemoized(ConversationPaneController.new);
+
+    // The original detail route may have closed and reopened during a save.
+    ScaffoldMessengerState? visibleMessenger() => controller.selectedId == null
+        ? listMessenger.currentState
+        : detailMessenger.currentState;
+
     useEffect(() => controller.dispose, [controller]);
     useListenable(controller);
     final extensions = _extensionsVisible(ref);
@@ -136,7 +145,7 @@ class SettingsPage extends HookConsumerWidget {
         (
           'Notifications',
           BuzzIcons.bell,
-          _NotificationsSection(listMessenger: listMessenger),
+          _NotificationsSection(visibleMessenger: visibleMessenger),
         ),
       ('Chats', BuzzIcons.messageCircle, const _FollowUpSetting()),
       if (hasKey || HostedEnvironment.enabled)
@@ -231,6 +240,7 @@ class SettingsPage extends HookConsumerWidget {
     return Theme(
       data: utilitySurfaceThemeData(Theme.of(context)),
       child: ScaffoldMessenger(
+        key: detailMessenger,
         child: AdaptiveConversationDestination(
           preferredListWidth: avatarFirst ? 375 : null,
           emptyLabel: 'Select a setting',
