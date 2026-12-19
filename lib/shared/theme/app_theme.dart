@@ -446,10 +446,25 @@ class _PageTransitions extends PageTransitionsTheme {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    // Removing the Android Back detector mid-swipe leaves the navigator
-    // ignoring taps because it never receives the cancel or commit.
-    final android = Theme.of(context).platform == TargetPlatform.android;
-    if (!reduceMotionOf(context) || (android && route.popGestureInProgress)) {
+    final reduced = reduceMotionOf(context);
+    if (Theme.of(context).platform == TargetPlatform.android) {
+      // Keep the detector mounted until it receives cancel or commit. At
+      // zero progress, cancellation ends the gesture without another tick.
+      return ValueListenableBuilder<bool>(
+        valueListenable: route.navigator!.userGestureInProgressNotifier,
+        builder: (context, active, page) => reduced && !active
+            ? page!
+            : super.buildTransitions(
+                route,
+                context,
+                animation,
+                secondaryAnimation,
+                page!,
+              ),
+        child: child,
+      );
+    }
+    if (!reduced) {
       return super.buildTransitions(
         route,
         context,
@@ -458,7 +473,6 @@ class _PageTransitions extends PageTransitionsTheme {
         child,
       );
     }
-    if (android) return child;
     // Keep the iOS back gesture detector, but hold both pages in
     // place. Only the top page fades, including during an interactive pop.
     return super.buildTransitions(
