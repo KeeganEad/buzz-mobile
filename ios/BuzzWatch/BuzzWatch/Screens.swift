@@ -125,7 +125,7 @@ struct RootView: View {
                         }
                     }
                 case .actions(let target, let account, let presentation):
-                    if account == model.account {
+                    if account == model.actionSession {
                         MessageActions(target: target, account: account, presentation: presentation, path: $path)
                     }
                 case .picture(let url): FullPicture(url: url)
@@ -133,6 +133,12 @@ struct RootView: View {
             }
         }
         .onChange(of: model.account) { _, _ in path = [] }
+        .onChange(of: model.actionSession) { _, session in
+            if let index = path.firstIndex(where: {
+                if case .actions(_, let previous, _) = $0 { return previous != session }
+                return false
+            }) { path.removeSubrange(index...) }
+        }
         .onChange(of: path.compactMap { route -> String? in
             if case .conversation(let id) = route { return id }
             return nil
@@ -608,11 +614,14 @@ private struct Conversation: View {
                             bubble
                         } else {
                             bubble
-                                .onLongPressGesture { path.append(.actions(line.target, model.account, UUID())) }
+                                .onLongPressGesture { path.append(.actions(line.target, model.actionSession, UUID())) }
                                 .accessibilityAction(named: "React or reply") {
-                                    path.append(.actions(line.target, model.account, UUID()))
+                                    path.append(.actions(line.target, model.actionSession, UUID()))
                                 }
                         }
+                    }
+                    ForEach(model.missingReplies, id: \.self) { destination in
+                        SavedReply(destination: destination, path: $path)
                     }
                     if let busy = model.busy {
                         TypingBubble()
@@ -663,6 +672,36 @@ private struct Conversation: View {
     }
 }
 
+private struct SavedReply: View {
+    let destination: DraftAddress
+    @Binding var path: [Route]
+    @EnvironmentObject private var model: WatchModel
+    @State private var loading = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack {
+            Text("Saved reply").font(.headline)
+            Text(model.drafts[destination]?.text ?? "")
+            Button("Open original") {
+                loading = true
+                Task {
+                    defer { loading = false }
+                    do {
+                        let target = try await model.restoreParent(destination)
+                        guard path.last == .conversation(destination.channel) else { return }
+                        path.append(.actions(target, model.actionSession, UUID()))
+                    } catch { failed = true }
+                }
+            }
+            Button("Discard reply", role: .destructive) { model.discard(destination) }
+        }
+        .disabled(loading || model.sending.contains(destination))
+        .alert("Original unavailable", isPresented: $failed) { Button("OK") {} }
+            message: { Text("Your reply is still saved here.") }
+    }
+}
+
 private struct MessageActions: View {
     let target: MessageTarget
     let account: UUID
@@ -674,11 +713,12 @@ private struct MessageActions: View {
     @State private var sending = false
     @State private var failed = false
     @State private var failureMessage = ""
+    @State private var expiredID: String?
     private var address: DraftAddress { model.address(target.channel, parent: target.id) }
     private var route: Route { .actions(target, account, presentation) }
 
-    private func send(reaction: String? = nil, reply: String? = nil) {
-        guard !sending, account == model.account, path.last == route else { return }
+    private func send(reaction: String? = nil, reply: String? = nil, replacing: String? = nil) {
+        guard !sending, account == model.actionSession, path.last == route else { return }
         if let reply, reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         sending = true
         let destination = address
@@ -688,13 +728,15 @@ private struct MessageActions: View {
                 if let reaction {
                     try await model.react(reaction, to: target, account: account)
                 } else if let reply {
-                    try await model.deliver(reply, to: destination, reply: target)
+                    guard account == model.actionSession else { return }
+                    try await model.deliver(reply, to: destination, reply: target, replacing: replacing)
                 }
-                guard account == model.account, path.last == route else { return }
+                guard account == model.actionSession, path.last == route else { return }
                 path.removeLast()
             } catch {
                 guard path.last == route else { return }
                 more = false
+                expiredID = reply == nil ? nil : model.expiredIDs[destination]
                 failureMessage = error.localizedDescription
                 failed = true
             }
@@ -755,8 +797,12 @@ private struct MessageActions: View {
         }
         .disabled(sending)
         .task { quick = await model.frequentEmoji() }
-        .alert("Message", isPresented: $failed) { Button("OK") {} }
-            message: { Text(failureMessage) }
+        .alert("Message", isPresented: $failed) {
+            if let expiredID {
+                Button("Send new copy") { send(reply: model.drafts[address]?.text, replacing: expiredID) }
+                Button("Keep draft", role: .cancel) {}
+            } else { Button("OK") {} }
+        } message: { Text(failureMessage) }
     }
 }
 
@@ -1024,7 +1070,12 @@ private struct ConversationControls: View {
         }
         .disabled(model.sending.contains(target))
         .alert("Message", isPresented: Binding(get: { model.errors[target] != nil }, set: { if !$0 { model.errors[target] = nil } })) {
-            Button("OK") {}
+            if let expiredID = model.expiredIDs[target] {
+                Button("Send new copy") {
+                    model.submit(model.drafts[target]?.text ?? "", to: target, replacing: expiredID)
+                }
+                Button("Keep draft", role: .cancel) {}
+            } else { Button("OK") {} }
         } message: { Text(model.errors[target] ?? "") }
     }
 }

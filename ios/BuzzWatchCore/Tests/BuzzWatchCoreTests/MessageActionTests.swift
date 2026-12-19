@@ -57,3 +57,45 @@ extension MessageActionTests {
         XCTAssertNotEqual(try restored.prepare(key: key, tags: tags, at: 20).id, first.id)
     }
 }
+
+extension MessageActionTests {
+    func testLateEchoDuringRosterReadFinishesRetry() async throws {
+        let key = try WatchKey(hex: String(repeating: "0", count: 63) + "3")
+        for parent in [nil, "parent"] as [String?] {
+            let address = DraftAddress(relay: "r", owner: key.pubkey, channel: "dm", parent: parent)
+            var draft = WatchDraft("pending")
+            let target = parent.map { MessageTarget(channel: "dm", id: $0, author: "peer") }
+            let first = try draft.prepare(key: key, tags: address.tags(peers: ["peer"], reply: target), at: 100)
+            var stored = [address: draft]
+            let prior = stored[address]?.pending
+            XCTAssertFalse(WatchDraft.confirmed(prior, shown: [], stored: stored[address]))
+            // The relay echo removes the draft while the retry is suspended.
+            await Task.yield()
+            stored[address] = nil
+            XCTAssertTrue(WatchDraft.confirmed(prior, shown: [first.id], stored: stored[address]))
+            XCTAssertTrue(WatchDraft.confirmed(prior, shown: [], stored: stored[address]))
+            XCTAssertFalse(WatchDraft.confirmed(nil, shown: [first.id], stored: nil))
+        }
+    }
+
+    func testTimestampWindowAndEditedDraft() throws {
+        let key = try WatchKey(hex: String(repeating: "0", count: 63) + "3")
+        var draft = WatchDraft("old")
+        let event = try draft.prepare(key: key, tags: [["h", "c"]], at: 100)
+        XCTAssertFalse(WatchDraft.expired(event, at: 999))
+        XCTAssertTrue(WatchDraft.expired(event, at: 1001))
+        XCTAssertEqual(draft.pending?.id, event.id)
+        draft.text = "edited"
+        XCTAssertNil(draft.pending)
+    }
+}
+
+extension MessageActionTests {
+    func testProfileDMRequiresBothPeopleAndIncludesAdditionalAgents() {
+        let tags = [["p", "owner"], ["p", "peer"], ["p", "agent", "bot"], ["p", "peer"]]
+        XCTAssertEqual(DraftAddress.directPeers(tags: tags, owner: "owner", requested: "peer"), ["peer", "agent"])
+        XCTAssertNil(DraftAddress.directPeers(tags: tags, owner: "owner", requested: "missing"))
+        XCTAssertNil(DraftAddress.directPeers(tags: tags, owner: "missing", requested: "peer"))
+        XCTAssertNil(DraftAddress.directPeers(tags: [["p", "owner"]], owner: "owner"))
+    }
+}

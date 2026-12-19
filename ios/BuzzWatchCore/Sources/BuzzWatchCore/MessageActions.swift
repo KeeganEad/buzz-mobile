@@ -72,6 +72,13 @@ public struct DraftAddress: Codable, Hashable, Sendable {
         self.parent = parent
     }
 
+    public static func directPeers(tags: [[String]], owner: String, requested: String? = nil) -> Set<String>? {
+        var members = Set(tags.compactMap { $0.count > 1 && $0[0] == "p" ? $0[1] : nil })
+        guard members.remove(owner) != nil, !members.isEmpty else { return nil }
+        if let requested, !members.contains(requested) { return nil }
+        return members
+    }
+
     public func tags(peers: [String], reply: MessageTarget?) -> [[String]] {
         let recipients = Set(peers.map { $0.lowercased() }).subtracting(["", owner.lowercased()])
         return [["h", channel]] + (reply?.replyTags ?? []) + recipients.sorted().map { ["p", $0] }
@@ -87,6 +94,21 @@ public struct WatchDraft: Codable, Sendable {
     public var event: NostrEvent? {
         guard let signed, let json = try? JSONSerialization.jsonObject(with: Data(signed.utf8)) else { return nil }
         return NostrEvent(json: json)
+    }
+
+    /// Capture before any suspension. A matching echo can remove the stored draft during a roster read.
+    public var pending: NostrEvent? {
+        guard let event, event.content == text else { return nil }
+        return event
+    }
+
+    public static func confirmed(_ prior: NostrEvent?, shown: Set<String>, stored: WatchDraft?) -> Bool {
+        guard let prior else { return false }
+        return shown.contains(prior.id) || stored == nil
+    }
+
+    public static func expired(_ prior: NostrEvent, at date: Int64 = now()) -> Bool {
+        prior.createdAt <= date - 900 || prior.createdAt >= date + 900
     }
 
     public mutating func prepare(key: WatchKey, tags: [[String]], at date: Int64 = now()) throws -> NostrEvent {

@@ -85,3 +85,39 @@ extension WatchInboxTests {
         XCTAssertFalse(WatchInbox.visible(meta, hidden: []))
     }
 }
+
+extension WatchInboxTests {
+    func testQuietPageRefillsAcrossSameSecondBoundary() async {
+        let quiet = (0..<120).map { index -> NostrEvent in
+            var event = message(10, "busy")
+            event.id = String(format: "%03d", index)
+            event.tags.append(["audience", "agents"])
+            return event
+        }
+        var dm = message(10, "dm")
+        dm.id = "120"
+        var reads = 0
+        let visible = await WatchInbox.visiblePage(limit: 120) { cursor in
+            reads += 1
+            guard let cursor else { return quiet.reversed().map { $0 } }
+            let request = Filter(kinds: WatchInbox.kinds).before(cursor)
+            XCTAssertEqual(request.fields["until"] as? Int64, 10)
+            XCTAssertEqual(request.fields["before_id"] as? String, "119")
+            return [dm]
+        }
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(visible.map(\.id), ["120"])
+    }
+
+    func testQuietRefillBound() async {
+        var reads = 0
+        let visible = await WatchInbox.visiblePage(limit: 1) { _ in
+            reads += 1
+            var event = message(Int64(10 - reads), "busy")
+            event.tags.append(["audience", "agents"])
+            return [event]
+        }
+        XCTAssertEqual(reads, 4)
+        XCTAssertTrue(visible.isEmpty)
+    }
+}

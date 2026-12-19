@@ -14,6 +14,10 @@ public struct Filter: Sendable {
     public func tag(_ name: String, _ values: [String]) -> Filter { with("#\(name)", values) }
     public func authors(_ values: [String]) -> Filter { with("authors", values) }
     public func limit(_ count: Int) -> Filter { with("limit", count) }
+    public func ids(_ values: [String]) -> Filter { with("ids", values) }
+    public func before(_ event: NostrEvent) -> Filter {
+        with("until", event.createdAt).with("before_id", event.id)
+    }
     public func since(_ time: Int64) -> Filter { with("since", time) }
 
     private func with(_ name: String, _ value: any Sendable) -> Filter {

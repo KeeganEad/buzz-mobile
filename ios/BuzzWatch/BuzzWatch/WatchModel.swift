@@ -49,7 +49,9 @@ final class WatchModel: ObservableObject {
     private var me = ""
     @Published private(set) var account = UUID()
     @Published private(set) var unavailable = false
+    @Published private(set) var actionSession = UUID()
     private var requested: String?
+    private var directoryRevision = 0
     private var subscription: String?
     private var shown = Set<String>()
     private var working: [String: Date] = [:]
@@ -115,6 +117,7 @@ final class WatchModel: ObservableObject {
         subscription = nil
         if me != key.pubkey || pairing?.relay != paired.relay {
             account = UUID()
+            actionSession = UUID()
             requested = nil
             working.removeAll()
             refreshBusy()
@@ -146,9 +149,9 @@ final class WatchModel: ObservableObject {
                 try await relay.connect()
                 guard generation == attempt else { return await relay.close() }
                 connection = relay
-                failures = 0
                 let found = try await myChannels(relay)
                 guard generation == attempt, connection === relay else { return }
+                failures = 0
                 channels = found
                 status = .connected
                 follow(requested)
@@ -233,18 +236,35 @@ final class WatchModel: ObservableObject {
         let date: Date
     }
 
+    private func refreshDirectory(_ relay: RelayConnection) async throws -> [Choice] {
+        directoryRevision += 1
+        let revision = directoryRevision
+        let found = try await myChannels(relay)
+        guard connection === relay, !Task.isCancelled else { throw CancellationError() }
+        if revision == directoryRevision { channels = found }
+        return found
+    }
+
+    private func page(_ relay: RelayConnection, _ filter: Filter, limit: Int) async throws -> [NostrEvent] {
+        try await WatchInbox.visiblePage(limit: limit) { cursor in
+            let query = cursor.map { filter.before($0) } ?? filter
+            return try await relay.completeQuery(query.limit(limit))
+        }
+    }
+
     func inbox(allActivity: Bool) async throws -> [Update] {
         guard let relay = connection else { throw URLError(.notConnectedToInternet) }
+        let channels = try await refreshDirectory(relay)
         guard !channels.isEmpty else { return [] }
         let directory = Dictionary(uniqueKeysWithValues: channels.map { ($0.id, $0) })
         let filter = Filter(kinds: WatchInbox.kinds)
         var events: [NostrEvent] = []
         if allActivity {
-            events = try await relay.completeQuery(filter.tag("p", [me]).limit(60))
+            events = try await page(relay, filter.tag("p", [me]), limit: 60)
         }
         let ids = channels.filter { !allActivity || $0.direct }.map(\.id)
         for batch in WatchInbox.batches(ids) {
-            events += try await relay.completeQuery(filter.tag("h", batch).limit(allActivity ? 60 : 120))
+            events += try await page(relay, filter.tag("h", batch), limit: allActivity ? 60 : 120)
         }
         guard connection === relay, !Task.isCancelled else { throw CancellationError() }
         let feed = WatchInbox.select(events, owner: me, channels: Set(directory.keys),
@@ -289,18 +309,24 @@ final class WatchModel: ObservableObject {
         let token = opening
         let id = try await relay.openDirectMessage(peer: person.id)
         guard connection === relay, opening == token, !Task.isCancelled else { throw CancellationError() }
-        if let existing = channels.first(where: { $0.id == id }) {
-            guard existing.directPeer == person.id else { throw URLError(.badServerResponse) }
-            return existing
-        }
-        let dm = Choice(id: id, name: person.name, picture: person.picture, direct: true,
-                        participantCount: 1, directPeer: person.id)
+        let roster = try await relay.completeQuery(Filter(kinds: [39002]).tag("d", [id]).limit(1))
+        guard connection === relay, opening == token, !Task.isCancelled else { throw CancellationError() }
+        let tags = roster.max { $0.createdAt < $1.createdAt }?.tags ?? []
+        guard let peers = DraftAddress.directPeers(tags: tags, owner: me, requested: person.id),
+              channels.first(where: { $0.id == id })?.direct != false else { throw URLError(.badServerResponse) }
+        let count = peers.count
+        let dm = Choice(id: id, name: count == 1 ? person.name : "Group message",
+                        picture: count == 1 ? person.picture : nil, direct: true,
+                        participantCount: count, directPeer: count == 1 ? person.id : nil)
+        directoryRevision += 1
+        channels.removeAll { $0.id == id }
         channels.append(dm)
         channels.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return dm
     }
 
     func follow(_ id: String?) {
+        actionSession = UUID()
         opening += 1
         requested = id
         unavailable = false
@@ -325,7 +351,17 @@ final class WatchModel: ObservableObject {
         Task { await load(relay, picked, attempt, token) }
     }
 
-    func retryConversation() { follow(requested) }
+    func retryConversation() {
+        guard let id = requested, let relay = connection else { return }
+        let token = opening
+        unavailable = false
+        Task {
+            let refreshed = try? await refreshDirectory(relay)
+            guard connection === relay, opening == token else { return }
+            guard refreshed != nil else { unavailable = true; return }
+            follow(id)
+        }
+    }
 
     func enter(_ picked: Choice) {
         guard picked.id != community?.id else { return }
@@ -347,7 +383,7 @@ final class WatchModel: ObservableObject {
         guard opening == token, generation == attempt, connection === relay else { return }
         let tags = roster.max { $0.createdAt < $1.createdAt }?.tags ?? []
         let members = tags.filter { $0.count > 1 && $0[0] == "p" && $0[1] != me }
-        if picked.direct && (!tags.contains(where: { $0.starts(with: ["p", me]) }) || members.isEmpty) {
+        if picked.direct && DraftAddress.directPeers(tags: tags, owner: me) == nil {
             unavailable = true
             return
         }
@@ -359,6 +395,7 @@ final class WatchModel: ObservableObject {
         let profileIDs = Array(Set(bots + headerIDs))
         if !profileIDs.isEmpty {
             let found = await relay.query(Filter(kinds: [0]).authors(profileIDs).limit(profileIDs.count))
+            guard opening == token, generation == attempt, connection === relay else { return }
             for (pubkey, versions) in Dictionary(grouping: found, by: \.pubkey) {
                 if let latest = versions.max(by: { $0.createdAt < $1.createdAt }) { profiles[pubkey] = Self.profile(latest) }
             }
@@ -483,9 +520,10 @@ final class WatchModel: ObservableObject {
     }
 
     enum DeliveryFailure: LocalizedError {
-        case offline, changed, uncertain, reactionUnknown, notSent
+        case offline, changed, uncertain, reactionUnknown, notSent, expired
         var errorDescription: String? {
             switch self {
+            case .expired: "The original message is unconfirmed. Sending a new copy could duplicate it."
             case .notSent: "Not sent. Check your connection and permissions."
             case .offline: "Not sent. Reconnect and try again."
             case .changed: "Not sent. The destination changed. Check the recipients before composing again."
@@ -507,6 +545,34 @@ final class WatchModel: ObservableObject {
     }
     @Published var sending = Set<DraftAddress>()
     @Published var errors: [DraftAddress: String] = [:]
+    @Published private(set) var expiredIDs: [DraftAddress: String] = [:]
+
+    var missingReplies: [DraftAddress] {
+        guard let channel else { return [] }
+        return drafts.keys.filter { key in
+            guard let parent = key.parent else { return false }
+            return key == address(channel.id, parent: parent) && !shown.contains(parent)
+        }.sorted { ($0.parent ?? "") < ($1.parent ?? "") }
+    }
+
+    func restoreParent(_ destination: DraftAddress) async throws -> MessageTarget {
+        let token = opening
+        guard let parent = destination.parent, let relay = connection, let channel,
+              destination == address(channel.id, parent: parent) else { throw DeliveryFailure.changed }
+        let events = try await relay.completeQuery(Filter(kinds: WatchInbox.kinds).ids([parent]).tag("h", [channel.id]).limit(1))
+        guard token == opening, connection === relay, drafts[destination] != nil,
+              let event = events.first(where: { $0.id == parent && $0.tag("h") == channel.id }) else {
+            throw URLError(.resourceUnavailable)
+        }
+        let alreadyLoaded = shown.contains(parent)
+        show(event)
+        guard let line = lines.first(where: { $0.id == parent }) else { throw URLError(.resourceUnavailable) }
+        if !alreadyLoaded, lines.last?.id == parent {
+            lines.removeLast()
+            lines.insert(line, at: 0)
+        }
+        return line.target
+    }
 
     func address(_ channel: String, parent: String? = nil) -> DraftAddress {
         DraftAddress(relay: pairing?.relay ?? "", owner: me, channel: channel, parent: parent)
@@ -521,10 +587,11 @@ final class WatchModel: ObservableObject {
         guard !sending.contains(address) else { return }
         drafts[address] = nil
         errors[address] = nil
+        expiredIDs[address] = nil
     }
 
     func react(_ glyph: String, to target: MessageTarget, account session: UUID) async throws {
-        guard session == account, channel?.id == target.channel, channel?.forum == false,
+        guard session == actionSession, channel?.id == target.channel, channel?.forum == false,
               lines.contains(where: { $0.target == target }) else { throw DeliveryFailure.changed }
         guard let relay = connection, status == .connected else { throw DeliveryFailure.offline }
         let key = reactionKey
@@ -542,16 +609,22 @@ final class WatchModel: ObservableObject {
         if let channel { PairingStore.setAgent(picked.id, for: channel.id) }
     }
 
-    func submit(_ input: String, to destination: DraftAddress) {
+    func submit(_ input: String, to destination: DraftAddress, replacing: String? = nil) {
         Task {
-            do { try await deliver(input, to: destination) }
+            do { try await deliver(input, to: destination, replacing: replacing) }
             catch { errors[destination] = error.localizedDescription }
         }
     }
 
-    func deliver(_ input: String, to destination: DraftAddress, reply: MessageTarget? = nil) async throws {
+    func deliver(_ input: String, to destination: DraftAddress, reply: MessageTarget? = nil,
+                 replacing: String? = nil) async throws {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !sending.contains(destination) else { throw DeliveryFailure.changed }
+        if let replacing {
+            guard drafts[destination]?.pending?.id == replacing, expiredIDs[destination] == replacing,
+                  drafts[destination]?.text == text else { throw DeliveryFailure.changed }
+        }
+        expiredIDs[destination] = nil
         edit(destination, text: text)
         guard destination == address(destination.channel, parent: reply?.id),
               let channel, channel.id == destination.channel, !channel.forum,
@@ -559,35 +632,70 @@ final class WatchModel: ObservableObject {
             throw DeliveryFailure.changed
         }
         if let reply, !lines.contains(where: { $0.target == reply }) { throw DeliveryFailure.changed }
-        guard let relay = connection, status == .connected else { throw DeliveryFailure.offline }
+        guard let relay = connection, status == .connected else {
+            throw drafts[destination]?.pending == nil ? DeliveryFailure.offline : DeliveryFailure.uncertain
+        }
         let peers = channel.direct ? participants.map(\.id) : []
         sending.insert(destination)
         defer { sending.remove(destination) }
-        if channel.direct {
-            let token = opening
-            let current = try? await relay.completeQuery(Filter(kinds: [39002]).tag("d", [channel.id]).limit(1))
-            guard let current else { throw DeliveryFailure.offline }
-            guard token == opening, connection === relay, status == .connected else { throw DeliveryFailure.changed }
-            if let prior = drafts[destination]?.event, shown.contains(prior.id), prior.content == text {
+        let token = opening
+        var draft = drafts[destination] ?? WatchDraft(text)
+        let prior = draft.pending
+        if let prior, WatchDraft.expired(prior) || replacing != nil {
+            let matches = try? await relay.completeQuery(Filter(kinds: [9]).ids([prior.id]).limit(1))
+            if matches?.contains(where: { $0.id == prior.id }) == true ||
+                WatchDraft.confirmed(prior, shown: shown, stored: drafts[destination]) {
                 drafts[destination] = nil
+                errors[destination] = nil
                 return
             }
+            guard token == opening, connection === relay else { throw DeliveryFailure.uncertain }
+            guard matches != nil else { throw DeliveryFailure.uncertain }
+            guard prior.tags == destination.tags(peers: peers, reply: reply) else { throw DeliveryFailure.changed }
+            guard replacing == prior.id else {
+                expiredIDs[destination] = prior.id
+                throw DeliveryFailure.expired
+            }
+            draft = WatchDraft(text)
+        }
+        if channel.direct {
+            let current = try? await relay.completeQuery(Filter(kinds: [39002]).tag("d", [channel.id]).limit(1))
+            if WatchDraft.confirmed(prior, shown: shown, stored: drafts[destination]) {
+                drafts[destination] = nil
+                errors[destination] = nil
+                return
+            }
+            guard let current else { throw prior == nil ? DeliveryFailure.offline : DeliveryFailure.uncertain }
+            guard token == opening, connection === relay, status == .connected else { throw DeliveryFailure.changed }
             let tags = current.max { $0.createdAt < $1.createdAt }?.tags ?? []
-            let roster = Set(tags.compactMap { $0.count > 1 && $0[0] == "p" ? $0[1] : nil })
-            guard roster == Set(peers + [me]) else {
+            guard DraftAddress.directPeers(tags: tags, owner: me) == Set(peers) else {
                 follow(channel.id)
                 throw DeliveryFailure.changed
             }
         }
         let tags = destination.tags(peers: peers, reply: reply)
-        var draft = drafts[destination] ?? WatchDraft(text)
         let event: NostrEvent
         do { event = try draft.prepare(key: key, tags: tags) }
         catch { throw DeliveryFailure.changed }
         drafts[destination] = draft
         errors[destination] = nil
         do { try await relay.publish(event) }
-        catch is RelayRefused { throw DeliveryFailure.notSent }
+        catch let error as RelayRefused {
+            guard drafts[destination]?.pending?.id == event.id else { return }
+            if error.reason.contains("timestamp too far") {
+                let matches = try? await relay.completeQuery(Filter(kinds: [9]).ids([event.id]).limit(1))
+                if matches?.contains(where: { $0.id == event.id }) == true || drafts[destination] == nil {
+                    drafts[destination] = nil
+                    return
+                }
+                if matches != nil {
+                    expiredIDs[destination] = event.id
+                    throw DeliveryFailure.expired
+                }
+                throw DeliveryFailure.uncertain
+            }
+            throw prior == nil ? DeliveryFailure.notSent : DeliveryFailure.uncertain
+        }
         catch {
             if drafts[destination]?.event?.id == event.id { throw DeliveryFailure.uncertain }
             return // A signed echo already confirmed this event.

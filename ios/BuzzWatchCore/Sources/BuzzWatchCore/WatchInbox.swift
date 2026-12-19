@@ -22,6 +22,23 @@ public enum WatchInbox {
         return Set(latest?.tags.compactMap { $0.count > 1 && $0[0] == "h" ? $0[1] : nil } ?? [])
     }
 
+    /// Refill quiet rows using the relay's composite cursor, including same-second ties.
+    public static func visiblePage(limit: Int, fetch: (NostrEvent?) async throws -> [NostrEvent]) async rethrows -> [NostrEvent] {
+        var cursor: NostrEvent?
+        var seen = Set<String>()
+        var result: [NostrEvent] = []
+        for _ in 0..<4 {
+            let batch = try await fetch(cursor)
+            let page = batch.sorted {
+                $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
+            }.filter { seen.insert($0.id).inserted }
+            result += page.filter { !$0.tags.contains(where: { $0.starts(with: ["audience", "agents"]) }) }
+            guard page.count >= limit, result.count < limit, let last = page.last else { break }
+            cursor = last
+        }
+        return Array(result.prefix(limit))
+    }
+
     public static func select(_ events: [NostrEvent], owner: String, channels: Set<String>,
                               direct: Set<String>, allActivity: Bool) -> [NostrEvent] {
         var seenChannels = Set<String>()
