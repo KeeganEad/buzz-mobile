@@ -16,6 +16,7 @@ import xyz.block.buzz.wear.core.Attachment
 import xyz.block.buzz.wear.core.MediaFetcher
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -45,10 +45,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,23 +57,19 @@ import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
-import androidx.wear.compose.material.Chip
 import androidx.wear.compose.material.Colors
-import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material.MaterialTheme
-import androidx.wear.compose.material.PositionIndicator
-import androidx.wear.compose.material.Scaffold
+import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material.Text
-import androidx.wear.compose.material.TimeText
-import androidx.wear.compose.material.Vignette
-import androidx.wear.compose.material.VignettePosition
 
-// Buzz's dark scheme (mobile/lib/shared/theme/color_scheme.dart) with the
-// Chartreuse accent. Black is the background: it costs no power on OLED.
-private val Chartreuse = Color(0xFFD7D72E)
+// Phone default for previews and older pairings (community_theme_preference.dart
+// and chat_colors.dart). Only outgoing messages consume this color.
+private val DefaultOutgoing = Color(0xFF2B4FE0)
+private val LocalOutgoing = androidx.compose.runtime.compositionLocalOf { DefaultOutgoing }
+
 private val BuzzColors = Colors(
-    primary = Chartreuse,
-    primaryVariant = Chartreuse,
+    primary = Color.White,
+    primaryVariant = Color.White,
     secondary = Color(0xFFC7C7C7),
     secondaryVariant = Color(0xFFC7C7C7),
     background = Color(0xFF000000),
@@ -88,8 +84,25 @@ private val BuzzColors = Colors(
 )
 
 @Composable
-internal fun BuzzWatchTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colors = BuzzColors, content = content)
+internal fun BuzzWatchTheme(outgoingArgb: Long?, content: @Composable () -> Unit) =
+    MaterialTheme(colors = BuzzColors) {
+        androidx.wear.compose.material3.MaterialTheme(
+            colorScheme = androidx.wear.compose.material3.ColorScheme(
+                primary = Color.White, onPrimary = Color.Black,
+                primaryDim = Color.LightGray, primaryContainer = Color.White, onPrimaryContainer = Color.Black,
+                secondary = Color.White, onSecondary = Color.Black,
+                secondaryContainer = Color(0xff282828), onSecondaryContainer = Color.White,
+                surfaceContainerLow = Color(0xff1c1c1c), surfaceContainer = Color(0xff282828),
+                surfaceContainerHigh = Color(0xff383838), onSurface = Color.White,
+                onSurfaceVariant = Color.LightGray, outline = Color.Gray, outlineVariant = Color.DarkGray,
+            ),
+        ) {
+            val outgoing = outgoingArgb?.let { Color(it.toInt()) } ?: DefaultOutgoing
+            androidx.compose.runtime.CompositionLocalProvider(LocalOutgoing provides outgoing) {
+                androidx.wear.compose.material3.AppScaffold { content() }
+            }
+        }
+    }
 
 @Composable
 internal fun Conversation(
@@ -100,8 +113,9 @@ internal fun Conversation(
     media: MediaFetcher?,
     onView: (String) -> Unit,
     enabled: Boolean,
-    onSpeak: () -> Unit,
-    onPick: () -> Unit,
+    onReply: () -> Unit,
+    participantCount: Int, agent: Choice?, onAgents: () -> Unit,
+    canChangeAgent: Boolean, onPeople: () -> Unit, onActions: (Line) -> Unit,
 ) {
     val list = rememberScalingLazyListState()
     // A round screen is narrowest at its top and bottom, so text keeps clear
@@ -110,22 +124,28 @@ internal fun Conversation(
     val connected = status == "Connected"
 
     // Keep the newest message in view.
-    LaunchedEffect(lines.size, busy != null) {
-        if (lines.isNotEmpty()) list.animateScrollToItem(lines.size - if (busy != null) 0 else 1)
+    LaunchedEffect(lines.size, busy != null, canChangeAgent) {
+        if (lines.isNotEmpty()) list.animateScrollToItem(1 + lines.size + (if (busy != null) 1 else 0) + (if (canChangeAgent) 1 else 0))
     }
 
-    Scaffold(
-        timeText = { TimeText() },
-        positionIndicator = { PositionIndicator(scalingLazyListState = list) },
-    ) {
+    ScreenScaffold(scrollState = list) { padding ->
         ScalingLazyColumn(
             state = list,
             modifier = Modifier.fillMaxSize(),
-            // Room for the pinned header above and the pinned Speak button below.
-            contentPadding = PaddingValues(top = 62.dp, bottom = 72.dp),
+            // Leave space below the last message for Reply.
+            contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 58.dp),
             autoCentering = null,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item {
+                Box(Modifier.fillMaxWidth().clickable(
+                    enabled = connected && participantCount > 0,
+                    onClickLabel = if (participantCount == 1) "View profile" else "View people",
+                    onClick = onPeople,
+                )) {
+                    WatchTitle(if (connected) title else status)
+                }
+            }
             if (lines.isEmpty()) {
                 item {
                     Text(
@@ -140,114 +160,54 @@ internal fun Conversation(
                     )
                 }
             }
-            items(lines) { line -> Bubble(line, inset, media, onView) }
+            items(lines) { line -> Bubble(line, inset, media, onView) { onActions(line) } }
             if (busy != null) {
                 item {
-                    Text(
-                        text = "$busy…",
-                        style = MaterialTheme.typography.caption1,
-                        color = MaterialTheme.colors.primary,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = inset + 6.dp),
-                    )
+                    TypingDots(busy)
                 }
             }
+            if (canChangeAgent) item {
+                Row(
+                    Modifier.fillMaxWidth(.84f).height(44.dp).clip(CircleShape)
+                        .clickable(onClickLabel = "Change agent", onClick = onAgents),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    agent?.let { Face(it, media, 22) } ?: Glyph(BuzzIcon.Bot, color = Color.White)
+                    androidx.wear.compose.material3.Text(agent?.name ?: "Choose agent",
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Glyph(BuzzIcon.ChevronDown, 16.dp, Color.White)
+                }
+            }
+            // Target the end even when the last bubble is taller than the screen.
+            item { androidx.compose.foundation.layout.Spacer(Modifier.height(1.dp)) }
         }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            androidx.wear.compose.material3.EdgeButton(
+                onClick = onReply, enabled = enabled,
+                buttonSize = androidx.wear.compose.material3.EdgeButtonSize.Small,
+                colors = androidx.wear.compose.material3.ButtonDefaults.filledTonalButtonColors(),
+            ) { androidx.wear.compose.material3.Text("Reply") }
+        }
+    }
+}
 
-        // Pinned: where you are and who you are talking to. Tap to change.
-        // Messages fade out beneath it rather than running under the text.
-        Box(
-            contentAlignment = Alignment.BottomCenter,
-            modifier = Modifier.fillMaxWidth().height(58.dp).background(
-                Brush.verticalGradient(0.75f to MaterialTheme.colors.background, 1f to Color.Transparent),
-            ),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .padding(bottom = 6.dp)
-                    .widthIn(max = 150.dp)
-                    .background(MaterialTheme.colors.surface, CircleShape)
-                    .clickable(onClickLabel = "Change channel", onClick = onPick)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                    .semantics(mergeDescendants = true) { contentDescription = "$title. $status" },
-            ) {
-                Box(
-                    Modifier.size(6.dp).background(
-                        if (connected) MaterialTheme.colors.primary else MaterialTheme.colors.onSurfaceVariant,
-                        CircleShape,
-                    ),
-                )
-                Text(
-                    text = if (connected) title else status,
-                    style = MaterialTheme.typography.caption2,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 6.dp),
-                )
+@Composable
+private fun TypingDots(label: String) {
+    var step by remember { mutableStateOf(0) }
+    LaunchedEffect(label) {
+        while (true) { kotlinx.coroutines.delay(240); step = (step + 1) % 3 }
+    }
+    Row(Modifier.fillMaxWidth().padding(start = 22.dp)) {
+        Row(Modifier.background(MaterialTheme.colors.surface, CircleShape).padding(7.dp)
+            .semantics { contentDescription = label }, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(3) { index ->
+                Box(Modifier.size(5.dp).background(if (index == step) Color.White else Color.Gray, CircleShape))
             }
         }
-
-        // Pinned: Speak is always one tap away, however long the conversation.
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize().wrapContentHeight(Alignment.Bottom).fillMaxWidth().height(70.dp).background(
-                Brush.verticalGradient(0f to Color.Transparent, 0.3f to MaterialTheme.colors.background),
-            ),
-        ) {
-            IconAction(BuzzIcon.Mic, "Write a message", onSpeak, primary = true, enabled = enabled, size = 48.dp)
-        }
     }
 }
-
-/** A round profile picture, or nothing while it loads or where there is none. */
-@Composable
-private fun Avatar(picture: String?, media: MediaFetcher?, size: androidx.compose.ui.unit.Dp) {
-    val loaded by rememberPicture(picture, media, maxSide = 96)
-    loaded?.let {
-        Image(
-            bitmap = it,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(size).clip(CircleShape),
-        )
-    }
-}
-
-/** The agent a message will go to, pinned under the clock. Tap to change when there is a choice. */
-@Composable
-private fun AgentPill(agent: String, picture: String?, media: MediaFetcher?, canChange: Boolean, onPick: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(62.dp), contentAlignment = Alignment.BottomCenter) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .padding(bottom = 6.dp)
-                .widthIn(max = 150.dp)
-                .background(MaterialTheme.colors.surface, CircleShape)
-                .clickable(enabled = canChange, onClickLabel = "Change agent", onClick = onPick)
-                .padding(start = 4.dp, end = 10.dp, top = 3.dp, bottom = 3.dp)
-                .semantics(mergeDescendants = true) { contentDescription = "To $agent" },
-        ) {
-            Avatar(picture, media, 22.dp)
-            Text(
-                text = agent,
-                style = MaterialTheme.typography.caption2,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).padding(start = 2.dp),
-            )
-            if (canChange) Glyph(BuzzIcon.ChevronDown, size = 12.dp, color = MaterialTheme.colors.onSurface)
-        }
-    }
-}
-
-/** A way back that does not depend on knowing the swipe gesture. */
-@Composable
-private fun BackButton(onBack: () -> Unit) = IconAction(BuzzIcon.Back, "Back", onBack)
 
 /** The bottom of an input screen: its actions, centred where a round screen is widest. */
 @Composable
@@ -257,97 +217,22 @@ private fun BottomActions(content: @Composable () -> Unit) = Row(
     modifier = Modifier.fillMaxSize().wrapContentHeight(Alignment.Bottom).fillMaxWidth().padding(bottom = 12.dp),
 ) { content() }
 
-/** How to write the message: emoji, voice or keyboard. */
 @Composable
-internal fun ComposeChoice(
-    agent: String,
-    picture: String?,
-    media: MediaFetcher?,
-    canChange: Boolean,
-    onPickAgent: () -> Unit,
-    onEmoji: () -> Unit,
-    onMic: () -> Unit,
-    onKeyboard: () -> Unit,
-    onBack: () -> Unit,
-) {
-    Scaffold(timeText = { TimeText() }) {
-        AgentPill(agent, picture, media, canChange, onPickAgent)
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            IconAction(BuzzIcon.Smile, "Emoji", onEmoji, size = 52.dp)
-            IconAction(BuzzIcon.Mic, "Speak", onMic, primary = true, size = 60.dp)
-            IconAction(BuzzIcon.Keyboard, "Keyboard", onKeyboard, size = 52.dp)
-        }
-        BottomActions { BackButton(onBack) }
-    }
-}
-
-/** Recording a spoken message, then one button to confirm it. */
-@Composable
-internal fun Listen(
-    agent: String,
-    picture: String?,
-    media: MediaFetcher?,
-    heard: String,
-    state: ListenState,
-    onSend: () -> Unit,
-    onRetry: () -> Unit,
-    onBack: () -> Unit,
-) {
-    val inset = (LocalConfiguration.current.screenWidthDp * 0.12f).dp
-    Scaffold(timeText = { TimeText() }) {
-        AgentPill(agent, picture, media, canChange = false, onPick = {})
-        Box(Modifier.fillMaxSize().padding(horizontal = inset), contentAlignment = Alignment.Center) {
-            Text(
-                text = when {
-                    heard.isNotEmpty() -> heard
-                    state == ListenState.Missed -> "Didn't catch that"
-                    else -> "Listening…"
-                },
-                style = MaterialTheme.typography.body1,
-                color = if (heard.isEmpty()) MaterialTheme.colors.onSurfaceVariant else MaterialTheme.colors.onBackground,
-                textAlign = TextAlign.Center,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        BottomActions {
-            when (state) {
-                ListenState.Heard -> {
-                    IconAction(BuzzIcon.Close, "Cancel", onBack)
-                    SendButton(onSend)
-                }
-                ListenState.Missed -> {
-                    BackButton(onBack)
-                    IconAction(BuzzIcon.Retry, "Try again", onRetry, primary = true)
-                }
-                ListenState.Listening -> IconAction(BuzzIcon.Close, "Cancel", onBack)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SendButton(onSend: () -> Unit) = IconAction(BuzzIcon.Check, "Send", onSend, primary = true)
+private fun SendButton(onSend: () -> Unit) = RoundAction(BuzzIcon.Check, "Send", onSend, primary = true)
 
 /** Typing a message: the watch keyboard opens at once, then one button to confirm. */
 @Composable
 internal fun Type(
     agent: String,
-    picture: String?,
-    media: MediaFetcher?,
     onSend: (String) -> Unit,
-    onBack: () -> Unit,
+    initial: String,
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(initial) }
     val focus = remember { FocusRequester() }
     val inset = (LocalConfiguration.current.screenWidthDp * 0.12f).dp
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Scaffold(timeText = { TimeText() }) {
-        AgentPill(agent, picture, media, canChange = false, onPick = {})
+    ScreenScaffold { padding ->
+        Box(Modifier.padding(padding)) { WatchTitle(agent) }
         Box(Modifier.fillMaxSize().padding(horizontal = inset), contentAlignment = Alignment.Center) {
             BasicTextField(
                 value = text,
@@ -357,6 +242,7 @@ internal fun Type(
                     textAlign = TextAlign.Center,
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colors.primary),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onSend(text) }),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
@@ -374,36 +260,7 @@ internal fun Type(
             )
         }
         BottomActions {
-            // A cross here could read as "clear what I typed", so this stays a chevron.
-            BackButton(onBack)
             if (text.isNotBlank()) SendButton { onSend(text) }
-        }
-    }
-}
-
-private val emojis = listOf("👍", "👎", "🙏", "😂", "❤️", "🎉", "👀", "🤔", "✅", "❌", "🔥", "😅")
-
-/** A few emoji; a tap sends it. */
-@Composable
-internal fun EmojiChoice(onPick: (String) -> Unit, onBack: () -> Unit) {
-    val list = rememberScalingLazyListState()
-    Scaffold(positionIndicator = { PositionIndicator(scalingLazyListState = list) }) {
-        ScalingLazyColumn(state = list, modifier = Modifier.fillMaxWidth()) {
-            items(emojis.chunked(3)) { row ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    for (emoji in row) {
-                        Button(
-                            onClick = { onPick(emoji) },
-                            colors = ButtonDefaults.secondaryButtonColors(),
-                            modifier = Modifier.size(48.dp),
-                        ) { Text(emoji, style = MaterialTheme.typography.title2) }
-                    }
-                }
-            }
-            item { BackButton(onBack) }
         }
     }
 }
@@ -415,76 +272,55 @@ internal fun Picker(
     options: List<Choice>,
     selected: String?,
     media: MediaFetcher?,
-    onBack: () -> Unit,
-    switcher: String? = null,
-    onSwitch: () -> Unit = {},
     onPick: (Choice) -> Unit,
 ) {
-    val list = rememberScalingLazyListState()
-    Scaffold(
-        vignette = { Vignette(vignettePosition = VignettePosition.TopAndBottom) },
-        positionIndicator = { PositionIndicator(scalingLazyListState = list) },
-    ) {
-        ScalingLazyColumn(state = list, modifier = Modifier.fillMaxWidth()) {
-            item {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.caption1,
-                    color = MaterialTheme.colors.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (switcher != null) {
-                item {
-                    Chip(
-                        label = {
-                            Text(switcher, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            Glyph(BuzzIcon.ChevronDown, size = 16.dp)
-                        },
-                        onClick = onSwitch,
-                        colors = ChipDefaults.outlinedChipColors(),
-                        border = ChipDefaults.outlinedChipBorder(),
-                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Community: $switcher. Change" },
-                    )
-                }
-            }
+    val list = rememberScalingLazyListState(initialCenterItemIndex = 0)
+    ScreenScaffold(scrollState = list) { padding ->
+        ScalingLazyColumn(
+            state = list, modifier = Modifier.fillMaxSize(), contentPadding = padding.withScrollClearance(),
+            autoCentering = null, verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            item { WatchTitle(title) }
             items(options) { option ->
-                Chip(
-                    label = { Text(option.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    icon = if (option.picture == null) null else ({ Avatar(option.picture, media, 24.dp) }),
+                androidx.wear.compose.material3.Button(
+                    label = { androidx.wear.compose.material3.Text(option.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    icon = { Face(option, media) },
                     onClick = { onPick(option) },
-                    colors = if (option.id == selected) ChipDefaults.primaryChipColors() else ChipDefaults.secondaryChipColors(),
+                    colors = if (option.id == selected) androidx.wear.compose.material3.ButtonDefaults.buttonColors()
+                        else androidx.wear.compose.material3.ButtonDefaults.filledTonalButtonColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            item { BackButton(onBack) }
         }
     }
 }
 
 @Composable
-private fun Bubble(line: Line, inset: androidx.compose.ui.unit.Dp, media: MediaFetcher?, onView: (String) -> Unit) {
+private fun Bubble(line: Line, inset: androidx.compose.ui.unit.Dp, media: MediaFetcher?, onView: (String) -> Unit, actions: () -> Unit) {
     Row(
         horizontalArrangement = if (line.mine) Arrangement.End else Arrangement.Start,
         modifier = Modifier.fillMaxWidth().padding(horizontal = inset),
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.combinedClickable(onLongClickLabel = "React or reply", onLongClick = actions, onClick = {}),
             horizontalAlignment = if (line.mine) Alignment.End else Alignment.Start,
         ) {
-            for (item in line.media) Thumbnail(item, media, onView)
+            for (item in line.media) Thumbnail(item, media, onView, actions)
             if (line.text.isNotEmpty()) {
+                val fill = if (line.mine) LocalOutgoing.current else MaterialTheme.colors.surface
+                // Match the phone's 4.5:1 contrast threshold.
+                val ink = if (1.05f / (fill.luminance() + 0.05f) >= 4.5f) Color.White else Color.Black
                 Text(
                     text = remember(line.text) { markdown(line.text) },
-                    style = MaterialTheme.typography.body2,
-                    color = if (line.mine) MaterialTheme.colors.onPrimary else MaterialTheme.colors.onSurface,
+                    style = androidx.wear.compose.material3.MaterialTheme.typography.bodyLarge,
+                    color = ink,
                     modifier = Modifier
                         .background(
-                            if (line.mine) MaterialTheme.colors.primary else MaterialTheme.colors.surface,
+                            fill,
                             RoundedCornerShape(16.dp),
                         )
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                         .semantics(mergeDescendants = true) {
                             contentDescription = (if (line.mine) "You: " else "Agent: ") + line.text
                         },
@@ -496,7 +332,7 @@ private fun Bubble(line: Line, inset: androidx.compose.ui.unit.Dp, media: MediaF
 
 /** Loads [url] off the main thread, scaled down to what a watch can show. */
 @Composable
-private fun rememberPicture(url: String?, media: MediaFetcher?, maxSide: Int): State<ImageBitmap?> =
+internal fun rememberPicture(url: String?, media: MediaFetcher?, maxSide: Int): State<ImageBitmap?> =
     produceState<ImageBitmap?>(initialValue = null, url, media) {
         value = if (url == null || media == null) null else withContext(Dispatchers.IO) {
             pictures.get(url) ?: media.fetch(url)?.let { decode(it, maxSide) }?.also { pictures.put(url, it) }
@@ -508,7 +344,7 @@ private val pictures = object : LruCache<String, ImageBitmap>(16 * 1024 * 1024) 
     override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
 }
 
-private fun decode(bytes: ByteArray, maxSide: Int): ImageBitmap? {
+internal fun decode(bytes: ByteArray, maxSide: Int): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
@@ -519,7 +355,7 @@ private fun decode(bytes: ByteArray, maxSide: Int): ImageBitmap? {
 
 /** A picture in the conversation, or a video's preview frame with its length. */
 @Composable
-private fun Thumbnail(item: Attachment, media: MediaFetcher?, onView: (String) -> Unit) {
+private fun Thumbnail(item: Attachment, media: MediaFetcher?, onView: (String) -> Unit, actions: () -> Unit) {
     val picture by rememberPicture(item.preview, media, maxSide = 320)
     Box(
         contentAlignment = Alignment.Center,
@@ -528,7 +364,7 @@ private fun Thumbnail(item: Attachment, media: MediaFetcher?, onView: (String) -
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colors.surface)
             // A video is for the phone; the watch shows only that one arrived.
-            .clickable(enabled = !item.video, onClickLabel = "View picture") { onView(item.url) }
+            .combinedClickable(onLongClick = actions, onLongClickLabel = "React or reply") { if (!item.video) onView(item.url) }
             .semantics { contentDescription = if (item.video) "Video" else "Picture" },
     ) {
         picture?.let {

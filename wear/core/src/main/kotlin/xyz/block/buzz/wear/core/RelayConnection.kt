@@ -47,11 +47,22 @@ class RelayConnection(
         return event.id
     }
 
-    fun publish(event: NostrEvent, timeoutSeconds: Long = 15) {
+    fun react(target: MessageTarget, glyph: String) {
+        publish(key.sign(7, target.reactionTags, glyph))
+    }
+
+    fun openDirectMessage(peer: String): String =
+        directChannel(publish(key.sign(41010, listOf(listOf("p", peer)), "")))
+
+    fun publish(event: NostrEvent, timeoutSeconds: Long = 15): String {
         val ok = CompletableFuture<String>()
         pendingOk[event.id] = ok
         send("[\"EVENT\",${event.toJson()}]")
-        ok.get(timeoutSeconds, TimeUnit.SECONDS)
+        return try {
+            ok.get(timeoutSeconds, TimeUnit.SECONDS)
+        } finally {
+            pendingOk.remove(event.id, ok)
+        }
     }
 
     /** Live channel messages and activity signals from now on. Returns an id for [unsubscribe]. */

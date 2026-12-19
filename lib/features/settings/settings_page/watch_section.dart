@@ -32,7 +32,13 @@ Future<void> _pairWatch(BuildContext context, WidgetRef ref) async {
   List<String> watches;
   try {
     final saved = await ref.read(communityListProvider.future);
-    offered = [for (final community in saved) ?_watchCommunity(community)];
+    if (!context.mounted) return;
+    final themes = ref.read(communityThemeStorageProvider);
+    final activeTheme = ref.read(communityThemeProvider);
+    offered = [
+      for (final community in saved)
+        ?_watchCommunity(community, active.wsUrl, activeTheme, themes),
+    ];
     watches = await connectedWatches();
   } on Object catch (error) {
     report('Could not look for a watch: $error', ok: false);
@@ -59,6 +65,11 @@ Future<void> _pairWatch(BuildContext context, WidgetRef ref) async {
   try {
     await pairWatch(
       communities: chosen,
+      bestie:
+          chosen.any((community) => community.relayWsUrl == active.wsUrl) &&
+              ref.read(relayConfigProvider).wsUrl == active.wsUrl
+          ? ref.read(defaultAgentProvider).value
+          : null,
       activeRelayWsUrl:
           chosen.any((community) => community.relayWsUrl == active.wsUrl)
           ? active.wsUrl
@@ -72,12 +83,30 @@ Future<void> _pairWatch(BuildContext context, WidgetRef ref) async {
 
 /// [community] as the watch needs it, or null when the watch could not use
 /// it: no key on this phone, or a relay without a secure address.
-WatchCommunity? _watchCommunity(Community community) {
+WatchCommunity? _watchCommunity(
+  Community community,
+  String activeUrl,
+  CommunityThemePreference activeTheme,
+  CommunityThemeStorage themes,
+) {
   final nsec = community.nsec?.trim();
   if (community.accountSyncRemoved || nsec == null || nsec.isEmpty) return null;
   final wsUrl = RelayConfig(baseUrl: community.relayUrl, nsec: nsec).wsUrl;
   if (!wsUrl.startsWith('wss://')) return null;
-  return (name: community.name, relayWsUrl: wsUrl, ownerNsec: nsec);
+  final pubkey = community.pubkey;
+  final theme = wsUrl == activeUrl
+      ? activeTheme
+      : pubkey == null
+      ? null
+      : themes.read(pubkey, community.relayUrl);
+  // Wear uses dark surfaces even when the phone is in light mode.
+  final accent = (theme ?? defaultCommunityTheme).accent;
+  return (
+    name: community.name,
+    relayWsUrl: wsUrl,
+    ownerNsec: nsec,
+    outgoingArgb: chatColorChoices[chatColorIndex(accent)].dark.toARGB32(),
+  );
 }
 
 /// Which communities to put on the watch. Only the one in use starts ticked,

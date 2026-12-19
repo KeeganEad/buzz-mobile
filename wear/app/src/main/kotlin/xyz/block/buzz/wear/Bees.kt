@@ -69,7 +69,7 @@ private fun BeeSwarm(modifier: Modifier) {
     val bee = remember { PathParser().parsePathString(BEE).toPath().apply { fillType = PathFillType.EvenOdd } }
     val motion = remember { BeeMotion() }
     var frame by remember { mutableLongStateOf(0L) }
-    val yellow = MaterialTheme.colors.primary
+    val yellow = Color(0xFFFFCB38)
     val pale = Color(0xFFD7E7F5)
 
     if (!still) {

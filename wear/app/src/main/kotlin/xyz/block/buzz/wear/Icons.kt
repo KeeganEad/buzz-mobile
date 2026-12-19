@@ -23,13 +23,16 @@ import androidx.wear.compose.material.Text
  * `assets/fonts/TablerIcons.ttf`; the README says how to add one.
  */
 internal enum class BuzzIcon(val glyph: String) {
+    Inbox("\ueac4"), Solo("\ueaed"), Direct("\ueaef"), Lock("\ueae2"),
+    Channel("\ueabc"), Search("\ueb1c"), Plus("\ueb0b"),
     Back(""), // chevron-left
     Close(""), // x
     Check(""), // check
     Mic(""), // microphone
     Smile(""), // mood-smile
+    SmilePlus("\uf7b9"),
     Keyboard(""), // keyboard
-    Retry(""), // rotate
+    Bot(""), Retry(""), // rotate
     ChevronDown(""), // chevron-down
 }
 

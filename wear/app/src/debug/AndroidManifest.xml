@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application>
+        <receiver android:name=".PreviewReply" android:exported="false" />
+        <receiver
+            android:name=".PreviewNotice"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

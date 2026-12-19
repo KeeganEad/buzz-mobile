@@ -12,7 +12,12 @@ Future<List<String>> connectedWatches() async {
 }
 
 /// One community to put on the watch: its name, relay and the owner's key there.
-typedef WatchCommunity = ({String name, String relayWsUrl, String ownerNsec});
+typedef WatchCommunity = ({
+  String name,
+  String relayWsUrl,
+  String ownerNsec,
+  int outgoingArgb,
+});
 
 /// Proof of concept: makes the watch the same identity as this phone in each
 /// of [communities], by handing it the relay and the owner's key for each.
@@ -24,6 +29,7 @@ typedef WatchCommunity = ({String name, String relayWsUrl, String ownerNsec});
 Future<void> pairWatch({
   required List<WatchCommunity> communities,
   required String activeRelayWsUrl,
+  String? bestie,
 }) async {
   final payload = jsonEncode({
     'active': activeRelayWsUrl,
@@ -32,6 +38,9 @@ Future<void> pairWatch({
         {
           'name': community.name,
           'relay': community.relayWsUrl,
+          'outgoingArgb': community.outgoingArgb,
+          if (community.relayWsUrl == activeRelayWsUrl && bestie != null)
+            'bestie': bestie,
           'secret': nostr.Keys(community.ownerNsec).secret,
         },
     ],

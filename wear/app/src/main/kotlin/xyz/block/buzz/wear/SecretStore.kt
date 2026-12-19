@@ -15,7 +15,7 @@ import org.json.JSONObject
 import xyz.block.buzz.wear.core.WatchKey
 
 /** One community the watch can sign in to: what to call it, where to connect and the key to sign with. */
-internal data class Pairing(val name: String, val relayUrl: String, val secretHex: String) {
+internal data class Pairing(val name: String, val relayUrl: String, val secretHex: String, val outgoingArgb: Long?, val bestie: String? = null) {
     companion object {
         /** A pairing from the phone's JSON, or null unless it names a secure relay and a usable key. */
         fun from(json: JSONObject): Pairing? = runCatching {
@@ -23,7 +23,9 @@ internal data class Pairing(val name: String, val relayUrl: String, val secretHe
             val secret = json.getString("secret")
             require(relay.startsWith("wss://"))
             WatchKey.fromHex(secret)
-            Pairing(json.optString("name").ifBlank { URI(relay).host ?: relay }, relay, secret)
+            val outgoing = json.optLong("outgoingArgb").takeIf { it in 0xff000000L..0xffffffffL }
+            Pairing(json.optString("name").ifBlank { URI(relay).host ?: relay }, relay, secret, outgoing,
+                json.optString("bestie").takeIf { it.matches(Regex("[0-9a-f]{64}")) })
         }.getOrNull()
     }
 }
@@ -40,10 +42,14 @@ internal object SecretStore {
     /** Replace everything the watch holds with [pairings]; [active] is the relay to open first. */
     fun save(context: Context, pairings: List<Pairing>, active: String?) {
         val plain = JSONArray(
-            pairings.map { JSONObject().put("name", it.name).put("relay", it.relayUrl).put("secret", it.secretHex) },
+            pairings.map {
+                JSONObject().put("name", it.name).put("relay", it.relayUrl)
+                    .put("secret", it.secretHex).put("outgoingArgb", it.outgoingArgb).put("bestie", it.bestie)
+            },
         ).toString()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, wrappingKey()) }
         val sealed = cipher.iv + cipher.doFinal(plain.toByteArray())
+        context.publishChats(emptyList(), null) { true }
         prefs(context).edit()
             .remove("relay")
             .putString("active", pairings.firstOrNull { it.relayUrl == active }?.relayUrl ?: pairings.firstOrNull()?.relayUrl)
@@ -75,7 +81,10 @@ internal object SecretStore {
         return all.firstOrNull { it.relayUrl == active } ?: all.firstOrNull()
     }
 
-    fun choose(context: Context, relayUrl: String) = prefs(context).edit().putString("active", relayUrl).apply()
+    fun choose(context: Context, relayUrl: String) {
+        context.publishChats(emptyList(), null) { true }
+        prefs(context).edit().putString("active", relayUrl).apply()
+    }
 
     fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
