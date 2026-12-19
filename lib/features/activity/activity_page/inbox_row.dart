@@ -104,10 +104,11 @@ class _InboxRow extends HookConsumerWidget {
         if (profiles[pubkey]?.displayName?.trim().isNotEmpty == true)
           pubkey: profiles[pubkey]!.displayName!.trim(),
     };
-    if (channel case final channel?) onRosterOpened(channel.id);
     final knownAgentPubkeys = channel == null
         ? ref.watch(knownAgentPubkeysProvider)
         : ref.watch(agentMentionPubkeysProvider(channel!.id));
+    // Its labels, or its agent marks, read that channel's roster by now.
+    if (channelId != null) onRosterOpened(channelId);
     final isAgent =
         knownAgentPubkeys.contains(senderPubkey) ||
         profile?.ownerPubkey != null;

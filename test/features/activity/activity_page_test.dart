@@ -2603,10 +2603,59 @@ void main() {
     expect(released, 1);
   });
 
+  testWidgets('Anyone leaves rosters to their rows, so a type that hides '
+      'those rows releases the rosters People read', (tester) async {
+    final sender = ValueNotifier('People');
+    addTearDown(sender.dispose);
+    final released = <String, int>{};
+    await tester.pumpWidget(
+      await buildTestable(
+        feed: HomeFeedResponse(
+          mentions: [
+            testMention,
+            FeedItem(
+              id: 'm2',
+              kind: 9,
+              pubkey: 'bob_pk',
+              content: 'body m2',
+              createdAt: now - 200,
+              channelId: 'ch2',
+              channelName: 'other',
+              tags: const [],
+              category: 'mention',
+            ),
+          ],
+          needsAction: const [],
+          activity: const [],
+          agentActivity: const [],
+        ),
+        senderFilter: sender,
+        overrides: [
+          for (final id in ['ch1', 'ch2'])
+            channelMembersProvider(id).overrideWith((ref) async {
+              ref.onDispose(
+                () => released.update(id, (n) => n + 1, ifAbsent: () => 1),
+              );
+              return const <ChannelMember>[];
+            }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('body m2'), findsOneWidget);
+
+    sender.value = 'Anyone';
+    await tester.pumpAndSettle();
+    expect(released, isEmpty);
+
+    await _chooseActivityType(tester, 'DMs');
+    expect(find.textContaining('body m2'), findsNothing);
+    expect(released, {'ch1': 1, 'ch2': 1});
+  });
+
   testWidgets('Agents keeps the roster a directory agent row reads as it '
-      'scrolls into view, so scrolling past it and back reads it once', (
-    tester,
-  ) async {
+      'scrolls into view, so scrolling past it and back reads it once, '
+      'and rebuilds no page for it', (tester) async {
     final sender = ValueNotifier('Agents');
     addTearDown(sender.dispose);
     final channels = [
@@ -2640,18 +2689,31 @@ void main() {
                 tags: const [],
                 category: 'mention',
               ),
+            // A hidden DM has no channel, though its labels read its roster.
+            FeedItem(
+              id: 'd40',
+              kind: 9,
+              pubkey: 'agent_pk',
+              content: 'body d40',
+              createdAt: now - 140,
+              channelId: 'dm1',
+              channelName: 'agent',
+              tags: const [],
+              category: 'mention',
+            ),
           ],
           needsAction: const [],
           activity: const [],
           agentActivity: const [],
         ),
         channels: channels,
+        hiddenDmIds: const {'dm1'},
         knownAgentPubkeys: const {'agent_pk'},
         senderFilter: sender,
         overrides: [
-          for (final channel in channels)
-            channelMembersProvider(channel.id).overrideWith((ref) async {
-              reads.update(channel.id, (n) => n + 1, ifAbsent: () => 1);
+          for (final id in [for (final c in channels) c.id, 'dm1'])
+            channelMembersProvider(id).overrideWith((ref) async {
+              reads.update(id, (n) => n + 1, ifAbsent: () => 1);
               return const <ChannelMember>[];
             }),
         ],
@@ -2659,6 +2721,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(reads['s39'], isNull);
+    expect(reads['dm1'], isNull);
+    var pageBuilds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget is ActivityPage) pageBuilds++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
 
     final list = find
         .descendant(
@@ -2675,12 +2743,16 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await scrollTo('body d39', 300);
+    await scrollTo('body d40', 300);
     expect(reads['s39'], 1);
+    expect(reads['dm1'], 1);
     await scrollTo('body d0', -300);
-    expect(find.textContaining('body d39'), findsNothing);
-    await scrollTo('body d39', 300);
+    expect(find.textContaining('body d40'), findsNothing);
+    await scrollTo('body d40', 300);
     expect(reads['s39'], 1);
+    expect(reads['dm1'], 1);
+    debugOnRebuildDirtyWidget = null;
+    expect(pageBuilds, 0);
   });
 
   testWidgets('Unread section keeps read history visible without a chip', (

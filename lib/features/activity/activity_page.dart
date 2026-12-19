@@ -251,19 +251,22 @@ class ActivityPage extends HookConsumerWidget {
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
-    // A roster read here stays watched while a conversation the type filter
-    // keeps lists its channel, so a change of sender filter reads none again.
+    // Under a sender filter, a roster read here stays watched while a
+    // conversation the type filter keeps lists its channel, so a change of
+    // filter reads none again. Under Anyone, rows own their rosters.
     final held = useRef(<String>{}).value;
     // Channels of directory agents' rows whose rosters nothing reads yet.
     final unread = useRef(<String>{}).value..clear();
-    final rebuild = useState(0);
-    // A row reads its channel's roster as it first shows, which needn't
-    // rebuild the page; one a directory agent's row needs is then kept.
+    // A row reads its channel's roster as it first shows. One a directory
+    // agent's row reads is kept without rebuilding this page, which watches
+    // it on its next build.
+    final kept = useRef(<String, ProviderSubscription<Set<String>>>{}).value;
     void rosterOpened(String channelId) {
       if (!unread.remove(channelId)) return;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) rebuild.value++;
-      });
+      kept[channelId] = ref.listenManual(
+        agentMentionPubkeysProvider(channelId),
+        (_, _) {},
+      );
     }
 
     Set<String> roster(String channelId) =>
@@ -330,16 +333,20 @@ class ActivityPage extends HookConsumerWidget {
         (!byMention || (e.category == 'mention' && !joined.contains(e.id))) &&
         (!byThread || isThreadReply(e.tags) || joined.contains(e.id));
     bool matches(FeedItem e) => typeMatches(e) && includesSender(e);
-    held.retainWhere(
-      {
-        for (final e in [
-          for (final i in allItems) ...i.groupItems,
-          for (final g in groups ?? const <AttentionGroup>[]) ...g.events,
-        ])
-          if (typeMatches(e)) e.channelId,
-      }.contains,
-    );
-    held.toList().forEach(roster);
+    if (sender.value == 'Anyone') {
+      held.clear();
+    } else {
+      held.retainWhere(
+        {
+          for (final e in [
+            for (final i in allItems) ...i.groupItems,
+            for (final g in groups ?? const <AttentionGroup>[]) ...g.events,
+          ])
+            if (typeMatches(e)) e.channelId,
+        }.contains,
+      );
+      held.toList().forEach(roster);
+    }
     bool isDm(String id) =>
         (channelById[id]?.isDm ?? false) ||
         ref.read(channelsProvider.notifier).hiddenDmIds.contains(id);
@@ -369,6 +376,11 @@ class ActivityPage extends HookConsumerWidget {
           .where((e) => !covered.contains(e.id) && matches(e)),
       isDmChannel: isDm,
     );
+    // A kept roster still needed is watched above by now.
+    for (final subscription in kept.values) {
+      subscription.close();
+    }
+    kept.clear();
     if (groups != null) {
       candidates.addAll(attentionRows);
       candidates.sort(
