@@ -32,6 +32,8 @@ private let watchScale: CGFloat = 0.5
 private let step = 1.0 / 60.0
 
 private struct BeeSwarm: View {
+    private static let yellow = Color(red: 0xD7 / 255, green: 0xD7 / 255, blue: 0x2E / 255)
+    private static let pale = Color(red: 0xD7 / 255, green: 0xE7 / 255, blue: 0xF5 / 255)
     @State private var motion = BeeMotion()
     @Environment(\.accessibilityReduceMotion) private var still
 
@@ -49,7 +51,7 @@ private struct BeeSwarm: View {
                     layer.rotate(by: .radians(bee.rotation))
                     layer.scaleBy(x: drawn, y: drawn)
                     layer.translateBy(x: -beeSize.width / 2, y: -beeSize.height / 2)
-                    layer.fill(BuzzWatch.bee, with: .color(index % 2 == 1 ? Theme.pale : Theme.primary), style: FillStyle(eoFill: true))
+                    layer.fill(BuzzWatch.bee, with: .color(index % 2 == 1 ? Self.pale : Self.yellow), style: FillStyle(eoFill: true))
                 }
             }
         }

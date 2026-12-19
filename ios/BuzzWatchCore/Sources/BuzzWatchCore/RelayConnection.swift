@@ -113,12 +113,12 @@ public actor RelayConnection {
     }
 
     /// Live channel messages and activity signals from now on. Returns an id for `unsubscribe`.
-    public func subscribe(channel: String, onEvent: @escaping @Sendable (NostrEvent) -> Void) throws -> String {
+    public func subscribe(channel: String, since: Int64 = now(), onEvent: @escaping @Sendable (NostrEvent) -> Void) throws -> String {
         counter += 1
         let id = "watch-\(counter)"
         subscriptions[id] = onEvent
         // 20002 is the short-lived "working on it" signal agents send.
-        let filter = Filter(kinds: [9, 20002]).tag("h", [channel]).since(now())
+        let filter = Filter(kinds: [9, 40002, 45001, 45003, 20002]).tag("h", [channel]).since(since)
         try send("[\"REQ\",\(quote(id)),\(filter.json)]")
         return id
     }

@@ -2,11 +2,11 @@
 
 The Apple Watch counterpart of the Wear OS app in [`wear/`](../../wear/README.md): the same flows and look, written in SwiftUI. Talk to your agents from your wrist, as yourself.
 
-- **Connecting:** the Buzz bees fly while the watch reaches the relay.
-- **Conversation:** the channel is pinned on top (tap to change it), messages below with markdown, pictures and a "working" line while an agent is busy, and one button to start a message.
-- **Starting a message:** pick the agent, then an emoji, the microphone or the keyboard. The microphone and the keyboard both open the watch's own text entry, which offers dictation, the keyboard and scribble; its Done button is the single confirmation, and the message is sent.
-- **Pickers:** channels, agents, and communities when the watch holds more than one. The watch remembers the last community, the channel per community and the agent per channel.
-- **Back:** the system back button and edge swipe.
+- **Home** opens Inbox, Messages or Search. The Inbox pages show recent updates and activity, including mentions and direct messages.
+- **Messages** groups Solo chats, channels and direct messages under collapsible headings. Search filters conversations by name.
+- **Conversations** show participant photos, message bubbles and typing dots. Tap the header photos to switch channels or communities.
+- **Composer** opens watchOS text entry from the mic or keyboard. Done sends to the open conversation. If delivery is uncertain, check the history before resubmitting the saved draft. The agent picker remembers the selection without automatically mentioning an agent.
+- **Preview scope** includes read-only creation forms. Unread and workspace groups require optional debug simulator snapshots. No account data or snapshots ship with the app. Outgoing bubbles use the mobile default accent.
 
 ## Layout
 
@@ -45,7 +45,7 @@ SIMCTL_CHILD_BUZZ_WATCH_PAIR='{"relay":"ws://127.0.0.1:8080","secret":"<64 hex c
 
 ## Icons
 
-The watch uses the phone's Tabler icons from a small font holding only the glyphs it shows, the same file as the Wear OS app. [`wear/README.md`](../../wear/README.md) says how to add one.
+The watch uses the phone's Tabler icons from a small font holding only the glyphs it shows, generated from the same source as the Wear OS app. [`wear/README.md`](../../wear/README.md) says how to add one.
 
 ## Not done
 

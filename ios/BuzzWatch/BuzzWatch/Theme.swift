@@ -3,10 +3,11 @@ import ImageIO
 import SwiftUI
 
 enum Theme {
-    static let primary = Color(red: 0xD7 / 255, green: 0xD7 / 255, blue: 0x2E / 255)
+    static let primary = Color.white
+    static let outgoing = Color(red: 0xD7 / 255, green: 0xD7 / 255, blue: 0x2E / 255)
     static let surface = Color(red: 0x28 / 255, green: 0x28 / 255, blue: 0x28 / 255)
     static let muted = Color(red: 0xC7 / 255, green: 0xC7 / 255, blue: 0xC7 / 255)
-    static let pale = Color(red: 0xD7 / 255, green: 0xE7 / 255, blue: 0xF5 / 255)
+    static let pale = Color(white: 0.65)
 }
 
 /// The same Tabler artwork the phone app uses (its `BuzzIcons`).
@@ -14,10 +15,16 @@ enum Theme {
 /// `Fonts/tabler_icons.ttf` holds only these glyphs, cut from the phone's
 /// `assets/fonts/TablerIcons.ttf`; `wear/README.md` says how to add one.
 enum BuzzIcon: String {
+    case inbox = "\u{eac4}"
+    case messageCircle = "\u{eaed}"
+    case messageSquare = "\u{eaef}"
+    case lock = "\u{eae2}"
+    case hash = "\u{eabc}"
+    case search = "\u{eb1c}"
+    case plus = "\u{eb0b}"
     case close = "\u{eb55}" // x
     case check = "\u{ea5e}" // check
     case mic = "\u{eaf0}" // microphone
-    case smile = "\u{eaf7}" // mood-smile
     case keyboard = "\u{ebd6}" // keyboard
     case chevronDown = "\u{ea5f}" // chevron-down
 
@@ -51,17 +58,39 @@ struct Avatar: View {
     let choice: Choice?
     let size: CGFloat
 
+    @EnvironmentObject private var model: WatchModel
+    @State private var artwork: UIImage?
+
     var body: some View {
-        ZStack {
-            Circle().fill(Color(white: 0.4))
-            Text(String(choice?.name.prefix(1) ?? "").uppercased())
-                .font(.system(size: size * 0.5, weight: .semibold))
-                .foregroundStyle(.white)
-            RemotePicture(url: choice?.picture, maxSide: 96) { $0.resizable().scaledToFill() }
+        Group {
+            if let artwork {
+                Image(uiImage: artwork).resizable().scaledToFill()
+            } else {
+                Circle().fill(Color(white: 0.4)).overlay {
+                    Text(String(choice?.name.prefix(1) ?? "").uppercased())
+                        .font(.system(size: size * 0.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityHidden(true)
+        .task(id: choice?.picture) {
+            artwork = nil
+            guard let url = choice?.picture, let media = model.media else { return }
+            let poster = url.components(separatedBy: "#buzz-anim=")[0]
+            let key = "40 \(poster)" as NSString
+            if let cached = Pictures.cache.object(forKey: key) {
+                artwork = cached
+                return
+            }
+            guard let data = await media.fetch(poster),
+                  let image = await Task.detached(operation: { Pictures.decode(data, maxSide: 40) }).value,
+                  !Task.isCancelled else { return }
+            Pictures.cache.setObject(image, forKey: key)
+            artwork = image
+        }
     }
 }
 
@@ -78,6 +107,7 @@ struct RemotePicture<Content: View>: View {
             if let picture { content(Image(uiImage: picture)) }
         }
         .task(id: url) {
+            picture = nil
             guard let url, let media = model.media else { return }
             let key = "\(Int(maxSide)) \(url)" as NSString
             if let cached = Pictures.cache.object(forKey: key) {
@@ -89,6 +119,7 @@ struct RemotePicture<Content: View>: View {
                   let small = await Task.detached(operation: { Pictures.decode(data, maxSide: side) }).value
             else { return }
             Pictures.cache.setObject(small, forKey: key)
+            guard !Task.isCancelled else { return }
             picture = small
         }
     }

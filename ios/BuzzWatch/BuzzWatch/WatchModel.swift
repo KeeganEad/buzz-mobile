@@ -7,6 +7,9 @@ struct Choice: Identifiable, Hashable {
     let id: String
     let name: String
     var picture: String?
+    var direct = false
+    var participantCount = 0
+    var channelIcon: BuzzIcon?
 }
 
 /// One message in the conversation.
@@ -27,12 +30,12 @@ enum ConnectionStatus: Equatable {
 @MainActor
 final class WatchModel: ObservableObject {
     @Published var status = ConnectionStatus.notPaired
-    @Published var notice: String?
     @Published var lines: [Line] = []
     @Published var communities: [Choice] = []
     @Published var community: Choice?
     @Published var channels: [Choice] = []
     @Published var channel: Choice?
+    @Published var participants: [Choice] = []
     @Published var agents: [Choice] = []
     @Published var agent: Choice?
     @Published var busy: String?
@@ -53,13 +56,6 @@ final class WatchModel: ObservableObject {
     private var failures = 0
     /// Whether the app is in front; it does not reconnect on its own otherwise.
     var active = true
-
-    /// Nothing to show yet: the relay has not answered, or the first channel is still loading.
-    var starting: Bool {
-        channel == nil && (status == .connecting || (status == .connected && !channels.isEmpty))
-    }
-
-    var agentLabel: String { agent?.name ?? channel?.name ?? "Buzz" }
 
     func start() {
         PairingReceiver.shared.onPaired = { [weak self] in self?.reconnect() }
@@ -98,14 +94,26 @@ final class WatchModel: ObservableObject {
         let old = connection
         connection = nil
         subscription = nil
+        if me != key.pubkey || pairing?.relay != paired.relay {
+            drafts.removeAll()
+            deliveryError = nil
+            working.removeAll()
+            refreshBusy()
+            channel = nil
+            channels = []
+            participants = []
+            lines = []
+            agents = []
+            agent = nil
+            opening += 1
+        }
         pairing = paired
         communities = all.map { Choice(id: $0.relay, name: $0.name) }
         community = Choice(id: paired.relay, name: paired.name)
         status = .connecting
-        notice = nil
         me = key.pubkey
         media = MediaFetcher(relayURL: url, key: key)
-        Task {
+        Task { [self] in
             await old?.close()
             let relay = RelayConnection(relayURL: url, key: key) { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -121,11 +129,11 @@ final class WatchModel: ObservableObject {
                 connection = relay
                 failures = 0
                 let found = await myChannels(relay)
-                guard generation == attempt else { return }
+                guard generation == attempt, connection === relay else { return }
                 let stored = PairingStore.channel(for: paired.relay)
                 channels = found
                 status = .connected
-                if let first = found.first(where: { $0.id == stored }) ?? found.first(where: { $0.name == "watch" }) ?? found.first {
+                if let first = found.first(where: { $0.id == stored }) {
                     await load(relay, first, attempt)
                 }
             } catch {
@@ -151,17 +159,91 @@ final class WatchModel: ObservableObject {
 
     /// The channels this identity is a member of, by name.
     private func myChannels(_ relay: RelayConnection) async -> [Choice] {
-        let ids = Array(Set(await relay.query(Filter(kinds: [39002]).tag("p", [me])).compactMap { $0.tag("d") }))
+        let memberships = await relay.query(Filter(kinds: [39002]).tag("p", [me]).limit(1000), timeout: 30)
+        let members = Dictionary(grouping: memberships) { $0.tag("d") ?? "" }
+        let ids = members.keys.filter { !$0.isEmpty }
         if ids.isEmpty { return [] }
-        let metadata = await relay.query(Filter(kinds: [39000]).tag("d", ids))
+        let metadata = await relay.query(Filter(kinds: [39000]).tag("d", ids).limit(ids.count), timeout: 20)
+        let dms = metadata.filter { $0.tag("t") == "dm" || $0.tag("t") == "group_dm" }
+        var peers: [String: [String]] = [:]
+        for dm in dms {
+            guard let id = dm.tag("d") else { continue }
+            let tags = members[id]?.max(by: { $0.createdAt < $1.createdAt })?.tags ?? dm.tags
+            peers[id] = tags.filter { $0.count > 1 && $0[0] == "p" && $0[1] != me }.map { $0[1] }
+        }
+        let keys = Array(Set(peers.values.flatMap { $0 }))
+        var labels: [String: String] = [:]
+        var pictures: [String: String] = [:]
+        if !keys.isEmpty {
+            for profile in await relay.query(Filter(kinds: [0]).authors(keys).limit(keys.count)) {
+                let identity = Self.profile(profile)
+                labels[profile.pubkey] = identity.name
+                pictures[profile.pubkey] = identity.picture
+            }
+        }
         return Dictionary(grouping: metadata) { $0.tag("d") ?? "" }
             .compactMap { id, versions -> Choice? in
-                guard !id.isEmpty, let name = versions.max(by: { $0.createdAt < $1.createdAt })?.tag("name"),
-                      !name.trimmingCharacters(in: .whitespaces).isEmpty
-                else { return nil }
-                return Choice(id: id, name: name)
+                guard !id.isEmpty, let latest = versions.max(by: { $0.createdAt < $1.createdAt }) else { return nil }
+                var name = (latest.tag("name") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let others = peers[id], !others.isEmpty {
+                    let generic = ["", "dm", "direct message", "direct messages"].contains(name.lowercased()) || name.lowercased().hasPrefix("group dm")
+                    if generic || others.count == 1 {
+                        name = others.prefix(3).map { labels[$0] ?? String($0.prefix(8)) + "…" }.joined(separator: ", ")
+                        if others.count > 3 { name += " +\(others.count - 3)" }
+                    }
+                }
+                let participants = peers[id] ?? []
+                let solo = latest.tag("t") == "stream" && latest.tags.contains { $0.starts(with: ["t", "buzz.solo"]) }
+                let locked = latest.tags.contains { $0.first == "private" } && !latest.tags.contains { $0.first == "public" }
+                let icon: BuzzIcon = solo ? .messageCircle : locked ? .lock : .hash
+                return Choice(id: id, name: name.isEmpty ? String(id.prefix(8)) : name,
+                              picture: participants.count == 1 ? pictures[participants[0]] : nil,
+                              direct: peers[id] != nil, participantCount: participants.count,
+                              channelIcon: peers[id] == nil ? icon : nil)
             }
             .sorted { $0.name.lowercased() < $1.name.lowercased() }
+    }
+
+    struct Update: Identifiable {
+        let id: String
+        let channel: Choice
+        let author: Choice
+        let preview: String
+        let date: Date
+    }
+
+    func inbox(allActivity: Bool) async -> [Update] {
+        guard let relay = connection else { return [] }
+        guard !channels.isEmpty else { return [] }
+        let directory = Dictionary(uniqueKeysWithValues: channels.map { ($0.id, $0) })
+        let events: [NostrEvent]
+        if allActivity {
+            // DMs may omit recipient tags. Query those conversations separately.
+            let filter = Filter(kinds: [9, 40002, 45001, 45003])
+            let direct = channels.filter(\.direct).map(\.id)
+            let addressed = await relay.query(filter.tag("p", [me]).limit(60))
+            guard connection === relay, !Task.isCancelled else { return [] }
+            let messages = direct.isEmpty ? [] : await relay.query(filter.tag("h", direct).limit(60))
+            events = addressed + messages
+        } else {
+            events = await relay.query(Filter(kinds: [9]).tag("h", Array(directory.keys)).limit(120))
+        }
+        guard connection === relay, !Task.isCancelled else { return [] }
+        let feed = WatchInbox.select(events, owner: me, channels: Set(directory.keys),
+                                     direct: Set(channels.filter(\.direct).map(\.id)), allActivity: allActivity)
+        let authors = Array(Set(feed.map(\.pubkey)))
+        guard !authors.isEmpty else { return [] }
+        let profiles = await relay.query(Filter(kinds: [0]).authors(authors).limit(authors.count))
+        let byAuthor = Dictionary(grouping: profiles, by: \.pubkey)
+        return feed.compactMap { event in
+            guard let channel = directory[event.tag("h") ?? ""] else { return nil }
+            let profile = byAuthor[event.pubkey]?.max { $0.createdAt < $1.createdAt }.map(Self.profile)
+            let author = Choice(id: event.pubkey, name: profile?.name ?? "Unknown sender", picture: profile?.picture)
+            var text = event.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            for media in attachments(event) { text = text.replacingOccurrences(of: media.url, with: "") }
+            return Update(id: event.id, channel: channel, author: author, preview: text.isEmpty ? "Attachment" : text,
+                          date: Date(timeIntervalSince1970: TimeInterval(event.createdAt)))
+        }
     }
 
     func open(_ picked: Choice) {
@@ -194,13 +276,13 @@ final class WatchModel: ObservableObject {
         let members = (await relay.query(Filter(kinds: [39002]).tag("d", [picked.id]).limit(1)))
             .max { $0.createdAt < $1.createdAt }?.tags
             .filter { $0.count > 1 && $0[0] == "p" && $0[1] != me } ?? []
-        // Agents carry the bot role. A channel that marks none still lets you
-        // address whoever else is in it.
-        let marked = members.filter { $0.count > 2 && $0[2] == "bot" }
-        let bots = (marked.isEmpty ? members : marked).map { $0[1] }
+        let bots = Array(Set(members.filter { $0.dropFirst(2).contains("bot") }.map { $0[1] }))
         var profiles: [String: (name: String?, picture: String?)] = [:]
-        if !bots.isEmpty {
-            let found = await relay.query(Filter(kinds: [0]).authors(bots))
+        var seenParticipants = Set<String>()
+        let headerIDs = Array(members.map { $0[1] }.filter { seenParticipants.insert($0).inserted }.prefix(4))
+        let profileIDs = Array(Set(bots + headerIDs))
+        if !profileIDs.isEmpty {
+            let found = await relay.query(Filter(kinds: [0]).authors(profileIDs).limit(profileIDs.count))
             for (pubkey, versions) in Dictionary(grouping: found, by: \.pubkey) {
                 if let latest = versions.max(by: { $0.createdAt < $1.createdAt }) { profiles[pubkey] = Self.profile(latest) }
             }
@@ -209,10 +291,12 @@ final class WatchModel: ObservableObject {
             .map { Choice(id: $0, name: profiles[$0]?.name ?? String($0.prefix(8)) + "…", picture: profiles[$0]?.picture) }
             .sorted { $0.name.lowercased() < $1.name.lowercased() }
         let chosen = found.first { $0.id == PairingStore.agent(for: picked.id) } ?? found.first
-        let history = (await relay.query(Filter(kinds: [9]).tag("h", [picked.id]).limit(10))).sorted { $0.createdAt < $1.createdAt }
-        guard generation == attempt, opening == token else { return }
+        let from = now()
+        let history = (await relay.query(Filter(kinds: [9, 40002, 45001, 45003]).tag("h", [picked.id]).limit(40))).sorted { $0.createdAt < $1.createdAt }
+        guard generation == attempt, opening == token, connection === relay else { return }
         if let pairing { PairingStore.setChannel(picked.id, for: pairing.relay) }
         channel = picked
+        participants = headerIDs.map { Choice(id: $0, name: profiles[$0]?.name ?? "?", picture: profiles[$0]?.picture) }
         agents = found
         agent = chosen
         lines = []
@@ -220,9 +304,9 @@ final class WatchModel: ObservableObject {
         working = [:]
         refreshBusy()
         history.forEach(show)
-        let live = try? await relay.subscribe(channel: picked.id) { [weak self] event in
+        let live = try? await relay.subscribe(channel: picked.id, since: from) { [weak self] event in
             Task { @MainActor in
-                guard let self, self.generation == attempt, self.channel?.id == picked.id else { return }
+                guard let self, self.generation == attempt, self.opening == token, self.channel?.id == picked.id else { return }
                 self.show(event)
             }
         }
@@ -285,18 +369,31 @@ final class WatchModel: ObservableObject {
         if let channel { PairingStore.setAgent(picked.id, for: channel.id) }
     }
 
-    func send(_ text: String) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let relay = connection, let target = channel else { return }
-        // Agents answer only when mentioned, so each message mentions the chosen one.
-        let mention = agent.map { [["p", $0.id]] } ?? []
-        notice = nil
+    @Published var drafts: [String: String] = [:]
+    @Published var sending = Set<String>()
+    @Published var deliveryError: String?
+
+    func submit(_ input: String, to target: String) {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !text.isEmpty, !sending.contains(target) else { return }
+        drafts[target] = text
+        guard let relay = connection, channel?.id == target, status == .connected else {
+            deliveryError = "Not sent. Reopen the conversation to review your draft."
+            return
+        }
+        let author = me
+        let communityID = pairing?.relay
+        sending.insert(target)
         Task {
+            defer { sending.remove(target) }
             do {
-                let id = try await relay.sendMessage(channel: target.id, text: text, extraTags: mention)
-                if shown.insert(id).inserted, channel?.id == target.id { append(id: id, mine: true, text: text) }
+                let id = try await relay.sendMessage(channel: target, text: text)
+                guard me == author, pairing?.relay == communityID else { return }
+                if drafts[target] == text { drafts[target] = nil }
+                if channel?.id == target, shown.insert(id).inserted { append(id: id, mine: true, text: text) }
             } catch {
-                notice = "Not sent: \(error.localizedDescription)"
+                guard me == author, pairing?.relay == communityID else { return }
+                deliveryError = "Delivery unconfirmed. Check the conversation before retrying. Your draft is saved."
             }
         }
     }
