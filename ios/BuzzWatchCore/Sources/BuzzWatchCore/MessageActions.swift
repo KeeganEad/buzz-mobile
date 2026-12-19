@@ -14,7 +14,7 @@ public struct MessageTarget: Hashable, Sendable {
     }
 
     public func spokenLabel(mine: Bool, name: String?, text: String, media: [Attachment]) -> String {
-        let sender = mine ? "You" : name ?? "Sender " + String(author.prefix(8))
+        let sender = mine ? "You" : name ?? "Unknown sender"
         let parts = [text.trimmingCharacters(in: .whitespacesAndNewlines)] + media.map { $0.video ? "Video" : "Photo" }
         return ([sender] + parts.filter { !$0.isEmpty }).joined(separator: ", ")
     }
@@ -141,7 +141,12 @@ public struct WatchSubmission: Sendable {
     public let text: String
     public let pendingID: String?
 
-    public init(_ input: String, draft: WatchDraft?) {
+    private let inputSession: UUID?
+
+    public func belongs(to session: UUID) -> Bool { inputSession == session }
+
+    public init(_ input: String, draft: WatchDraft?, session: UUID? = nil) {
+        inputSession = session
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         text = trimmed
         let original = draft?.event
@@ -149,9 +154,9 @@ public struct WatchSubmission: Sendable {
     }
 
     /// Persist at Done, before a reconnect can retire the action sheet.
-    public static func capture(_ input: String, at address: DraftAddress,
+    public static func capture(_ input: String, at address: DraftAddress, session: UUID,
                                in drafts: inout [DraftAddress: WatchDraft]) -> WatchSubmission {
-        let submission = WatchSubmission(input, draft: drafts[address])
+        let submission = WatchSubmission(input, draft: drafts[address], session: session)
         if !submission.text.isEmpty {
             drafts[address, default: WatchDraft(submission.text)].text = submission.text
         }

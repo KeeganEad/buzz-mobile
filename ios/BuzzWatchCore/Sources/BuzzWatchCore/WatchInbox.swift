@@ -80,6 +80,25 @@ public enum WatchInbox {
         return Array(result.prefix(limit))
     }
 
+    /// Once a conversation has its latest incoming row, exclude it from subsequent reads.
+    public static func updates(channels: [String], owner: String,
+                               fetch: ([String], NostrEvent?) async throws -> [NostrEvent]) async throws -> [NostrEvent] {
+        var remaining = Set(channels)
+        var rows: [NostrEvent] = []
+        var cursor: NostrEvent?
+        for _ in 0..<100 {
+            try Task.checkCancellation()
+            let page = try await fetch(remaining.sorted(), cursor)
+            guard let last = page.last, last.id != cursor?.id else { break }
+            let fresh = select(page, owner: owner, channels: remaining, direct: [], allActivity: false)
+            rows += fresh
+            remaining.subtract(fresh.compactMap { $0.tag("h") })
+            if rows.count >= 30 || remaining.isEmpty || page.count < 120 { break }
+            cursor = last
+        }
+        return Array(rows.prefix(30))
+    }
+
     public static func select(_ events: [NostrEvent], owner: String, channels: Set<String>,
                               direct: Set<String>, allActivity: Bool) -> [NostrEvent] {
         var seenChannels = Set<String>()

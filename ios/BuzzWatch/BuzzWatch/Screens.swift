@@ -4,7 +4,7 @@ import SwiftUI
 enum Route: Hashable {
     case inbox, messages, newMessage, search, conversation(String, event: String? = nil)
     case channels, communities, agents
-    case emoji(DraftAddress)
+    case emoji(DraftAddress, UUID)
     case people, contact(Choice)
     case actions(MessageTarget, UUID, UUID)
     case picture(String)
@@ -107,11 +107,11 @@ struct RootView: View {
                     }
                 case .people: PeopleList(path: $path)
                 case .contact(let person): ContactCard(person: person, path: $path)
-                case .emoji(let target):
+                case .emoji(let target, let session):
                     ReactionPicker { glyph in
-                        guard path.last == .emoji(target), model.channel?.id == target.channel else { return }
+                        guard path.last == .emoji(target, session), model.channel?.id == target.channel else { return }
                         path.removeLast()
-                        model.submit(glyph, to: target)
+                        model.submit(glyph, to: target, session: session)
                     }
                 case .agents:
                     if model.agents.isEmpty {
@@ -126,7 +126,7 @@ struct RootView: View {
                     }
                 case .actions(let target, let account, let presentation):
                     if account == model.actionSession {
-                        MessageActions(target: target, account: account, presentation: presentation, path: $path)
+                        MessageActions(target: target, account: account, presentation: presentation, address: model.address(target.channel, parent: target.id), path: $path)
                     }
                 case .picture(let url): FullPicture(url: url)
                 }
@@ -582,6 +582,7 @@ private struct Conversation: View {
     @Binding var path: [Route]
     @EnvironmentObject private var model: WatchModel
 
+    @State private var selectedID: String?
     private var connected: Bool { model.status == .connected }
 
     private var statusText: String {
@@ -608,13 +609,13 @@ private struct Conversation: View {
                             .multilineTextAlignment(.center)
                             .padding(.top, 12)
                     }
-                    if let id = model.focusID, !model.lines.contains(where: { $0.id == id }) {
+                    if let id = selectedID ?? model.focusID, !model.lines.contains(where: { $0.id == id }) {
                         Text("Selected message unavailable").font(.footnote).id(id)
                     }
                     ForEach(model.lines) { line in
                         let bubble = Bubble(line: line) { path.append(.picture($0)) }
                             .overlay(alignment: .leading) {
-                                if model.focusID == line.id { Capsule().fill(Color.accentColor).frame(width: 3) }
+                                if selectedID == line.id { Capsule().fill(Color.accentColor).frame(width: 3) }
                             }
                             .id(line.id)
                         if model.channel?.forum == true {
@@ -643,7 +644,10 @@ private struct Conversation: View {
             .task(id: model.focusID) {
                 guard let id = model.focusID else { return }
                 await Task.yield()
+                guard !Task.isCancelled, model.focusID == id else { return }
+                selectedID = id
                 scroll.scrollTo(id, anchor: .center)
+                model.didFocus(id)
             }
             .onChange(of: model.savedReplies) { before, after in
                 if after.contains(where: { !before.contains($0) }) { scroll.scrollTo("end", anchor: .bottom) }
@@ -661,7 +665,8 @@ private struct Conversation: View {
             if model.channel?.forum == true {
                 Text("Read-only forum").font(.footnote)
             } else {
-                ConversationControls(path: $path)
+                ConversationControls(session: model.actionSession, path: $path)
+                    .id(model.actionSession)
                     .frame(maxWidth: .infinity)
                     .padding(.bottom, -18)
             }
@@ -728,6 +733,7 @@ private struct MessageActions: View {
     let target: MessageTarget
     let account: UUID
     let presentation: UUID
+    let address: DraftAddress
     @Binding var path: [Route]
     @EnvironmentObject private var model: WatchModel
     @State private var quick = QuickReactions().six()
@@ -736,22 +742,24 @@ private struct MessageActions: View {
     @State private var failed = false
     @State private var failureMessage = ""
     @State private var expiredID: String?
-    private var address: DraftAddress { model.address(target.channel, parent: target.id) }
     private var route: Route { .actions(target, account, presentation) }
 
     private func send(reaction: String? = nil, reply: String? = nil, replacing: String? = nil) {
-        guard !sending, !model.sending.contains(address), account == model.actionSession, path.last == route else { return }
+        guard !sending, !model.sending.contains(address) else { return }
         if let reply, reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
-        sending = true
         let destination = address
-        let submission = reply.map { model.capture($0, at: destination) }
+        let submission = reply.map { model.capture($0, at: destination, session: account) }
+        guard account == model.actionSession, path.last == route else {
+            if let submission { model.block(submission, at: destination) }
+            return
+        }
+        sending = true
         Task {
             defer { sending = false }
             do {
                 if let reaction {
                     try await model.react(reaction, to: target, account: account)
                 } else if let submission {
-                    guard account == model.actionSession else { throw WatchModel.DeliveryFailure.changed }
                     try await model.deliver(submission, to: destination, reply: target, replacing: replacing)
                 }
                 guard account == model.actionSession, path.last == route else { return }
@@ -931,7 +939,7 @@ private struct Bubble: View {
         .padding(line.mine ? .leading : .trailing, 18)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(line.target.spokenLabel(mine: line.mine,
-            name: model.participants.first(where: { $0.id == line.target.author })?.name,
+            name: model.senderNames[line.target.author],
             text: line.text, media: line.media))
     }
 }
@@ -1042,6 +1050,7 @@ private extension View {
 
 /// Emoji or agent selection, dictation and keyboard entry.
 private struct ConversationControls: View {
+    let session: UUID
     @Binding var path: [Route]
     @EnvironmentObject private var model: WatchModel
 
@@ -1050,13 +1059,13 @@ private struct ConversationControls: View {
         VStack(spacing: 4) {
             if model.drafts[target] != nil && !model.sending.contains(target) {
                 TextField("Draft", text: Binding(get: { model.drafts[target]?.text ?? "" }, set: { model.edit(target, text: $0) }))
-                    .onSubmit { model.submit(model.drafts[target]?.text ?? "", to: target) }
+                    .onSubmit { model.submit(model.drafts[target]?.text ?? "", to: target, session: session) }
                     .accessibilityLabel("Edit draft")
             }
             if model.drafts[target] == nil {
                 HStack(spacing: 8) {
                     if model.channel?.channelIcon == .messageCircle && model.agents.count == 1 {
-                        Button { path.append(.emoji(target)) } label: {
+                        Button { path.append(.emoji(target, session)) } label: {
                             RoundIcon(icon: .smile, size: 46)
                         }
                         .buttonStyle(.plain)
@@ -1080,12 +1089,12 @@ private struct ConversationControls: View {
                     }
                     TextFieldLink(prompt: Text("Dictate or type")) {
                         RoundIcon(icon: .mic, primary: true, size: 54)
-                    } onSubmit: { model.submit($0, to: target) }
+                    } onSubmit: { model.submit($0, to: target, session: session) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Dictate or type")
                     TextFieldLink(prompt: Text("To \(model.channel?.name ?? "chat")")) {
                         RoundIcon(icon: .keyboard, size: 46)
-                    } onSubmit: { model.submit($0, to: target) }
+                    } onSubmit: { model.submit($0, to: target, session: session) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Keyboard")
                 }
@@ -1099,7 +1108,7 @@ private struct ConversationControls: View {
         .alert("Message", isPresented: Binding(get: { model.errors[target] != nil }, set: { if !$0 { model.errors[target] = nil } })) {
             if let expiredID = model.expiredIDs[target] {
                 Button("Send new copy") {
-                    model.submit(model.drafts[target]?.text ?? "", to: target, replacing: expiredID)
+                    model.submit(model.drafts[target]?.text ?? "", to: target, session: session, replacing: expiredID)
                 }
                 Button("Keep draft", role: .cancel) {}
             } else { Button("OK") {} }

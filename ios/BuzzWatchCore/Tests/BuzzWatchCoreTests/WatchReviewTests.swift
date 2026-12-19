@@ -107,7 +107,7 @@ final class WatchReviewTests: XCTestCase {
         let target = MessageTarget(channel: "chat", id: "old", author: "person")
         let photo = Attachment(url: "photo", video: false)
         XCTAssertEqual(target.spokenLabel(mine: false, name: "Sam", text: "", media: [photo]), "Sam, Photo")
-        XCTAssertEqual(target.spokenLabel(mine: false, name: nil, text: "hello", media: []), "Sender person, hello")
+        XCTAssertEqual(target.spokenLabel(mine: false, name: nil, text: "hello", media: []), "Unknown sender, hello")
     }
 }
 
@@ -115,11 +115,45 @@ extension WatchReviewTests {
     func testReplySavedBeforeActionSessionEnds() throws {
         let address = DraftAddress(relay: "relay", owner: "me", channel: "dm", parent: "parent")
         var drafts: [DraftAddress: WatchDraft] = [:]
-        let submission = WatchSubmission.capture(" reply ", at: address, in: &drafts)
+        let session = UUID()
+        let submission = WatchSubmission.capture(" reply ", at: address, session: session, in: &drafts)
+        XCTAssertTrue(submission.belongs(to: session))
+        XCTAssertFalse(submission.belongs(to: UUID()))
         let saved = try JSONEncoder().encode(drafts)
         let restored = try JSONDecoder().decode([DraftAddress: WatchDraft].self, from: saved)
         XCTAssertEqual(restored[address]?.text, "reply")
         XCTAssertNil(submission.pendingID)
         XCTAssertNil(restored[DraftAddress(relay: "relay", owner: "other", channel: "dm", parent: "parent")])
+    }
+}
+
+extension WatchReviewTests {
+    func testUpdatesRefillDistinctConversationsAfterBusyPage() async throws {
+        let busy = (0..<120).map {
+            NostrEvent(id: String($0), pubkey: "peer", createdAt: Int64(200 - $0), kind: 9,
+                       tags: [["h", "busy"]], content: "", sig: "")
+        }
+        let older = NostrEvent(id: "old", pubkey: "peer", createdAt: 1, kind: 9,
+                               tags: [["h", "quiet"]], content: "", sig: "")
+        let rows = try await WatchInbox.updates(channels: ["busy", "quiet"], owner: "me") { ids, cursor in
+            guard let cursor else { return busy }
+            XCTAssertEqual(ids, ["quiet"])
+            XCTAssertEqual(cursor.id, "119")
+            return [older]
+        }
+        XCTAssertEqual(rows.map(\.id), ["0", "old"])
+    }
+
+    func testUpdatesSkipOutgoingAndAgentOnlyPages() async throws {
+        let page = (0..<120).map {
+            NostrEvent(id: String($0), pubkey: $0 == 0 ? "me" : "bot", createdAt: 10, kind: 9,
+                       tags: [["h", "chat"]] + ($0 == 0 ? [] : [["audience", "agents"]]), content: "", sig: "")
+        }
+        let rows = try await WatchInbox.updates(channels: ["chat"], owner: "me") { _, cursor in
+            if cursor == nil { return page }
+            return [NostrEvent(id: "older", pubkey: "peer", createdAt: 9, kind: 9,
+                               tags: [["h", "chat"]], content: "", sig: "")]
+        }
+        XCTAssertEqual(rows.map(\.id), ["older"])
     }
 }
