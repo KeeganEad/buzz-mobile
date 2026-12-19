@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/app.dart';
+import 'package:buzz/shared/relay/relay.dart' show EventKind;
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
+import 'package:buzz/shared/push/push_bridge.dart';
+import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/hosted/builderlab_build.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
@@ -87,10 +91,43 @@ void expectIsolated(FakeRelay other, Set<String> oldIds) {
 }
 
 void main() {
+  testWidgets('an unjoined community link leaves the profile open', (
+    tester,
+  ) async {
+    final (app, _, _, _) = await _start(tester);
+    final context = tester.element(find.byType(CatchUpPage));
+    final links = ProviderScope.containerOf(
+      context,
+      listen: false,
+    ).read(pendingDeepLinkProvider.notifier);
+    const bridge = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(bridge, (_) async => true);
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+    final closed = showNativeProfileSheet<void>(
+      context: context,
+      builder: (_) => const Text('Open profile'),
+      fallback: () async {},
+    );
+    await app.settle();
+    app.expectSees(['Open profile']);
+    links.openUniversalLink(
+      Uri.parse('https://unjoined.test/open/channel/$_channel'),
+      distribution: BuilderlabDistribution.public,
+      domains: const ['test'],
+    );
+    await app.settle();
+    app.expectSees(['Open profile']);
+    dismissNativeProfilesForNavigation();
+    await app.settle();
+    await closed;
+    await app.quit();
+  });
+
   testWidgets('a hosted conversation link stays on the named community', (
     tester,
   ) async {
-    final (app, other, first, second) = await _start(tester);
+    final (app, other, first, _) = await _start(tester);
     final container = ProviderScope.containerOf(
       tester.element(find.byType(App)),
       listen: false,
@@ -107,15 +144,141 @@ void main() {
     expect(find.text('Community unavailable'), findsOneWidget);
     expect(container.read(activeCommunityProvider).value?.id, first.id);
     follow('first');
-    await app.settle();
+    await app.settle(const Duration(seconds: 6));
     app.expectSees(['First community only']);
+    await app.send('My original message');
+    await app.settle();
+    await tester.longPress(
+      find.text('My original message', findRichText: true).first,
+    );
+    await app.settle();
+    await app.tapText('Edit message');
+    await tester.enterText(
+      find.byKey(const ValueKey('message-edit-field')),
+      'Edited on first',
+    );
     follow('second');
     await app.settle();
-    expect(container.read(activeCommunityProvider).value?.id, second.id);
-    expect(find.text('First community only'), findsNothing);
-    expect(other.reqs, isNotEmpty);
+    await app.tapText('Save');
+    app.expectSees(['Edited on first']);
+    expect(
+      app.relay.published.any(
+        (event) => event.content.contains('Edited on first'),
+      ),
+      isTrue,
+    );
+    expect(
+      other.published.where(
+        (event) => event.content.contains('Edited on first'),
+      ),
+      isEmpty,
+    );
+    expect(container.read(activeCommunityProvider).value?.id, first.id);
+    app.expectSees(['First community only']);
+    expect(other.reqs, isEmpty);
     await app.quit();
   });
+
+  testWidgets('a link to an unlisted open channel reads just its metadata', (
+    tester,
+  ) async {
+    final (app, _, _, _) = await _start(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    app.relay.seed([
+      app.relay.sign(
+        kind: 39000,
+        tags: [
+          ['d', _otherChannel],
+          ['name', 'projects'],
+          ['t', 'stream'],
+          ['public'],
+        ],
+      ),
+    ]);
+    app.teammatePosts(_otherChannel, 'Outside the list');
+    final start = app.relay.reqs.length;
+    container
+        .read(pendingDeepLinkProvider.notifier)
+        .openUniversalLink(
+          Uri.parse('https://first.test/open/channel/$_otherChannel'),
+          distribution: BuilderlabDistribution.public,
+          domains: const ['test'],
+        );
+    await app.settle();
+    app.expectSees(['Outside the list']);
+    for (final req in app.relay.reqs.skip(start)) {
+      for (final filter in req.skip(2).whereType<Map>()) {
+        if ((filter['kinds'] as List?)?.contains(39002) ?? false) {
+          expect(filter['#d'], [_otherChannel]);
+        }
+      }
+    }
+    await app.quit();
+  });
+
+  testWidgets(
+    'a notification can leave a disconnected community with a pending link',
+    (tester) async {
+      final (app, other, _, second) = await _start(tester);
+      final target = other.sign(
+        kind: EventKind.streamMessage,
+        content: 'Only on second',
+        tags: [
+          ['h', _channel],
+        ],
+      );
+      other.seed([
+        other.sign(
+          kind: 39002,
+          tags: [
+            ['d', _channel],
+            ['p', other.pubkey],
+          ],
+        ),
+        other.sign(
+          kind: 39000,
+          tags: [
+            ['d', _channel],
+            ['name', 'second-chat'],
+            ['t', 'stream'],
+            ['public'],
+          ],
+        ),
+        target,
+      ]);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(App)),
+        listen: false,
+      );
+      app.relay.drop();
+      await tester.pump();
+      container
+          .read(pendingDeepLinkProvider.notifier)
+          .openUniversalLink(
+            Uri.parse('https://first.test/open/channel/$_otherChannel'),
+            distribution: BuilderlabDistribution.public,
+            domains: const ['test'],
+          );
+      await tester.pump();
+      expect(
+        container.read(pendingDeepLinkProvider)?.universalHost,
+        'first.test',
+      );
+      addTearDown(() => pendingPushNotificationLink.value = null);
+      pendingPushNotificationLink.value = MessageDeepLink(
+        communityId: second.id,
+        channelId: _channel,
+        messageId: target.id,
+      );
+      await app.settle();
+      expect(container.read(activeCommunityProvider).value?.id, second.id);
+      app.expectSees(['Only on second']);
+      await app.quit();
+    },
+  );
 
   for (final hidden in [true, false]) {
     testWidgets('a chat stays on its own relay when switching with the '

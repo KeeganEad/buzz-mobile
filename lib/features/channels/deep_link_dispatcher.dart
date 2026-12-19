@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/agents/agents_surface.dart';
+import '../../shared/community/community_provider.dart'
+    show activeCommunityProvider;
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/deeplink/pending_deep_link_provider.dart';
 import '../../shared/relay/relay.dart';
@@ -55,7 +57,6 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   bool _closingProfile = false;
   bool _preparingInvite = false;
   bool _preparingShare = false;
-  bool _switchingHost = false;
 
   /// Manifests of share links, read once the link reaches dispatch.
   final Map<ShareDeepLink, PendingShare> _shares = {};
@@ -93,6 +94,12 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       _maybeDispatch(link);
     });
     if (widget.dispatchMessageLinks) {
+      ref.listen(activeCommunityProvider, (_, next) {
+        final link = ref.read(pendingDeepLinkProvider);
+        if (link?.universalHost != null && !next.isLoading) {
+          _maybeDispatch(link);
+        }
+      });
       ref.listen<AsyncValue<List<Channel>>>(channelsProvider, (_, _) {
         _maybeDispatch(ref.read(pendingDeepLinkProvider));
       });
@@ -103,6 +110,25 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
   void _maybeDispatch(BuzzDeepLink? link) {
     if (link == null || _preparingInvite || _handlingOnboarding) return;
+    // Check before dismissing any profile or reusing a channel route.
+    final host = link.universalHost;
+    if (host != null) {
+      if (!widget.dispatchMessageLinks) return;
+      final active = ref.read(activeCommunityProvider);
+      if (active.isLoading) return;
+      final relay = Uri.tryParse(ref.read(relayConfigProvider).baseUrl);
+      if (active.asData?.value == null ||
+          relay == null ||
+          relay.scheme != 'https' ||
+          relay.origin != 'https://$host') {
+        ref.read(pendingDeepLinkProvider.notifier).consume();
+        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+          const SnackBar(content: Text('Community unavailable')),
+          kind: ToastKind.error,
+        );
+        return;
+      }
+    }
     if (_closingProfile) return;
     final dismissal = dismissNativeProfilesForNavigation();
     if (dismissal != null) {
@@ -140,8 +166,8 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         !widget.dispatchMessageLinks) {
       return;
     }
-    if (link.universalHost != null || link is MessageDeepLink) {
-      unawaited(_dispatchCommunityLink(link));
+    if (link is MessageDeepLink && host == null) {
+      unawaited(_dispatchNotificationLink(link));
       return;
     }
 
@@ -222,23 +248,10 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
   }
 
-  Future<void> _dispatchCommunityLink(BuzzDeepLink link) async {
-    final pending = ref.read(pendingDeepLinkProvider.notifier);
-    final host = link.universalHost;
-    final DeepLinkCommunityPreparation preparation;
-    if (host != null) {
-      if (_switchingHost) return;
-      _switchingHost = true;
-      try {
-        preparation = await pending.prepareUniversalHost(host);
-      } finally {
-        _switchingHost = false;
-      }
-    } else {
-      preparation = await pending.prepareCommunity(
-        (link as MessageDeepLink).communityId,
-      );
-    }
+  Future<void> _dispatchNotificationLink(MessageDeepLink link) async {
+    final preparation = await ref
+        .read(pendingDeepLinkProvider.notifier)
+        .prepareCommunity(link.communityId);
     if (!mounted || !identical(ref.read(pendingDeepLinkProvider), link)) return;
     switch (preparation) {
       case DeepLinkCommunityPreparation.ready:
@@ -254,7 +267,6 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
           kind: ToastKind.error,
         );
       case DeepLinkCommunityPreparation.failed:
-        if (host != null) pending.consume();
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
           const SnackBar(content: Text('Couldn’t open community')),
           kind: ToastKind.error,
@@ -331,12 +343,6 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (_resolvingLink || _openingChannel || !widget.dispatchMessageLinks) {
       return;
     }
-    final host = link.universalHost;
-    if (host != null &&
-        Uri.parse(ref.read(relayConfigProvider).baseUrl).origin !=
-            'https://$host') {
-      return;
-    }
     final channelId = switch (link) {
       MessageDeepLink(:final channelId) => channelId,
       ChannelDeepLink(:final channelId) => channelId,
@@ -383,21 +389,32 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   }
 
   Future<void> _fetchAndPush(BuzzDeepLink link, String channelId) async {
+    final initialRelay = link.universalHost == null
+        ? null
+        : ref.read(relayConfigProvider);
     _resolvingLink = true;
     _lookupInterrupted = false;
     Channel? channel;
     Object? failure;
     try {
       final notifier = ref.read(channelsProvider.notifier);
-      // The cached list can predate a channel the link names, such as a DM
-      // someone started while the app was closed, whose notification opened
-      // it. Membership reads first, since only they list private channels.
-      // Only memberships are needed, so listed channels' latest messages are
-      // not read again; a newly listed one still gets its latest message.
-      final members = await notifier.fetchFresh(fetchLastMessage: false);
-      channel =
-          members.where((c) => c.id == channelId).firstOrNull ??
-          await notifier.fetchOpenChannel(channelId);
+      // An external link often names an open channel outside the list.
+      // Try its metadata before paging through community memberships.
+      if (initialRelay != null) {
+        channel = await notifier.fetchOpenChannel(channelId);
+      }
+      // Private channels and DMs must still come from the member list.
+      if (channel == null &&
+          mounted &&
+          identical(ref.read(pendingDeepLinkProvider), link) &&
+          (initialRelay == null ||
+              initialRelay.isSameCommunity(ref.read(relayConfigProvider)))) {
+        final members = await notifier.fetchFresh(fetchLastMessage: false);
+        channel = members.where((c) => c.id == channelId).firstOrNull;
+        if (channel == null && initialRelay == null) {
+          channel = await notifier.fetchOpenChannel(channelId);
+        }
+      }
     } catch (error) {
       failure = error;
     } finally {
@@ -406,9 +423,14 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     // Dispatch can turn off during the lookup (hosted setup is showing).
     // Keep the link parked; didUpdateWidget re-dispatches when it turns on.
     if (!mounted || !widget.dispatchMessageLinks) return;
-    if (ref.read(pendingDeepLinkProvider) != link) {
+    if (!identical(ref.read(pendingDeepLinkProvider), link)) {
       // The guard above held back whatever replaced this link meanwhile.
       _maybeDispatch(ref.read(pendingDeepLinkProvider));
+      return;
+    }
+    if (initialRelay != null &&
+        !initialRelay.isSameCommunity(ref.read(relayConfigProvider))) {
+      _maybeDispatch(link);
       return;
     }
     if (failure is StaleChannelRefresh) {

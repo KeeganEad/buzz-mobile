@@ -109,26 +109,6 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
     state = _waiting.isEmpty ? null : _waiting.removeFirst();
   }
 
-  Future<DeepLinkCommunityPreparation> prepareUniversalHost(String host) async {
-    try {
-      final communities = await ref.read(communityListProvider.future);
-      final match = communities.where((c) {
-        final relay = Uri.tryParse(c.relayUrl);
-        return relay != null &&
-            BuilderlabBuild.matchesRelay(relay, [host]) &&
-            relay.host == host;
-      }).singleOrNull;
-      if (match == null) return DeepLinkCommunityPreparation.unavailable;
-      if (!ref.mounted || state?.universalHost != host) {
-        return DeepLinkCommunityPreparation.unavailable;
-      }
-      return await prepareCommunity(match.id);
-    } catch (error) {
-      debugPrint('Could not load communities: $error');
-      return DeepLinkCommunityPreparation.failed;
-    }
-  }
-
   /// Selects the device-local community a push or share target names.
   /// Ordinary shared deep links have no community ID and remain unchanged.
   Future<DeepLinkCommunityPreparation> prepareCommunity(
@@ -156,6 +136,9 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   }
 
   void _enqueue(BuzzDeepLink link) {
+    // An uncached conversation can wait indefinitely for its relay.
+    // A later user action takes precedence over that pending web link.
+    if (link.universalHost == null) discardUniversalLinks();
     if (state == null) {
       state = link;
     } else {
