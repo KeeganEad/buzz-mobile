@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../community/community_provider.dart';
 import 'diagnostic_reporter.dart';
 
 /// Counts the push wake outcomes the phone saved while the app was away.
@@ -34,29 +35,41 @@ Future<Directory?> _outcomesDirectory() async {
 final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
   final reporter = ref.watch(diagnosticReporterProvider);
   final directory = ref.watch(pushWakeOutcomesDirectoryProvider);
-  Future<void>? running;
-  void count() {
-    // A file written during a pass is counted by the next one.
-    if (running != null) return;
-    running = () async {
-      try {
-        if (await directory() case final found?) {
-          await countPushWakeOutcomes(found, reporter: reporter);
+  var running = false;
+  var pending = false;
+  Future<void> count() async {
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        pending = false;
+        try {
+          // On cold launch, wait for the member binding to know who is
+          // signed in. A settled null community is a signed-out session.
+          await ref.read(activeCommunityProvider.future);
+          if (!ref.mounted) return;
+          if (await directory() case final found?) {
+            await countPushWakeOutcomes(found, reporter: reporter);
+          }
+        } on Object catch (error, stackTrace) {
+          reporter.reportError(
+            error,
+            stackTrace,
+            operation: DiagnosticOperation.storedData,
+          );
         }
-      } on Object catch (error, stackTrace) {
-        // The folder itself is unreadable; reporting must not reach the app.
-        reporter.reportError(
-          error,
-          stackTrace,
-          operation: DiagnosticOperation.storedData,
-        );
-      }
-    }().whenComplete(() => running = null);
+      } while (pending && ref.mounted);
+    } finally {
+      running = false;
+    }
   }
 
   final listener = AppLifecycleListener(onResume: count);
   ref.onDispose(listener.dispose);
-  count();
+  unawaited(count());
 });
 
 /// Counts and deletes every outcome file in [directory], oldest first.
@@ -75,6 +88,17 @@ Future<void> countPushWakeOutcomes(
     await for (final entry in directory.list())
       if (entry is File && entry.path.endsWith('.json')) entry,
   ]..sort((a, b) => a.path.compareTo(b.path));
+  var reported = false;
+  void reportOnce(Object error, StackTrace stackTrace) {
+    if (reported) return;
+    reported = true;
+    reporter.reportError(
+      error,
+      stackTrace,
+      operation: DiagnosticOperation.storedData,
+    );
+  }
+
   for (final file in files) {
     List<int>? bytes;
     try {
@@ -87,11 +111,7 @@ Future<void> countPushWakeOutcomes(
       // One file that can't be read or deleted leaves the rest counted. Not
       // deleted, it isn't counted either, or the next pass would count it
       // again.
-      reporter.reportError(
-        error,
-        stackTrace,
-        operation: DiagnosticOperation.storedData,
-      );
+      reportOnce(error, stackTrace);
       if (bytes == null) {
         await file.delete().then<void>((_) {}, onError: (Object _) {});
       }
@@ -102,11 +122,7 @@ Future<void> countPushWakeOutcomes(
         parsePushWakeOutcome(utf8.decode(bytes), now: now()),
       );
     } on FormatException catch (error, stackTrace) {
-      reporter.reportError(
-        error,
-        stackTrace,
-        operation: DiagnosticOperation.storedData,
-      );
+      reportOnce(error, stackTrace);
     }
   }
 }

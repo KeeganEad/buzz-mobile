@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/diagnostics/push_wake_outcomes.dart';
 import 'package:buzz/shared/diagnostics/sentry_diagnostic_reporter.dart';
@@ -172,7 +174,6 @@ void main() {
       ]);
       expect(reporter.errors, [
         (FormatException, DiagnosticOperation.storedData),
-        (FormatException, DiagnosticOperation.storedData),
       ]);
       expect(directory.listSync().map((entry) => entry.uri.pathSegments.last), [
         '.0001797000000005-e.json.tmp',
@@ -202,11 +203,18 @@ void main() {
     ))!;
     addTearDown(() => directory.deleteSync(recursive: true));
     final reporter = RecordingDiagnostics();
+    final ready = Completer<void>.sync();
+    final resume = Completer<Directory?>.sync();
+    var lookups = 0;
     final container = ProviderContainer(
       overrides: [
+        activeCommunityProvider.overrideWith((ref) async {
+          await ready.future;
+          return null;
+        }),
         diagnosticReporterProvider.overrideWithValue(reporter),
         pushWakeOutcomesDirectoryProvider.overrideWithValue(
-          () async => directory,
+          () async => ++lookups == 2 ? resume.future : directory,
         ),
       ],
     );
@@ -224,6 +232,9 @@ void main() {
     File('${directory.path}/1.json').writeAsStringSync(_record());
     await tester.runAsync(() async {
       container.read(pushWakeOutcomeReportingProvider);
+      await pumpEventQueue();
+      expect(lookups, 0);
+      ready.complete();
     });
     await until(() => reporter.wakes.length == 1);
 
@@ -232,6 +243,13 @@ void main() {
       tester.binding
         ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
         ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+    await until(() => lookups == 2);
+    await tester.runAsync(() async {
+      tester.binding
+        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      resume.complete(null);
     });
     await until(() => reporter.wakes.length == 2);
     expect(directory.listSync(), isEmpty);
@@ -242,6 +260,7 @@ void main() {
     final reporter = RecordingDiagnostics();
     final container = ProviderContainer(
       overrides: [
+        activeCommunityProvider.overrideWith((ref) async => null),
         diagnosticReporterProvider.overrideWithValue(reporter),
         pushWakeOutcomesDirectoryProvider.overrideWithValue(
           () async => throw const FileSystemException('denied'),
