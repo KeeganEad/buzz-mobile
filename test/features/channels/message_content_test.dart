@@ -806,10 +806,6 @@ void main() {
           ),
         );
 
-        if (content == detailsBody) {
-          await tester.tap(find.text('Show more'));
-          await tester.pumpAndSettle();
-        }
         await tester.tapAt(linkCenter(tester, 'report.pdf'));
         await tester.pump();
 

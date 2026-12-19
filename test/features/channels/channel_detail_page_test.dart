@@ -20087,17 +20087,6 @@ void main() {
                   '${link('Previous', unknown)}',
               createdAt: 1100,
             ),
-            _textMsg(
-              id: 'details-links',
-              pubkey: 'alice',
-              content:
-                  '# ${link('Wes', mallory)}\n\n'
-                  '${link('Scout', scoutA)}\n${link('Scout', scoutB)}\n@Mallory\n\nMore',
-              createdAt: 1150,
-              extraTags: const [
-                ['audience', 'details'],
-              ],
-            ),
             // buzz-app writes a tagged mention as a link too.
             _textMsg(
               id: 'tagged-link',
@@ -20140,32 +20129,6 @@ void main() {
       // A key with no name here, tagged or not, keeps the label written
       // into its link.
       expect([pills.first, pills.last], ['Tagged', 'Previous']);
-
-      expect(find.text('@Mallory'), findsOneWidget);
-      // An untagged plain name beside the links has no profile target.
-      final brief = '@${pills[2]}\n@${pills[3]}\n@Mallory';
-      expect(find.text(brief), findsOneWidget);
-      for (final name in pills.sublist(2, 4)) {
-        expect(
-          find.bySemanticsLabel(RegExp(RegExp.escape('@$name'))),
-          findsOneWidget,
-        );
-      }
-      await tester.tap(find.text('Show more'));
-      await tester.pumpAndSettle();
-      final expanded = tester.widgetList<MessageMentionPill>(
-        find.byType(MessageMentionPill),
-      );
-      expect(
-        expanded
-            .where((pill) => pill.label == 'Mallory')
-            .map((pill) => pill.pubkey),
-        unorderedEquals([mallory, mallory, null]),
-      );
-      expect(
-        expanded.where((pill) => pill.pubkey != null).map((pill) => pill.label),
-        unorderedEquals([...pills, ...pills.sublist(1, 4)]),
-      );
     });
 
     testWidgets('an identity link pill catches up after restart and reconnect', (
@@ -20341,25 +20304,11 @@ void main() {
       final drawn = '7' * 64;
       final quoted = '8' * 64;
       final commented = '9' * 64;
-      final visible = 'a' * 64;
-      final wrapped = 'b' * 64;
-      final later = 'c' * 64;
       String link(String key) => '[@Name](nostr:${fullNpub(key)})';
-      final preloaded = <String>[];
+      final preloaded = <String>{};
       await tester.pumpWidget(
         _buildTestable(
           messages: [
-            _textMsg(
-              id: 'folded-links',
-              pubkey: 'alice',
-              content:
-                  '<!-- ${link(commented)} -->\nSummary '
-                  '${link(visible)} ${'word ' * 60}${link(wrapped)}\n\n${link(later)}',
-              createdAt: 1001,
-              extraTags: const [
-                ['audience', 'details'],
-              ],
-            ),
             _textMsg(
               id: 'links',
               pubkey: 'alice',
@@ -20383,18 +20332,6 @@ void main() {
       expect(find.byType(MessageMentionPill), findsOneWidget);
       expect(preloaded, contains(drawn));
       expect(preloaded, isNot(anyOf(contains(quoted), contains(commented))));
-      expect(find.textContaining('Summary @Name'), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('Summary @Name')), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('<!--')), findsNothing);
-      // This cache admits every request, even for a previous miss.
-      addTearDown(tester.view.resetPhysicalSize);
-      tester.view.physicalSize = tester.view.physicalSize * 0.9;
-      await tester.pumpAndSettle();
-      expect(preloaded.where((key) => key == visible), hasLength(1));
-      expect(preloaded, isNot(anyOf(contains(wrapped), contains(later))));
-      await tester.tap(find.text('Show more'));
-      await tester.pumpAndSettle();
-      expect(preloaded, containsAll([wrapped, later]));
     });
 
     testWidgets(

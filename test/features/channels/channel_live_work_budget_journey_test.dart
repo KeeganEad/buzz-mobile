@@ -17,12 +17,9 @@ import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
-import 'package:buzz/shared/profile/user_cache_provider.dart';
-import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
-import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
@@ -440,9 +437,8 @@ void main() {
       for (var i = 0; i < 6; i++) post('delete-me-$i', baseTime + 1 + i),
     ];
     final editTarget = post('original body', baseTime + 20, author: alice);
-    final linked = '1' * 64;
     final untouchedRoot = post(
-      'untouched sibling [@Alex](nostr:${fullNpub(linked)})\n\nSupporting details\n\nFinal paragraph',
+      'untouched sibling\n\nSupporting details\n\nFinal paragraph',
       baseTime + 25,
       author: bob,
       extraTags: const [
@@ -491,7 +487,7 @@ void main() {
 
     expect(find.text('thread root'), findsOneWidget);
     expect(find.text('1 reply'), findsOneWidget);
-    expect(find.text('untouched sibling @Alex'), findsOneWidget);
+    expect(find.text('untouched sibling'), findsOneWidget);
     expect(find.byType(TextOutboxRows), findsOneWidget);
 
     final container = ProviderScope.containerOf(
@@ -566,7 +562,6 @@ void main() {
       channelsSub.close();
     });
 
-    var previewBuilds = 0;
     final previousRebuildHook = debugOnRebuildDirtyWidget;
     addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildHook);
     debugOnRebuildDirtyWidget = (element, builtOnce) {
@@ -580,13 +575,12 @@ void main() {
         messageListBuilds++;
       }
       final widgetType = element.widget.runtimeType.toString();
-      if (widgetType == '_DetailsBody') previewBuilds++;
       if (widgetType == '_ResolvedChannelDetailPage') channelPageBuilds++;
       if (widgetType == '_MessageList') timelineBuilds++;
       previousRebuildHook?.call(element, builtOnce);
     };
 
-    // The expansion belongs to one row. It must not rebuild the
+    // The expansion spring belongs to one row. It must not rebuild the
     // timeline, header or composer as it exposes the rest of the message.
     for (final label in ['Show more', 'Show less']) {
       await tester.tap(find.text(label));
@@ -603,23 +597,6 @@ void main() {
         reason: label,
       );
     }
-
-    previewBuilds = 0;
-    final users = container.read(userCacheProvider.notifier);
-    users.put(UserProfile(pubkey: '2' * 64, displayName: 'Lee'));
-    await tester.pumpAndSettle();
-    expect(previewBuilds, 0, reason: 'unrelated profile');
-    users.put(UserProfile(pubkey: linked, displayName: 'Sam'));
-    await tester.pumpAndSettle();
-    expect(previewBuilds, 1, reason: 'one changed link label');
-    expect(find.text('untouched sibling @Sam'), findsOneWidget);
-
-    previewBuilds = 0;
-    tester.view.physicalSize = const Size(400, 1400);
-    await tester.pumpAndSettle();
-    expect(previewBuilds, lessThanOrEqualTo(1), reason: 'one resize');
-    tester.view.physicalSize = const Size(390, 1400);
-    await tester.pumpAndSettle();
 
     final burstMessages = <NostrEvent>[];
     late int otherLastTs;

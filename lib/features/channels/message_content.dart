@@ -21,6 +21,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:gpt_markdown/plusparse/scanner.dart' show isHeading;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
@@ -44,7 +45,6 @@ import '../../shared/custom_emoji/custom_emoji_render.dart';
 import '../../shared/emoji/emoji_data_provider.dart';
 import '../../shared/emoji/emoji_only.dart';
 import 'channel_ids_by_name_provider.dart';
-import 'channel_identity_names_provider.dart';
 import 'local_send_bubble_surface.dart';
 import 'media_viewer_page.dart';
 import 'native_photo_zoom_preview.dart';
@@ -254,7 +254,7 @@ class MessageContent extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // Qualified mentions later in a message can disambiguate or invalidate
-    // an alias in its opening. Resolve once, before deriving a plain preview.
+    // an alias in its opening. Resolve once, before splitting the Markdown.
     final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
     final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
       ref,
@@ -262,11 +262,11 @@ class MessageContent extends HookConsumerWidget {
       mentionNames,
       signedMentionPubkeys,
     );
-    Widget body({bool details = false}) => HookConsumer(
+    Widget body(String source, {bool details = false}) => HookConsumer(
       builder: (context, ref, _) => _body(
         context,
         ref,
-        content,
+        source,
         signedMentionPubkeys,
         resolvedMentionNames,
         mentionBindings,
@@ -300,19 +300,14 @@ class MessageContent extends HookConsumerWidget {
                 id: id,
                 content: content,
                 initiallyOpen: openDetails,
-                style: baseStyle ?? chatBodyTextStyle,
-                mentionNames: resolvedMentionNames,
-                mentionLabels: mentionLabels,
-                mentionBindings: mentionBindings,
-                edited: edited,
-                child: body(details: true),
+                builder: (text) => body(text, details: true),
               ),
             ),
           ),
         ),
       );
     }
-    return body();
+    return body(content);
   }
 
   Widget _body(
