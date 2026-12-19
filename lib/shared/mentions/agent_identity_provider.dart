@@ -119,12 +119,13 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
   final agents = await ref.watch(agentDirectoryProvider.future);
   final status = ref.read(relaySessionProvider).status;
   // The user cache checks again, on its next use, a profile it took from an
-  // earlier read that this one drops: a newer one may name no owner.
+  // earlier read that this one drops: a newer one may name no owner. Nor is
+  // that profile offered to anyone again.
   if (status == SessionStatus.connected && identical(agents, memo.agents)) {
-    final left = memo.admitted.difference({
-      for (final agent in agents) agent.pubkey.toLowerCase(),
-    });
+    final listed = {for (final agent in agents) agent.pubkey.toLowerCase()};
+    final left = memo.admitted.difference(listed);
     memo.admitted.removeAll(left);
+    memo.profiles?.removeWhere((key, _) => !listed.contains(key));
     if (left.isNotEmpty && ref.mounted) {
       ref.read(userCacheProvider.notifier).recheck(left);
     }

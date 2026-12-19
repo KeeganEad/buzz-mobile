@@ -215,6 +215,52 @@ void main() {
     await _untilOwnerless(container, _agent);
   });
 
+  test('a sender asked for after the directory drops its agent is not '
+      'admitted from the profile the directory read before, so a lookup '
+      'queued for it still goes out', () async {
+    final session = _DirectorySession();
+    final parsing = Completer<void>();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        // The directory's profiles here are unsigned, and their check waits.
+        admittedProfileParserProvider.overrideWithValue((events) async {
+          await parsing.future;
+          return parseProfileEventBatchSkippingMalformed(events);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final owners = container.listen(agentOwnersProvider, (_, _) {});
+    addTearDown(owners.close);
+    await container.read(agentOwnersProvider.future);
+    final cache = container.read(userCacheProvider.notifier);
+
+    // An unrelated lookup is on the wire, so the agent's waits behind it.
+    final held = Completer<void>();
+    session.held = held;
+    final queries = session.profileQueries.length;
+    unawaited(cache.preload([_person]));
+    await session.profileQueried(queries + 1);
+    final asked = cache.preload([_agent]);
+
+    // The directory drops the agent; then a quiet stream asks for it.
+    session
+      ..listed = false
+      ..owned = false
+      ..reconnectNow();
+    await container.read(agentOwnersProvider.future);
+    final ask = Provider<void>((ref) => requestSenderProfiles(ref, [_agent]));
+    container.read(ask);
+    parsing.complete();
+    await _untilCached(container, _agent);
+
+    held.complete();
+    expect(await asked.timeout(const Duration(seconds: 5)), isTrue);
+    expect(session.profileQueries.last, [_agent]);
+    await _untilOwnerless(container, _agent);
+  });
+
   test(
     'an agent a newer directory read leaves out while the cache checks '
     'its stored profile again is still checked on its next preload',
