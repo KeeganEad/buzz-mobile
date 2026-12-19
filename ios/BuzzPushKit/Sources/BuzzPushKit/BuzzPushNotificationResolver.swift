@@ -180,6 +180,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       return try notificationCache.claimFirstUnpresented(
         candidates.map { (event: $0.candidate.0, scope: $0.scope) },
         scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+        onRevoked: { tally?.noteRestricted() },
         canClaim: canClaim
       ).map { candidates[$0].candidate }
     } catch {

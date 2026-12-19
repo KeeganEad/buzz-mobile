@@ -467,13 +467,16 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
     let scopes = [a, b].compactMap { BuzzNotificationCacheScope(community: $0) }
     var clock = Self.now
-    func push() -> String? {
+    func push(
+      tally: BuzzPushWakeTally? = nil,
+      isCurrent: ((BuzzNotificationCacheScope) -> Bool)? = nil
+    ) -> String? {
       let now = Date(timeIntervalSince1970: TimeInterval(clock))
       return resolve(makeResolver(communitiesData: snapshot,
         privateKeys: ["community-a": Self.privateKey, "community-b": Self.privateKey],
         cacheOverride: BuzzNotificationCache(
-          directory: root, now: { now }, isCurrent: { scopes.contains($0) }),
-        now: now))?.body
+          directory: root, now: { now }, isCurrent: isCurrent ?? { scopes.contains($0) }),
+        now: now, tally: tally))?.body
     }
     var relayEvents: [String: [VerifiedNostrEvent]] = [:]
     var failingHosts: Set<String> = []
@@ -491,6 +494,20 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     // history, even when A's query fails.
     let mention = try message("A mention", createdAt: clock - 60)
     relayEvents["a.example"] = [mention]
+
+    // A returned a verified message, then signed out while B was finishing
+    // empty. The cache can notice on its first read or when writing the claim.
+    for allowedChecks in [0, 2] {
+      let tally = BuzzPushWakeTally()
+      var remaining = allowedChecks
+      XCTAssertNil(push(tally: tally) { scope in
+        guard scope == scopes[0] else { return true }
+        defer { remaining -= 1 }
+        return remaining > 0
+      })
+      XCTAssertEqual(tally.genericReason.0, .restricted)
+    }
+
     relayEvents["b.example"] = [try message("B last week", createdAt: clock - 7 * 24 * 3600)]
     XCTAssertEqual(push(), "A mention")
     XCTAssertNil(push(), "an old message in another community is not new")
