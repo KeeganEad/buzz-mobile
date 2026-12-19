@@ -11,6 +11,7 @@ struct Choice: Identifiable, Hashable {
     var participantCount = 0
     var directPeer: String?
     var channelIcon: BuzzIcon?
+    var forum = false
 }
 
 /// One message in the conversation.
@@ -46,6 +47,9 @@ final class WatchModel: ObservableObject {
     private var pairing: Pairing?
     private var connection: RelayConnection?
     private var me = ""
+    @Published private(set) var account = UUID()
+    @Published private(set) var unavailable = false
+    private var requested: String?
     private var subscription: String?
     private var shown = Set<String>()
     private var working: [String: Date] = [:]
@@ -87,7 +91,20 @@ final class WatchModel: ObservableObject {
     func reconnect() {
         let all = PairingStore.loadAll()
         guard let paired = PairingStore.load(), let url = URL(string: paired.relay), let key = try? WatchKey(hex: paired.secret) else {
+            retry?.cancel()
+            generation += 1
+            account = UUID()
             status = .notPaired
+            let old = connection
+            connection = nil
+            pairing = nil
+            me = ""
+            follow(nil)
+            channels = []
+            community = nil
+            communities = []
+            media = nil
+            Task { await old?.close() }
             return
         }
         retry?.cancel()
@@ -97,8 +114,8 @@ final class WatchModel: ObservableObject {
         connection = nil
         subscription = nil
         if me != key.pubkey || pairing?.relay != paired.relay {
-            drafts.removeAll()
-            deliveryError = nil
+            account = UUID()
+            requested = nil
             working.removeAll()
             refreshBusy()
             channel = nil
@@ -130,17 +147,15 @@ final class WatchModel: ObservableObject {
                 guard generation == attempt else { return await relay.close() }
                 connection = relay
                 failures = 0
-                let found = await myChannels(relay)
+                let found = try await myChannels(relay)
                 guard generation == attempt, connection === relay else { return }
-                let stored = PairingStore.channel(for: paired.relay)
                 channels = found
                 status = .connected
-                if let first = found.first(where: { $0.id == stored }) {
-                    await load(relay, first, attempt)
-                }
+                follow(requested)
             } catch {
                 await relay.close()
                 guard generation == attempt else { return }
+                connection = nil
                 status = .failed(error.localizedDescription)
                 retryLater()
             }
@@ -160,13 +175,17 @@ final class WatchModel: ObservableObject {
     }
 
     /// The channels this identity is a member of, by name.
-    private func myChannels(_ relay: RelayConnection) async -> [Choice] {
-        let memberships = await relay.query(Filter(kinds: [39002]).tag("p", [me]).limit(1000), timeout: 30)
+    private func myChannels(_ relay: RelayConnection) async throws -> [Choice] {
+        let hidden = WatchInbox.hidden(try await relay.completeQuery(Filter(kinds: [30622]).tag("p", [me]).limit(1)))
+        let memberships = try await relay.completeQuery(Filter(kinds: [39002]).tag("p", [me]).limit(1000), timeout: 30)
         let members = Dictionary(grouping: memberships) { $0.tag("d") ?? "" }
         let ids = members.keys.filter { !$0.isEmpty }
         if ids.isEmpty { return [] }
-        let metadata = await relay.query(Filter(kinds: [39000]).tag("d", ids).limit(ids.count), timeout: 20)
-        let dms = metadata.filter { $0.tag("t") == "dm" || $0.tag("t") == "group_dm" }
+        let metadata = try await relay.completeQuery(Filter(kinds: [39000]).tag("d", ids).limit(ids.count), timeout: 20)
+        let latestMetadata = Dictionary(grouping: metadata) { $0.tag("d") ?? "" }
+            .values.compactMap { $0.max { $0.createdAt < $1.createdAt } }
+            .filter { WatchInbox.visible($0, hidden: hidden) }
+        let dms = latestMetadata.filter(WatchInbox.isDirect)
         var peers: [String: [String]] = [:]
         for dm in dms {
             guard let id = dm.tag("d") else { continue }
@@ -183,9 +202,8 @@ final class WatchModel: ObservableObject {
                 pictures[profile.pubkey] = identity.picture
             }
         }
-        return Dictionary(grouping: metadata) { $0.tag("d") ?? "" }
-            .compactMap { id, versions -> Choice? in
-                guard !id.isEmpty, let latest = versions.max(by: { $0.createdAt < $1.createdAt }) else { return nil }
+        return latestMetadata.compactMap { latest -> Choice? in
+                guard let id = latest.tag("d"), !id.isEmpty else { return nil }
                 var name = (latest.tag("name") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if let others = peers[id], !others.isEmpty {
                     let generic = ["", "dm", "direct message", "direct messages"].contains(name.lowercased()) || name.lowercased().hasPrefix("group dm")
@@ -201,8 +219,8 @@ final class WatchModel: ObservableObject {
                 return Choice(id: id, name: name.isEmpty ? String(id.prefix(8)) : name,
                               picture: participants.count == 1 ? pictures[participants[0]] : nil,
                               direct: peers[id] != nil, participantCount: participants.count,
-                              directPeer: latest.tag("t") == "dm" && participants.count == 1 ? participants[0] : nil,
-                              channelIcon: peers[id] == nil ? icon : nil)
+                              directPeer: WatchInbox.isDirect(latest) && participants.count == 1 ? participants[0] : nil,
+                              channelIcon: peers[id] == nil ? icon : nil, forum: latest.tag("t") == "forum")
             }
             .sorted { $0.name.lowercased() < $1.name.lowercased() }
     }
@@ -215,28 +233,26 @@ final class WatchModel: ObservableObject {
         let date: Date
     }
 
-    func inbox(allActivity: Bool) async -> [Update] {
-        guard let relay = connection else { return [] }
+    func inbox(allActivity: Bool) async throws -> [Update] {
+        guard let relay = connection else { throw URLError(.notConnectedToInternet) }
         guard !channels.isEmpty else { return [] }
         let directory = Dictionary(uniqueKeysWithValues: channels.map { ($0.id, $0) })
-        let events: [NostrEvent]
+        let filter = Filter(kinds: WatchInbox.kinds)
+        var events: [NostrEvent] = []
         if allActivity {
-            // DMs may omit recipient tags. Query those conversations separately.
-            let filter = Filter(kinds: [9, 40002, 45001, 45003])
-            let direct = channels.filter(\.direct).map(\.id)
-            let addressed = await relay.query(filter.tag("p", [me]).limit(60))
-            guard connection === relay, !Task.isCancelled else { return [] }
-            let messages = direct.isEmpty ? [] : await relay.query(filter.tag("h", direct).limit(60))
-            events = addressed + messages
-        } else {
-            events = await relay.query(Filter(kinds: [9]).tag("h", Array(directory.keys)).limit(120))
+            events = try await relay.completeQuery(filter.tag("p", [me]).limit(60))
         }
-        guard connection === relay, !Task.isCancelled else { return [] }
+        let ids = channels.filter { !allActivity || $0.direct }.map(\.id)
+        for batch in WatchInbox.batches(ids) {
+            events += try await relay.completeQuery(filter.tag("h", batch).limit(allActivity ? 60 : 120))
+        }
+        guard connection === relay, !Task.isCancelled else { throw CancellationError() }
         let feed = WatchInbox.select(events, owner: me, channels: Set(directory.keys),
                                      direct: Set(channels.filter(\.direct).map(\.id)), allActivity: allActivity)
         let authors = Array(Set(feed.map(\.pubkey)))
         guard !authors.isEmpty else { return [] }
         let profiles = await relay.query(Filter(kinds: [0]).authors(authors).limit(authors.count))
+        guard connection === relay, !Task.isCancelled else { throw CancellationError() }
         let byAuthor = Dictionary(grouping: profiles, by: \.pubkey)
         return feed.compactMap { event in
             guard let channel = directory[event.tag("h") ?? ""] else { return nil }
@@ -284,13 +300,33 @@ final class WatchModel: ObservableObject {
         return dm
     }
 
-    func open(_ picked: Choice) {
-        guard let relay = connection else { return }
+    func follow(_ id: String?) {
+        opening += 1
+        requested = id
+        unavailable = false
+        if let relay = connection, let old = subscription {
+            Task { await relay.unsubscribe(old) }
+        }
+        subscription = nil
+        channel = nil
+        participants = []
+        lines = []
+        agents = []
+        agent = nil
+        working.removeAll()
+        refreshBusy()
+        guard let id, status == .connected, let relay = connection else { return }
+        guard let picked = channels.first(where: { $0.id == id }) else {
+            unavailable = true
+            return
+        }
         let attempt = generation
-        Task { await load(relay, picked, attempt) }
+        let token = opening
+        Task { await load(relay, picked, attempt, token) }
     }
 
-    /// Switch to another paired community; it opens on the channel last used there.
+    func retryConversation() { follow(requested) }
+
     func enter(_ picked: Choice) {
         guard picked.id != community?.id else { return }
         PairingStore.choose(picked.id)
@@ -306,19 +342,19 @@ final class WatchModel: ObservableObject {
     }
 
     /// Switch the conversation to `picked`: its agents, its recent messages, then live ones.
-    private func load(_ relay: RelayConnection, _ picked: Choice, _ attempt: Int) async {
-        opening += 1
-        let token = opening
-        if let subscription { await relay.unsubscribe(subscription) }
-        subscription = nil
-        let members = (await relay.query(Filter(kinds: [39002]).tag("d", [picked.id]).limit(1)))
-            .max { $0.createdAt < $1.createdAt }?.tags
-            .filter { $0.count > 1 && $0[0] == "p" && $0[1] != me } ?? []
+    private func load(_ relay: RelayConnection, _ picked: Choice, _ attempt: Int, _ token: Int) async {
+        let roster = await relay.query(Filter(kinds: [39002]).tag("d", [picked.id]).limit(1))
+        guard opening == token, generation == attempt, connection === relay else { return }
+        let tags = roster.max { $0.createdAt < $1.createdAt }?.tags ?? []
+        let members = tags.filter { $0.count > 1 && $0[0] == "p" && $0[1] != me }
+        if picked.direct && (!tags.contains(where: { $0.starts(with: ["p", me]) }) || members.isEmpty) {
+            unavailable = true
+            return
+        }
         let bots = Array(Set(members.filter { $0.dropFirst(2).contains("bot") }.map { $0[1] }))
         var profiles: [String: (name: String?, picture: String?)] = [:]
         var seenParticipants = Set<String>()
-        var memberIDs = members.map { $0[1] }.filter { seenParticipants.insert($0).inserted }
-        if memberIDs.isEmpty, let peer = picked.directPeer { memberIDs = [peer] }
+        let memberIDs = members.map { $0[1] }.filter { seenParticipants.insert($0).inserted }
         let headerIDs = Array(memberIDs.prefix(4))
         let profileIDs = Array(Set(bots + headerIDs))
         if !profileIDs.isEmpty {
@@ -332,14 +368,24 @@ final class WatchModel: ObservableObject {
             .sorted { $0.name.lowercased() < $1.name.lowercased() }
         let chosen = found.first { $0.id == PairingStore.agent(for: picked.id) } ?? found.first
         let from = now()
-        let history = (await relay.query(Filter(kinds: [9, 40002, 45001, 45003]).tag("h", [picked.id]).limit(40))).sorted { $0.createdAt < $1.createdAt }
+        let history = try? await relay.completeQuery(Filter(kinds: WatchInbox.kinds).tag("h", [picked.id]).limit(40))
         guard generation == attempt, opening == token, connection === relay else { return }
-        if let pairing { PairingStore.setChannel(picked.id, for: pairing.relay) }
-        channel = picked
+        guard let history else { unavailable = true; return }
         participants = memberIDs.map { id in
             let peer = id == picked.directPeer
             return Choice(id: id, name: profiles[id]?.name ?? (peer ? picked.name : String(id.prefix(8)) + "…"),
                           picture: profiles[id]?.picture ?? (peer ? picked.picture : nil))
+        }
+        if picked.direct {
+            let peer = participants.count == 1 ? participants.first : nil
+            let names = participants.prefix(3).map(\.name).joined(separator: ", ")
+            let title = participants.count > 3 ? names + " +\(participants.count - 3)" : names
+            let current = Choice(id: picked.id, name: title, picture: peer?.picture, direct: true,
+                                 participantCount: participants.count, directPeer: peer?.id)
+            channel = current
+            if let index = channels.firstIndex(where: { $0.id == picked.id }) { channels[index] = current }
+        } else {
+            channel = picked
         }
         // A Solo may omit the bot role. Reuse the header identity for display only.
         if picked.channelIcon == .messageCircle, participants.count == 1 {
@@ -353,7 +399,7 @@ final class WatchModel: ObservableObject {
         shown = []
         working = [:]
         refreshBusy()
-        history.forEach(show)
+        history.sorted { $0.createdAt < $1.createdAt }.forEach(show)
         let live = try? await relay.subscribe(channel: picked.id, since: from) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.generation == attempt, self.opening == token, self.channel?.id == picked.id else { return }
@@ -376,6 +422,14 @@ final class WatchModel: ObservableObject {
                 refreshBusy()
             }
             return
+        }
+        if event.pubkey == me, let channel,
+           let address = drafts.first(where: {
+               $0.key == self.address(channel.id, parent: $0.key.parent) &&
+                   $0.value.text == event.content && $0.value.event?.id == event.id
+           })?.key {
+            drafts[address] = nil
+            errors[address] = nil
         }
         // A message from someone ends their indicator: the answer has arrived.
         if working.removeValue(forKey: event.pubkey) != nil { refreshBusy() }
@@ -428,22 +482,59 @@ final class WatchModel: ObservableObject {
         return ranking.six()
     }
 
-    func perform(_ target: MessageTarget, reaction: String? = nil, reply: String? = nil) async throws {
-        guard let relay = connection, status == .connected, channel?.id == target.channel,
-              lines.contains(where: { $0.target == target }) else { throw URLError(.notConnectedToInternet) }
-        let key = reactionKey
-        if let reaction {
-            try await relay.react(reaction, to: target)
-            guard key == reactionKey else { return }
-            var updated = ranking
-            updated.record(reaction)
-            UserDefaults.standard.set(try? JSONEncoder().encode(updated), forKey: key)
-        } else if let text = reply?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            let id = try await relay.reply(text, to: target)
-            if key == reactionKey, channel?.id == target.channel, shown.insert(id).inserted {
-                append(id: id, mine: true, text: text, root: target.root)
+    enum DeliveryFailure: LocalizedError {
+        case offline, changed, uncertain, reactionUnknown, notSent
+        var errorDescription: String? {
+            switch self {
+            case .notSent: "Not sent. Check your connection and permissions."
+            case .offline: "Not sent. Reconnect and try again."
+            case .changed: "Not sent. The destination changed. Check the recipients before composing again."
+            case .uncertain: "Delivery unconfirmed. Check the conversation before retrying. Your draft is saved."
+            case .reactionUnknown: "Reaction unconfirmed. Check Buzz on your phone before retrying."
             }
         }
+    }
+
+    @Published private(set) var drafts: [DraftAddress: WatchDraft] = {
+        guard let data = UserDefaults.standard.data(forKey: "watch.pending.v1") else { return [:] }
+        return (try? JSONDecoder().decode([DraftAddress: WatchDraft].self, from: data)) ?? [:]
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(drafts) {
+                UserDefaults.standard.set(data, forKey: "watch.pending.v1")
+            }
+        }
+    }
+    @Published var sending = Set<DraftAddress>()
+    @Published var errors: [DraftAddress: String] = [:]
+
+    func address(_ channel: String, parent: String? = nil) -> DraftAddress {
+        DraftAddress(relay: pairing?.relay ?? "", owner: me, channel: channel, parent: parent)
+    }
+
+    func edit(_ address: DraftAddress, text: String) {
+        guard !sending.contains(address) else { return }
+        drafts[address, default: WatchDraft(text)].text = text
+    }
+
+    func discard(_ address: DraftAddress) {
+        guard !sending.contains(address) else { return }
+        drafts[address] = nil
+        errors[address] = nil
+    }
+
+    func react(_ glyph: String, to target: MessageTarget, account session: UUID) async throws {
+        guard session == account, channel?.id == target.channel, channel?.forum == false,
+              lines.contains(where: { $0.target == target }) else { throw DeliveryFailure.changed }
+        guard let relay = connection, status == .connected else { throw DeliveryFailure.offline }
+        let key = reactionKey
+        do { try await relay.react(glyph, to: target) }
+        catch is RelayRefused { throw DeliveryFailure.notSent }
+        catch { throw DeliveryFailure.reactionUnknown }
+        guard key == reactionKey else { return }
+        var updated = ranking
+        updated.record(glyph)
+        UserDefaults.standard.set(try? JSONEncoder().encode(updated), forKey: key)
     }
 
     func choose(_ picked: Choice) {
@@ -451,33 +542,60 @@ final class WatchModel: ObservableObject {
         if let channel { PairingStore.setAgent(picked.id, for: channel.id) }
     }
 
-    @Published var drafts: [String: String] = [:]
-    @Published var sending = Set<String>()
-    @Published var deliveryError: String?
-
-    func submit(_ input: String, to target: String) {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, !text.isEmpty, !sending.contains(target) else { return }
-        drafts[target] = text
-        guard let relay = connection, channel?.id == target, status == .connected else {
-            deliveryError = "Not sent. Reopen the conversation to review your draft."
-            return
-        }
-        let author = me
-        let communityID = pairing?.relay
-        sending.insert(target)
+    func submit(_ input: String, to destination: DraftAddress) {
         Task {
-            defer { sending.remove(target) }
-            do {
-                let id = try await relay.sendMessage(channel: target, text: text)
-                guard me == author, pairing?.relay == communityID else { return }
-                if drafts[target] == text { drafts[target] = nil }
-                if channel?.id == target, shown.insert(id).inserted { append(id: id, mine: true, text: text) }
-            } catch {
-                guard me == author, pairing?.relay == communityID else { return }
-                deliveryError = "Delivery unconfirmed. Check the conversation before retrying. Your draft is saved."
+            do { try await deliver(input, to: destination) }
+            catch { errors[destination] = error.localizedDescription }
+        }
+    }
+
+    func deliver(_ input: String, to destination: DraftAddress, reply: MessageTarget? = nil) async throws {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending.contains(destination) else { throw DeliveryFailure.changed }
+        edit(destination, text: text)
+        guard destination == address(destination.channel, parent: reply?.id),
+              let channel, channel.id == destination.channel, !channel.forum,
+              let pairing, let key = try? WatchKey(hex: pairing.secret), key.pubkey == me else {
+            throw DeliveryFailure.changed
+        }
+        if let reply, !lines.contains(where: { $0.target == reply }) { throw DeliveryFailure.changed }
+        guard let relay = connection, status == .connected else { throw DeliveryFailure.offline }
+        let peers = channel.direct ? participants.map(\.id) : []
+        sending.insert(destination)
+        defer { sending.remove(destination) }
+        if channel.direct {
+            let token = opening
+            let current = try? await relay.completeQuery(Filter(kinds: [39002]).tag("d", [channel.id]).limit(1))
+            guard let current else { throw DeliveryFailure.offline }
+            guard token == opening, connection === relay, status == .connected else { throw DeliveryFailure.changed }
+            if let prior = drafts[destination]?.event, shown.contains(prior.id), prior.content == text {
+                drafts[destination] = nil
+                return
+            }
+            let tags = current.max { $0.createdAt < $1.createdAt }?.tags ?? []
+            let roster = Set(tags.compactMap { $0.count > 1 && $0[0] == "p" ? $0[1] : nil })
+            guard roster == Set(peers + [me]) else {
+                follow(channel.id)
+                throw DeliveryFailure.changed
             }
         }
+        let tags = destination.tags(peers: peers, reply: reply)
+        var draft = drafts[destination] ?? WatchDraft(text)
+        let event: NostrEvent
+        do { event = try draft.prepare(key: key, tags: tags) }
+        catch { throw DeliveryFailure.changed }
+        drafts[destination] = draft
+        errors[destination] = nil
+        do { try await relay.publish(event) }
+        catch is RelayRefused { throw DeliveryFailure.notSent }
+        catch {
+            if drafts[destination]?.event?.id == event.id { throw DeliveryFailure.uncertain }
+            return // A signed echo already confirmed this event.
+        }
+        if drafts[destination]?.event?.id == event.id { drafts[destination] = nil }
+        guard destination == address(destination.channel, parent: reply?.id),
+              self.channel?.id == destination.channel, shown.insert(event.id).inserted else { return }
+        append(id: event.id, mine: true, text: text, root: reply?.root)
     }
 
     /// A profile's display name and picture address, where it has them.

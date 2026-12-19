@@ -2,11 +2,11 @@
 
 The Apple Watch counterpart of the Wear OS app in [`wear/`](../../wear/README.md): the same flows and look, written in SwiftUI. Talk to your agents from your wrist, as yourself.
 
-- **Home** opens Inbox, Messages or Search. The Inbox pages show recent updates and activity, including mentions and direct messages.
+- **Home** opens Inbox, Messages or Search. Inbox shows updates and activity. Use Refresh to reload or Retry after an incomplete read. Paired communities can be switched directly on Home.
 - **Messages** groups Solo chats, channels and direct messages under collapsible headings. Search filters conversations by name.
-- **Conversations** show participant photos, message bubbles and typing dots. Tap the header photos to see a profile or browse the people in a group. Message opens a direct conversation. Use Switch channel in Messages to change channels or communities.
-- **Long-press a message** to react or reply. The six shortcuts rank emoji by frequency and recency on this watch. Tap + to search the full catalog. Selecting an emoji sends the reaction immediately. Reply opens text entry and Done submits to the selected thread.
-- **Composer** opens watchOS text entry from the mic or keyboard. Done sends to the open conversation. If delivery is uncertain, check the history before resubmitting the saved draft. In a Solo with one agent, the smiley opens the emoji catalog and selecting an emoji sends it as a message. Multi-agent Solos keep the agent picker. The agent picker remembers the selection without automatically mentioning an agent.
+- **Conversations** show participant photos, message bubbles and typing dots. Tap the header photos to see a profile or browse the people in a group. Message opens a direct conversation. Forums are read-only. Direct chats check the member list again before sending.
+- **Long-press a message** to react or reply. The six shortcuts rank emoji by frequency and recency on this watch. Tap the smiley with a plus to search the full catalog. Selecting an emoji sends the reaction immediately. Reply opens text entry and Done submits to the selected thread.
+- **Composer** opens watchOS text entry from the mic or keyboard. Done sends to the open conversation. Messages and replies stay on this watch until confirmed or discarded, scoped to the account and destination. Retrying unchanged text reuses the signed event. In a Solo with one agent, the smiley opens the emoji catalog and selecting an emoji sends it as a message. Multi-agent Solos keep the agent picker. The agent picker remembers the selection without automatically mentioning an agent.
 - **Preview scope** includes read-only creation forms. Unread and workspace groups require optional debug simulator snapshots. No account data or snapshots ship with the app. Outgoing bubbles use the mobile default accent.
 
 ## Layout

@@ -46,7 +46,7 @@ public actor RelayConnection {
     private var login: CheckedContinuation<Void, Error>?
     private var pendingOK: [String: CheckedContinuation<String, Error>] = [:]
     private var subscriptions: [String: @Sendable (NostrEvent) -> Void] = [:]
-    private var ends: [String: CheckedContinuation<Void, Never>] = [:]
+    private var ends: [String: CheckedContinuation<Bool, Never>] = [:]
     private var counter = 0
 
     public init(relayURL: URL, key: WatchKey, session: URLSession = .shared, onLost: @escaping @Sendable (String) -> Void = { _ in }) {
@@ -131,7 +131,7 @@ public actor RelayConnection {
         if pendingOK[id] != nil { throw RelayRefused(reason: "already sending") }
         let deadline = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timeout * 1e9))
-            if !Task.isCancelled { await self?.settle(id, .failure(RelayRefused(reason: "the relay did not confirm in time"))) }
+            if !Task.isCancelled { await self?.settle(id, .failure(URLError(.timedOut))) }
         }
         defer { deadline.cancel() }
         return try await withCheckedThrowingContinuation { (waiting: CheckedContinuation<String, Error>) in
@@ -158,6 +158,12 @@ public actor RelayConnection {
 
     /// What the relay holds for `filter` right now. Empty if it does not answer in time.
     public func query(_ filter: Filter, timeout: TimeInterval = 10) async -> [NostrEvent] {
+        (try? await completeQuery(filter, timeout: timeout)) ?? []
+    }
+
+    /// Only EOSE proves that an empty result is authoritative.
+    public func completeQuery(_ filter: Filter, timeout: TimeInterval = 10) async throws -> [NostrEvent] {
+        try Task.checkCancellation()
         counter += 1
         let id = "query-\(counter)"
         let found = Collected()
@@ -166,12 +172,13 @@ public actor RelayConnection {
             try? await Task.sleep(nanoseconds: UInt64(timeout * 1e9))
             if !Task.isCancelled { await self?.end(id) }
         }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        let complete = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             ends[id] = done
             do { try send("[\"REQ\",\(quote(id)),\(filter.json)]") } catch { end(id) }
         }
         deadline.cancel()
         unsubscribe(id)
+        guard complete else { throw URLError(.cannotLoadFromNetwork) }
         return found.events
     }
 
@@ -217,7 +224,7 @@ public actor RelayConnection {
             guard frame.count > 2, let event = NostrEvent(json: frame[2]), verify(event) else { return }
             subscriptions[string(1)]?(event)
         case "EOSE":
-            end(string(1))
+            end(string(1), complete: true)
         case "CLOSED":
             subscriptions[string(1)] = nil
             end(string(1))
@@ -230,8 +237,8 @@ public actor RelayConnection {
         pendingOK.removeValue(forKey: id)?.resume(with: result)
     }
 
-    private func end(_ id: String) {
-        ends.removeValue(forKey: id)?.resume()
+    private func end(_ id: String, complete: Bool = false) {
+        ends.removeValue(forKey: id)?.resume(returning: complete)
     }
 
     private func fail(_ reason: String) {
@@ -247,9 +254,9 @@ public actor RelayConnection {
         socket?.cancel(with: .goingAway, reason: nil)
         login?.resume(throwing: error)
         login = nil
-        for waiting in pendingOK.values { waiting.resume(throwing: error) }
+        for waiting in pendingOK.values { waiting.resume(throwing: URLError(.networkConnectionLost)) }
         pendingOK.removeAll()
-        for waiting in ends.values { waiting.resume() }
+        for waiting in ends.values { waiting.resume(returning: false) }
         ends.removeAll()
     }
 }

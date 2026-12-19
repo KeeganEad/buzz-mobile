@@ -4,9 +4,9 @@ import SwiftUI
 enum Route: Hashable {
     case inbox, messages, newMessage, search, conversation(String)
     case channels, communities, agents
-    case emoji(String)
+    case emoji(DraftAddress)
     case people, contact(Choice)
-    case actions(MessageTarget)
+    case actions(MessageTarget, UUID, UUID)
     case picture(String)
     case create(Creation)
 }
@@ -60,6 +60,9 @@ struct RootView: View {
                     homeRow("Inbox", .inbox, .inbox)
                     homeRow("Messages", .messageCircle, .messages)
                     homeRow("Search", .search, .search)
+                    if model.communities.count > 1 {
+                        homeRow(model.community?.name ?? "Community", .hash, .communities)
+                    }
                 }
             }
             .navigationTitle("Buzz")
@@ -68,7 +71,6 @@ struct RootView: View {
                 switch route {
                 case .inbox, .messages, .search:
                     Directory(route: route, switchChannel: { path.append(.channels) }, newMessage: { path.append(.newMessage) }) { choice in
-                        model.open(choice)
                         path.append(.conversation(choice.id))
                     }
                 case .newMessage:
@@ -83,6 +85,8 @@ struct RootView: View {
                 case .conversation(let id):
                     if model.channel?.id == id {
                         Conversation(path: $path)
+                    } else if model.unavailable {
+                        Button("Retry opening chat") { model.retryConversation() }
                     } else if model.status == .connected || model.status == .connecting {
                         ProgressView("Opening…")
                     } else {
@@ -94,7 +98,6 @@ struct RootView: View {
                         switcher: model.communities.count > 1 ? model.community?.name : nil,
                         onSwitch: { path.append(.communities) }
                     ) {
-                        model.open($0)
                         path = Array(path.dropLast()) + [.conversation($0.id)]
                     }
                 case .communities:
@@ -106,7 +109,7 @@ struct RootView: View {
                 case .contact(let person): ContactCard(person: person, path: $path)
                 case .emoji(let target):
                     ReactionPicker { glyph in
-                        guard path.last == .emoji(target), model.channel?.id == target else { return }
+                        guard path.last == .emoji(target), model.channel?.id == target.channel else { return }
                         path.removeLast()
                         model.submit(glyph, to: target)
                     }
@@ -121,15 +124,19 @@ struct RootView: View {
                             path.removeLast()
                         }
                     }
-                case .actions(let target): MessageActions(target: target, path: $path)
+                case .actions(let target, let account, let presentation):
+                    if account == model.account {
+                        MessageActions(target: target, account: account, presentation: presentation, path: $path)
+                    }
                 case .picture(let url): FullPicture(url: url)
                 }
             }
         }
-        // Leaving a community leaves whatever was open in it.
-        .onChange(of: model.community) { old, _ in
-            if old != nil { path = [] }
-        }
+        .onChange(of: model.account) { _, _ in path = [] }
+        .onChange(of: path.compactMap { route -> String? in
+            if case .conversation(let id) = route { return id }
+            return nil
+        }.last) { _, id in model.follow(id) }
     }
 
     private func homeRow(_ title: String, _ icon: BuzzIcon, _ route: Route) -> some View {
@@ -149,6 +156,8 @@ private struct InboxFeed: View {
     let allActivity: Bool
     let open: (Choice) -> Void
     @EnvironmentObject private var model: WatchModel
+    @State private var refresh = 0
+    @State private var failed = false
     @State private var items: [WatchModel.Update]?
     @State private var groups: [ActivityGroup] = []
 
@@ -216,7 +225,9 @@ private struct InboxFeed: View {
 
     var body: some View {
         List {
-            if let items {
+            if failed {
+                Button("Retry Inbox") { refresh += 1 }
+            } else if let items {
                 if items.isEmpty {
                     Text(allActivity ? "No recent activity" : "No recent updates").foregroundStyle(Theme.muted)
                 }
@@ -227,14 +238,20 @@ private struct InboxFeed: View {
                 } else {
                     rows(items)
                 }
+                Button("Refresh") { refresh += 1 }
             } else { ProgressView() }
         }
-        .task {
-            guard items == nil else { return }
-            let result = await model.inbox(allActivity: allActivity)
-            guard !Task.isCancelled else { return }
-            if allActivity { groups = sections(result) }
-            items = result
+        .task(id: refresh) {
+            failed = false
+            items = nil
+            do {
+                let result = try await model.inbox(allActivity: allActivity)
+                guard !Task.isCancelled else { return }
+                if allActivity { groups = sections(result) }
+                items = result
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
         }
     }
 }
@@ -495,7 +512,6 @@ private struct ContactCard: View {
             do {
                 let dm = try await model.directConversation(with: person)
                 guard !Task.isCancelled, path.last == .contact(person) else { return }
-                model.open(dm)
                 path = Array(path.prefix { route in
                     if case .conversation = route { return false }
                     return true
@@ -575,7 +591,7 @@ private struct Conversation: View {
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                VStack(spacing: 6) {
+                LazyVStack(spacing: 6) {
                     if !connected {
                         Text(statusText).font(.footnote).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
                     }
@@ -587,9 +603,16 @@ private struct Conversation: View {
                             .padding(.top, 12)
                     }
                     ForEach(model.lines) { line in
-                        Bubble(line: line) { path.append(.picture($0)) }
-                            .onLongPressGesture { path.append(.actions(line.target)) }
-                            .accessibilityAction(named: "React or reply") { path.append(.actions(line.target)) }
+                        let bubble = Bubble(line: line) { path.append(.picture($0)) }
+                        if model.channel?.forum == true {
+                            bubble
+                        } else {
+                            bubble
+                                .onLongPressGesture { path.append(.actions(line.target, model.account, UUID())) }
+                                .accessibilityAction(named: "React or reply") {
+                                    path.append(.actions(line.target, model.account, UUID()))
+                                }
+                        }
                     }
                     if let busy = model.busy {
                         TypingBubble()
@@ -605,9 +628,13 @@ private struct Conversation: View {
             .onChange(of: model.busy) { _, _ in withAnimation { scroll.scrollTo("end", anchor: .bottom) } }
         }
         .conversationBar {
-            ConversationControls(path: $path)
-                .frame(maxWidth: .infinity)
-                .padding(.bottom, -18)
+            if model.channel?.forum == true {
+                Text("Read-only forum").font(.footnote)
+            } else {
+                ConversationControls(path: $path)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, -18)
+            }
         }
         .navigationTitle(model.channel?.name ?? "Buzz")
         .toolbar {
@@ -638,27 +665,37 @@ private struct Conversation: View {
 
 private struct MessageActions: View {
     let target: MessageTarget
+    let account: UUID
+    let presentation: UUID
     @Binding var path: [Route]
     @EnvironmentObject private var model: WatchModel
     @State private var quick = QuickReactions().six()
     @State private var more = false
     @State private var sending = false
     @State private var failed = false
-    @State private var pendingReply = ""
+    @State private var failureMessage = ""
+    private var address: DraftAddress { model.address(target.channel, parent: target.id) }
+    private var route: Route { .actions(target, account, presentation) }
 
     private func send(reaction: String? = nil, reply: String? = nil) {
-        guard !sending, path.last == .actions(target) else { return }
+        guard !sending, account == model.account, path.last == route else { return }
         if let reply, reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         sending = true
-        pendingReply = reply ?? ""
+        let destination = address
         Task {
             defer { sending = false }
             do {
-                try await model.perform(target, reaction: reaction, reply: reply)
-                guard path.last == .actions(target) else { return }
+                if let reaction {
+                    try await model.react(reaction, to: target, account: account)
+                } else if let reply {
+                    try await model.deliver(reply, to: destination, reply: target)
+                }
+                guard account == model.account, path.last == route else { return }
                 path.removeLast()
             } catch {
+                guard path.last == route else { return }
                 more = false
+                failureMessage = error.localizedDescription
                 failed = true
             }
         }
@@ -677,8 +714,15 @@ private struct MessageActions: View {
                         .buttonStyle(.plain)
                     }
                 }
-                if !pendingReply.isEmpty && !sending {
-                    TextField("Reply", text: $pendingReply).onSubmit { send(reply: pendingReply) }
+                if model.sending.contains(address) {
+                    ProgressView()
+                } else if model.drafts[address] != nil {
+                    let destination = address
+                    TextField("Reply", text: Binding(
+                        get: { model.drafts[destination]?.text ?? "" },
+                        set: { model.edit(destination, text: $0) }
+                    )).onSubmit { send(reply: model.drafts[destination]?.text) }
+                    Button("Discard reply", role: .destructive) { model.discard(destination) }
                 } else {
                     let reply = TextFieldLink(prompt: Text("Reply")) {
                         HStack(spacing: 6) {
@@ -711,8 +755,8 @@ private struct MessageActions: View {
         }
         .disabled(sending)
         .task { quick = await model.frequentEmoji() }
-        .alert("Delivery unconfirmed", isPresented: $failed) { Button("OK") {} }
-            message: { Text("Check the conversation before trying again.") }
+        .alert("Message", isPresented: $failed) { Button("OK") {} }
+            message: { Text(failureMessage) }
     }
 }
 
@@ -929,15 +973,14 @@ private struct ConversationControls: View {
     @EnvironmentObject private var model: WatchModel
 
     var body: some View {
-        let target = model.channel?.id ?? ""
-        let draft = model.drafts[target] ?? ""
+        let target = model.address(model.channel?.id ?? "")
         VStack(spacing: 4) {
-            if !draft.isEmpty && !model.sending.contains(target) {
-                TextField("Draft", text: Binding(get: { model.drafts[target] ?? "" }, set: { model.drafts[target] = $0 }))
-                    .onSubmit { model.submit(model.drafts[target] ?? "", to: target) }
+            if model.drafts[target] != nil && !model.sending.contains(target) {
+                TextField("Draft", text: Binding(get: { model.drafts[target]?.text ?? "" }, set: { model.edit(target, text: $0) }))
+                    .onSubmit { model.submit(model.drafts[target]?.text ?? "", to: target) }
                     .accessibilityLabel("Edit draft")
             }
-            if draft.isEmpty {
+            if model.drafts[target] == nil {
                 HStack(spacing: 8) {
                     if model.channel?.channelIcon == .messageCircle && model.agents.count == 1 {
                         Button { path.append(.emoji(target)) } label: {
@@ -976,13 +1019,13 @@ private struct ConversationControls: View {
             } else if model.sending.contains(target) {
                 ProgressView()
             } else {
-                Button("Discard draft", role: .destructive) { model.drafts[target] = nil }
+                Button("Discard draft", role: .destructive) { model.discard(target) }
             }
         }
         .disabled(model.sending.contains(target))
-        .alert("Message", isPresented: Binding(get: { model.deliveryError != nil }, set: { if !$0 { model.deliveryError = nil } })) {
+        .alert("Message", isPresented: Binding(get: { model.errors[target] != nil }, set: { if !$0 { model.errors[target] = nil } })) {
             Button("OK") {}
-        } message: { Text(model.deliveryError ?? "") }
+        } message: { Text(model.errors[target] ?? "") }
     }
 }
 

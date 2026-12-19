@@ -36,3 +36,52 @@ final class WatchDirectMessageTests: XCTestCase {
         }
     }
 }
+
+extension WatchInboxTests {
+    func testQuietMessagesAndWorkflowAttribution() {
+        var quiet = message(3, "dm", mention: true)
+        quiet.tags.append(["audience", "agents"])
+        var workflow = message(4, "c")
+        workflow.tags += [["buzz:workflow", "true"], ["p", "me", "", "owner"]]
+        var forum = message(2, "f")
+        forum.kind = 45001
+        forum.tags.append(["p", "ME"])
+        let events = [quiet, workflow, forum, message(1, "dm")]
+        XCTAssertEqual(WatchInbox.select(events, owner: "me", channels: ["dm", "c", "f"],
+                                        direct: ["dm"], allActivity: true).map(\.id), ["2", "1"])
+        XCTAssertEqual(WatchInbox.select(events, owner: "me", channels: ["dm", "c", "f"],
+                                        direct: ["dm"], allActivity: false).map(\.id), ["4", "2", "1"])
+    }
+
+    func testBatchesAndLatestVisibility() {
+        let ids = (0..<257).map(String.init)
+        let batches = WatchInbox.batches(ids)
+        XCTAssertEqual(batches.map(\.count), [128, 128, 1])
+        XCTAssertEqual(batches.flatMap { $0 }, ids)
+        XCTAssertTrue(WatchInbox.batches([]).isEmpty)
+        XCTAssertEqual(WatchInbox.hidden([message(2, "hidden"), message(1, "visible")]), ["hidden"])
+    }
+
+    func testDisconnectedQueryIsNotEmptyHistory() async throws {
+        let key = try WatchKey(hex: String(repeating: "0", count: 63) + "3")
+        let relay = RelayConnection(relayURL: URL(string: "wss://example.invalid")!, key: key)
+        do {
+            _ = try await relay.completeQuery(Filter(kinds: WatchInbox.kinds))
+            XCTFail("No EOSE received")
+        } catch { XCTAssertTrue(error is URLError) }
+    }
+}
+
+extension WatchInboxTests {
+    func testVisibilityForLegacyAndExplicitTypes() {
+        var meta = message(1, "unused")
+        meta.tags = [["d", "a"], ["hidden"]]
+        XCTAssertFalse(WatchInbox.visible(meta, hidden: ["a"]))
+        meta.tags.append(["t", "stream"])
+        XCTAssertTrue(WatchInbox.visible(meta, hidden: ["a"]))
+        meta.tags = [["d", "a"], ["t", "dm"]]
+        XCTAssertFalse(WatchInbox.visible(meta, hidden: ["a"]))
+        meta.tags.append(["archived", "true"])
+        XCTAssertFalse(WatchInbox.visible(meta, hidden: []))
+    }
+}
