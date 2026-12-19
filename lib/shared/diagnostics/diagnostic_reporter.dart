@@ -167,6 +167,9 @@ enum PushWakeOutcome {
   /// A notification with the message's own text.
   shown,
 
+  /// Android finished without leaving a notification for this wake.
+  nothing,
+
   /// A notification with fixed text, for a [PushWakeReason].
   generic,
 }

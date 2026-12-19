@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../diagnostics/diagnostic_reporter.dart' show PushWakeFailure;
 import 'push_wake_resolver.dart';
 
 /// Runs wakes one at a time in this process. A wake that arrives while one is
@@ -65,6 +66,7 @@ class PushWakeRunner {
     var lastInterrupted = false;
     var unreported = false;
     var relayBusy = false;
+    PushWakeFailure? failure;
     do {
       _rerun = false;
       final PushWakeResult result;
@@ -99,6 +101,8 @@ class PushWakeRunner {
       // that failed once may have been read by the next, and a pass that ran
       // out of time may have been followed by one that finished.
       lastInterrupted = result.interrupted;
+      failure =
+          result.failure ?? (relayBusy && result.incomplete ? failure : null);
       // A pass that read everything settles it; one that didn't may simply
       // not have reached the busy community again, so an earlier pass's
       // report stands.
@@ -115,6 +119,7 @@ class PushWakeRunner {
       interrupted: interrupted || lastInterrupted || _rerun,
       unreported: unreported,
       relayBusy: relayBusy,
+      failure: failure,
     );
   }
 }

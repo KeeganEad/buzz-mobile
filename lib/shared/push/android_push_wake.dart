@@ -83,6 +83,7 @@ Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
     'incomplete': result.incomplete,
     'unreported': result.unreported,
     'relayBusy': result.relayBusy,
+    'failure': ?result.failure?.name,
   };
 }
 

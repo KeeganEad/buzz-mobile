@@ -72,6 +72,15 @@ void main() {
       });
     }
 
+    test('Android clears the temporary notification after an empty lookup', () {
+      final wake = parsePushWakeOutcome(
+        _record(outcome: 'nothing', reason: null),
+        now: _receivedAt,
+      );
+      expect(wake.outcome.name, 'nothing');
+      expect(wake.reason, isNull);
+    });
+
     final ages = <(String, Duration, PushWakeAge)>[
       (
         'a clock set back',

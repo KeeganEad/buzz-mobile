@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'diagnostic_reporter.dart';
 
@@ -21,7 +22,10 @@ final pushWakeOutcomesDirectoryProvider =
     Provider<Future<Directory?> Function()>((ref) => _outcomesDirectory);
 
 Future<Directory?> _outcomesDirectory() async {
-  // Android's wake code writes none yet.
+  if (Platform.isAndroid) {
+    final files = await getApplicationSupportDirectory();
+    return Directory('${files.path}/push-wake-outcomes');
+  }
   if (!Platform.isIOS) return null;
   final path = await _appGroupChannel.invokeMethod<String>(
     'pushWakeOutcomesDirectory',
@@ -114,7 +118,7 @@ Future<void> countPushWakeOutcomes(
 /// The furthest a [DateTime] reaches from the epoch, in milliseconds.
 const _latestMillis = 8640000000000000;
 
-/// Reads one outcome file, as `BuzzPushWakeOutcome` in BuzzPushKit writes it.
+/// Reads one outcome file, as BuzzPushKit or Android WakeOutcomes writes it.
 /// Throws [FormatException] for anything else.
 PushWakeCount parsePushWakeOutcome(String text, {required DateTime now}) {
   final json = jsonDecode(text);
