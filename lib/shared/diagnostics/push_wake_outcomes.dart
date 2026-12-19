@@ -47,11 +47,12 @@ final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
       do {
         pending = false;
         try {
-          // On cold launch, wait for the member binding to know who is
-          // signed in. A settled null community is a signed-out session.
-          await ref.read(activeCommunityProvider.future);
-          if (!ref.mounted) return;
           if (await directory() case final found?) {
+            if (!ref.mounted) return;
+            // Wait only where wakes are recorded. A settled null community
+            // means the app started signed out.
+            await ref.read(activeCommunityProvider.future);
+            if (!ref.mounted) return;
             await countPushWakeOutcomes(found, reporter: reporter);
           }
         } on Object catch (error, stackTrace) {

@@ -2,13 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/diagnostics/diagnostic_member_binding.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/diagnostics/push_wake_outcomes.dart';
 import 'package:buzz/shared/diagnostics/sentry_diagnostic_reporter.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
 import 'package:sentry_flutter/sentry_flutter.dart';
 
 import '../../helpers/recording_diagnostics.dart';
@@ -195,65 +198,104 @@ void main() {
     });
   });
 
-  testWidgets('counts at start and on each return to the foreground', (
-    tester,
-  ) async {
-    final directory = (await tester.runAsync(
-      () => Directory.systemTemp.createTemp('push-wakes'),
-    ))!;
-    addTearDown(() => directory.deleteSync(recursive: true));
-    final reporter = RecordingDiagnostics();
-    final ready = Completer<void>.sync();
-    final resume = Completer<Directory?>.sync();
-    var lookups = 0;
-    final container = ProviderContainer(
-      overrides: [
-        activeCommunityProvider.overrideWith((ref) async {
-          await ready.future;
-          return null;
-        }),
-        diagnosticReporterProvider.overrideWithValue(reporter),
-        pushWakeOutcomesDirectoryProvider.overrideWithValue(
-          () async => ++lookups == 2 ? resume.future : directory,
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    Future<void> until(bool Function() done) async {
-      for (var i = 0; i < 100 && !done(); i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+  for (final signedIn in [true, false]) {
+    testWidgets(
+      'drains at startup and resume when signed ${signedIn ? "in" : "out"}',
+      (tester) async {
+        final directory = (await tester.runAsync(
+          () => Directory.systemTemp.createTemp('push-wakes'),
+        ))!;
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final reporter = _WakeReporter();
+        final keys = nostr.Keys.generate();
+        final ready = Completer<void>.sync();
+        final resume = Completer<Directory?>.sync();
+        final folder = _ObservedDirectory(directory);
+        var lookups = 0;
+        final container = ProviderContainer(
+          overrides: [
+            activeCommunityProvider.overrideWith((ref) async {
+              await ready.future;
+              if (!signedIn) return null;
+              return Community(
+                id: 'one',
+                name: 'One',
+                relayUrl: 'wss://relay.example.org',
+                nsec: keys.nsec,
+                addedAt: _receivedAt,
+              );
+            }),
+            diagnosticReporterProvider.overrideWithValue(reporter),
+            pushWakeOutcomesDirectoryProvider.overrideWithValue(
+              () async => ++lookups == 2 ? resume.future : folder,
+            ),
+          ],
         );
-      }
-      expect(done(), isTrue);
-    }
+        addTearDown(container.dispose);
 
-    File('${directory.path}/1.json').writeAsStringSync(_record());
-    await tester.runAsync(() async {
+        Future<void> until(bool Function() done) async {
+          for (var i = 0; i < 100 && !done(); i++) {
+            await tester.idle();
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+          }
+          expect(done(), isTrue);
+        }
+
+        File('${directory.path}/1.json').writeAsStringSync(_record());
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const DiagnosticMemberBinding(child: SizedBox.shrink()),
+          ),
+        );
+        await tester.runAsync(() async {
+          expect(folder.opened, isFalse);
+          ready.complete();
+        });
+        await until(() => reporter.wakes.length == 1);
+        expect(reporter.members, [signedIn ? keys.public : null]);
+
+        File('${directory.path}/2.json').writeAsStringSync(_record());
+        await tester.runAsync(() async {
+          tester.binding
+            ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+            ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        });
+        await until(() => lookups == 2);
+        await tester.runAsync(() async {
+          tester.binding
+            ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+            ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          resume.complete(null);
+        });
+        await until(() => reporter.wakes.length == 2);
+        expect(directory.listSync(), isEmpty);
+      },
+    );
+  }
+
+  test(
+    'a platform without wake files ignores failed community loading',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final reporter = RecordingDiagnostics();
+      final container = ProviderContainer(
+        overrides: [
+          diagnosticReporterProvider.overrideWithValue(reporter),
+          activeCommunityProvider.overrideWith(
+            (ref) async => throw StateError('selection failed'),
+          ),
+          pushWakeOutcomesDirectoryProvider.overrideWithValue(() async => null),
+        ],
+      );
+      addTearDown(container.dispose);
       container.read(pushWakeOutcomeReportingProvider);
       await pumpEventQueue();
-      expect(lookups, 0);
-      ready.complete();
-    });
-    await until(() => reporter.wakes.length == 1);
-
-    File('${directory.path}/2.json').writeAsStringSync(_record());
-    await tester.runAsync(() async {
-      tester.binding
-        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    });
-    await until(() => lookups == 2);
-    await tester.runAsync(() async {
-      tester.binding
-        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      resume.complete(null);
-    });
-    await until(() => reporter.wakes.length == 2);
-    expect(directory.listSync(), isEmpty);
-  });
+      expect(reporter.errors, isEmpty);
+    },
+  );
 
   test('an unreadable folder is reported, not thrown', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -295,6 +337,35 @@ void main() {
       ('push.wake.duration', 16100.0, SentryMetricUnit.millisecond, attributes),
     ]);
   });
+}
+
+class _ObservedDirectory extends Fake implements Directory {
+  _ObservedDirectory(this.directory);
+
+  final Directory directory;
+  bool opened = false;
+
+  @override
+  Future<bool> exists() {
+    opened = true;
+    return directory.exists();
+  }
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) => directory.list(recursive: recursive, followLinks: followLinks);
+}
+
+class _WakeReporter extends RecordingDiagnostics {
+  final members = <String?>[];
+
+  @override
+  void countPushWake(PushWakeCount wake) {
+    members.add(member);
+    super.countPushWake(wake);
+  }
 }
 
 class _RecordingMetrics extends Fake implements SentryMetrics {
