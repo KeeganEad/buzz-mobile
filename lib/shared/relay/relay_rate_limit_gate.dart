@@ -21,6 +21,13 @@ class RelayRateLimitGate {
 
   final DateTime Function() _now;
   final RelayTimerFactory _timerFactory;
+
+  /// Called when a pause ends on its own, with how long the relay asked the
+  /// app to hold back in all: an answer that lengthens a running pause is part
+  /// of it. A pause that [reset] cuts short is not passed on.
+  void Function(Duration length)? onPauseEnded;
+
+  DateTime? _startedAt;
   DateTime? _expiresAt;
   Timer? _timer;
   Completer<void>? _completer;
@@ -49,12 +56,14 @@ class RelayRateLimitGate {
         ? defaultRetrySeconds
         : min(retryInSeconds, maxRetrySeconds);
     final duration = Duration(seconds: seconds);
-    final newExpiry = _now().add(duration);
+    final now = _now();
+    final newExpiry = now.add(duration);
     final currentExpiry = _expiresAt;
     if (currentExpiry != null && !newExpiry.isAfter(currentExpiry)) return;
 
     _expiresAt = newExpiry;
     _timer?.cancel();
+    _startedAt ??= now;
     _completer ??= Completer<void>();
     _timer = _timerFactory(duration, _expire);
   }
@@ -76,6 +85,7 @@ class RelayRateLimitGate {
   void reset() {
     _timer?.cancel();
     _timer = null;
+    _startedAt = null;
     _expiresAt = null;
     final completer = _completer;
     _completer = null;
@@ -83,10 +93,11 @@ class RelayRateLimitGate {
   }
 
   void _expire() {
-    _timer = null;
-    _expiresAt = null;
-    final completer = _completer;
-    _completer = null;
-    if (completer != null && !completer.isCompleted) completer.complete();
+    final startedAt = _startedAt;
+    final expiresAt = _expiresAt;
+    reset();
+    if (startedAt != null && expiresAt != null) {
+      onPauseEnded?.call(expiresAt.difference(startedAt));
+    }
   }
 }

@@ -92,14 +92,9 @@ enum NetworkEndpoint {
   /// the loss counts too.
   relayRecovery,
 
-  /// A publish the app held back because the relay had rate-limited it,
-  /// timed from when the publish was ready until it could go.
-  relayPublishHeld,
-
-  /// A request for stored events, or a batch of live subscriptions being
-  /// opened again, held back the same way. One wait is one count, however
-  /// many subscriptions the batch holds.
-  relayReadHeld,
+  /// A pause in the app's relay requests after the relay rate-limited one,
+  /// counted once when it ends with how long the relay asked for.
+  relayRateLimit,
 
   /// Opening a channel: timed from subscribing to its live events to its
   /// newest history being shown.

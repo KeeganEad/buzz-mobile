@@ -107,6 +107,9 @@ void main() {
       },
     );
 
+    final pauses = <Duration>[];
+    gate.onPauseEnded = pauses.add;
+
     gate.activate(30);
     final wait = gate.wait();
     final firstTimer = timers.single;
@@ -125,6 +128,8 @@ void main() {
     await wait;
     expect(gate.isActive, isFalse);
     expect(gate.remainingMs(), 0);
+    // One pause, as long as the relay asked for in all: 5 s, then 40 s more.
+    expect(pauses, [const Duration(seconds: 45)]);
   });
 
   test('reset releases waiters and cancels the active timer', () async {
@@ -137,6 +142,9 @@ void main() {
       },
     );
 
+    final pauses = <Duration>[];
+    gate.onPauseEnded = pauses.add;
+
     gate.activate(20);
     final wait = gate.wait();
     gate.reset();
@@ -144,6 +152,7 @@ void main() {
     await wait;
     expect(timers.single.isActive, isFalse);
     expect(gate.isActive, isFalse);
+    expect(pauses, isEmpty);
   });
 }
 

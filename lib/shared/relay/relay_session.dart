@@ -154,6 +154,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   SessionState build() {
     final config = ref.watch(relayConfigProvider);
     _relayUrl = config.baseUrl;
+    _rateLimitGate.onPauseEnded = _noteRateLimitPause;
     // A switch names the next member before this session is rebuilt, so the
     // old community's in-flight replies must not be filed under it.
     _diagnostics = SignerDiagnosticReporter(
@@ -353,7 +354,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }) async {
     final callSite = StackTrace.current;
     final generation = _contextGeneration;
-    if (_rateLimitGate.isActive) await _hold(NetworkEndpoint.relayReadHeld);
+    if (_rateLimitGate.isActive) await _rateLimitGate.wait();
     if (_disposed || generation != _contextGeneration) {
       throw StateError('Relay history request belongs to a retired session');
     }
@@ -485,7 +486,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }) async {
     final callSite = StackTrace.current;
     final generation = _connectionGeneration;
-    if (_rateLimitGate.isActive) await _hold(NetworkEndpoint.relayPublishHeld);
+    if (_rateLimitGate.isActive) await _rateLimitGate.wait();
     bool connected() => _isActiveConnection(generation) && _socketConnected;
     if (!connected()) throw RelayNotConnectedError();
     if ((mayPublish != null && !await mayPublish()) || !connected()) {
@@ -777,7 +778,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   /// Replay all live subscriptions after a reconnect, with a time skew to
   /// catch events that occurred during the disconnect.
   Future<void> _replayLiveSubscriptions(int generation) async {
-    if (_rateLimitGate.isActive) await _hold(NetworkEndpoint.relayReadHeld);
+    if (_rateLimitGate.isActive) await _rateLimitGate.wait();
     if (!_isActiveConnection(generation)) return;
     _sendHeldHistory();
 
@@ -819,7 +820,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     bool pendingClosedRetries = false,
   }) async {
     for (var i = 0; i < entries.length; i += _replayBatchSize) {
-      if (_rateLimitGate.isActive) await _hold(NetworkEndpoint.relayReadHeld);
+      if (_rateLimitGate.isActive) await _rateLimitGate.wait();
       if (!_isActiveConnection(generation)) return;
       final batch = entries.sublist(
         i,
@@ -1022,7 +1023,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
             _liveSubscriptions[subId] != liveSub) {
           return;
         }
-        if (_rateLimitGate.isActive) await _hold(NetworkEndpoint.relayReadHeld);
+        if (_rateLimitGate.isActive) await _rateLimitGate.wait();
         if (!_isActiveConnection(retryGeneration) ||
             _liveSubscriptions[subId] != liveSub ||
             !_socketConnected) {
