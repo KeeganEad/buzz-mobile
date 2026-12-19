@@ -65,11 +65,13 @@ final class BuzzPushWakeOutcomeTests: XCTestCase {
     try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
     try Data().write(to: store.directory.appendingPathComponent("unrelated.tmp"))
 
-    let orphan = store.directory.appendingPathComponent(".sb-old")
+    let record = "0001797000000005-\(UUID().uuidString).json"
+    let orphan = store.directory.appendingPathComponent(record + ".sb-e570b677-LL7AL7")
+    let fresh = store.directory.appendingPathComponent(record + ".sb-e570b677-T2tzrr")
     try Data().write(to: orphan)
     try FileManager.default.setAttributes(
       [.modificationDate: Date.distantPast], ofItemAtPath: orphan.path)
-    try Data().write(to: store.directory.appendingPathComponent(".sb-current"))
+    try Data().write(to: fresh)
 
     // Saved out of order: the arrival time decides which are oldest.
     for seconds in [1_797_000_004, 1_797_000_001, 1_797_000_005, 1_797_000_002, 1_797_000_003] {
@@ -82,8 +84,8 @@ final class BuzzPushWakeOutcomeTests: XCTestCase {
     let names = try FileManager.default.contentsOfDirectory(atPath: store.directory.path).sorted()
     XCTAssertEqual(names.filter { $0.hasSuffix(".json") }.count, 3)
     XCTAssertTrue(names.contains("unrelated.tmp"))
-    XCTAssertTrue(names.contains(".sb-current"))
-    XCTAssertFalse(names.contains(".sb-old"))
+    XCTAssertTrue(names.contains(fresh.lastPathComponent))
+    XCTAssertFalse(names.contains(orphan.lastPathComponent))
     let kept = try names.filter { $0.hasSuffix(".json") }.map {
       try JSONDecoder().decode(
         BuzzPushWakeOutcome.self,

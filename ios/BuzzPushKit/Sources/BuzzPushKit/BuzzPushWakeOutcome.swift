@@ -103,10 +103,10 @@ public struct BuzzPushWakeOutcomeStore {
 
   private func dropOldest() throws {
     let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-    // Foundation's atomic writes can leave .sb- files behind if iOS kills
+    // Foundation's atomic writes can leave <record>.json.sb-… files behind if iOS kills
     // the extension. Spare concurrent writers well beyond a wake's lifetime.
     let cutoff = Date().addingTimeInterval(-300)
-    for name in files where name.hasPrefix(".sb-") {
+    for name in files where !name.hasSuffix(".json") && name.contains(".json.sb-") {
       let url = directory.appendingPathComponent(name)
       guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
         values.isRegularFile == true, let modified = values.contentModificationDate, modified < cutoff
