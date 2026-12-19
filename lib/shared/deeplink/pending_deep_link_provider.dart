@@ -27,6 +27,7 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   static Stream<Uri>? debugUriStreamOverride;
 
   StreamSubscription<Uri>? _subscription;
+  ProviderSubscription<AsyncValue<AuthState>>? _auth;
   final Queue<BuzzDeepLink> _waiting = Queue<BuzzDeepLink>();
   VoidCallback? _pushNotificationListener;
 
@@ -38,6 +39,7 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   @override
   BuzzDeepLink? build() {
     _waiting.clear();
+    _auth = null;
     final stream = debugUriStreamOverride ?? AppLinks().uriLinkStream;
     _subscription = stream.listen((uri) {
       if (defaultTargetPlatform == TargetPlatform.iOS &&
@@ -78,11 +80,17 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
       distribution: distribution,
       domains: domains,
     );
-    if (link != null &&
-        ref.read(authProvider).value?.status != AuthStatus.unauthenticated) {
-      _enqueue(link);
-    }
+    if (link == null) return;
+    // Only web links need session restoration. Watch it through sign-out
+    // so a cold tap cannot survive into a later sign-in.
+    final auth = _auth ??= ref.listen(authProvider, (_, next) {
+      if (_signedOut(next)) _discardUniversalLinks();
+    });
+    if (!_signedOut(auth.read())) _enqueue(link);
   }
+
+  bool _signedOut(AsyncValue<AuthState> auth) =>
+      auth.hasError || auth.value?.status == AuthStatus.unauthenticated;
 
   /// Parse and park an incoming URI. Unsupported links are ignored loudly.
   void open(Uri uri) {
@@ -96,7 +104,7 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   }
 
   /// Cold-start activities can arrive before session restoration completes.
-  void discardUniversalLinks() {
+  void _discardUniversalLinks() {
     _waiting.removeWhere((link) => link.universalHost != null);
     if (state?.universalHost != null) consume();
   }
@@ -138,7 +146,7 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   void _enqueue(BuzzDeepLink link) {
     // An uncached conversation can wait indefinitely for its relay.
     // A later user action takes precedence over that pending web link.
-    if (link.universalHost == null) discardUniversalLinks();
+    if (link.universalHost == null) _discardUniversalLinks();
     if (state == null) {
       state = link;
     } else {

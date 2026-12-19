@@ -9,6 +9,8 @@ BuzzDeepLink? parseUniversalLink(
 }) {
   if (uri.scheme != 'https' ||
       uri.host.isEmpty ||
+      uri.host.startsWith('.') ||
+      uri.host.contains('..') ||
       uri.userInfo.isNotEmpty ||
       uri.hasPort ||
       uri.hasFragment ||

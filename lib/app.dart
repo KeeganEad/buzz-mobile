@@ -463,11 +463,6 @@ class App extends HookConsumerWidget {
     // Start listening for buzz:// links immediately (even pre-auth) so a
     // cold-start link survives until the authenticated UI can dispatch it.
     ref.watch(pendingDeepLinkProvider);
-    ref.listen(authProvider, (_, next) {
-      if (next.value?.status == AuthStatus.unauthenticated) {
-        ref.read(pendingDeepLinkProvider.notifier).discardUniversalLinks();
-      }
-    });
     // Unconditional: iOS may launch the app in the background only to send a
     // notification reply, and no later frame may come to rebuild this.
     ref.listen(notificationReplySenderProvider, (_, _) {});
