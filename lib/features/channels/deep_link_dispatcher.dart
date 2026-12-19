@@ -65,6 +65,13 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   bool _openingChannel = false;
   bool _lookupInterrupted = false;
   ProviderSubscription<SessionState>? _session;
+  Timer? _webLinkTimeout;
+
+  @override
+  void dispose() {
+    _webLinkTimeout?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -91,6 +98,8 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   Widget build(BuildContext context) {
     // Re-evaluate dispatch when either a new link arrives or channels load.
     ref.listen<BuzzDeepLink?>(pendingDeepLinkProvider, (_, link) {
+      _webLinkTimeout?.cancel();
+      _webLinkTimeout = null;
       _maybeDispatch(link);
     });
     if (widget.dispatchMessageLinks) {
@@ -352,6 +361,24 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (_reuseShownChannel(channelId, link)) {
       ref.read(pendingDeepLinkProvider.notifier).consume();
       return;
+    }
+    // A cold link may need a connection, but an unreachable relay must
+    // eventually release the queue. List updates must not reset the deadline.
+    if (link.universalHost != null) {
+      _webLinkTimeout ??= Timer(const Duration(seconds: 10), () {
+        if (!mounted || !identical(ref.read(pendingDeepLinkProvider), link)) {
+          return;
+        }
+        ref.read(pendingDeepLinkProvider.notifier).consume();
+        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+          const SnackBar(
+            content: Text(
+              'Couldn’t open the conversation. Try the link again.',
+            ),
+          ),
+          kind: ToastKind.error,
+        );
+      });
     }
     final channels = ref.read(channelsProvider).asData?.value;
     // Channels not loaded yet — keep the link parked; the channelsProvider

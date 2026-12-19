@@ -219,6 +219,39 @@ void main() {
     await app.quit();
   });
 
+  testWidgets('an offline link expires and a cached conversation still opens', (
+    tester,
+  ) async {
+    final (app, _, _, _) = await _start(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    final auth = app.relay.holdAuth();
+    app.relay.drop();
+    await tester.pump();
+    void follow(String id) => container
+        .read(pendingDeepLinkProvider.notifier)
+        .openUniversalLink(
+          Uri.parse('https://first.test/open/channel/$id'),
+          distribution: BuilderlabDistribution.public,
+          domains: const ['test'],
+        );
+    follow(_otherChannel);
+    await app.settle(const Duration(seconds: 11));
+    app.expectSees(['Couldn’t open the conversation. Try the link again.']);
+    expect(container.read(pendingDeepLinkProvider), isNull);
+    follow(_channel);
+    await app.settle();
+    expect(container.read(pendingDeepLinkProvider), isNull);
+    auth.complete();
+    await app.settle();
+    app.teammatePosts(_channel, 'Back online');
+    await app.settle();
+    app.expectSees(['Back online']);
+    await app.quit();
+  });
+
   testWidgets(
     'a notification can leave a disconnected community with a pending link',
     (tester) async {
