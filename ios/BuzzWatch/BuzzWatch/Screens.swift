@@ -722,14 +722,15 @@ private struct MessageActions: View {
         if let reply, reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         sending = true
         let destination = address
+        let submission = reply.map { WatchSubmission($0, draft: model.drafts[destination]) }
         Task {
             defer { sending = false }
             do {
                 if let reaction {
                     try await model.react(reaction, to: target, account: account)
-                } else if let reply {
+                } else if let submission {
                     guard account == model.actionSession else { return }
-                    try await model.deliver(reply, to: destination, reply: target, replacing: replacing)
+                    try await model.deliver(submission, to: destination, reply: target, replacing: replacing)
                 }
                 guard account == model.actionSession, path.last == route else { return }
                 path.removeLast()

@@ -125,3 +125,23 @@ public struct WatchDraft: Codable, Sendable {
 
     public enum DraftError: Error { case destinationChanged }
 }
+
+/// Snapshot the retry at Done, before the delivery task can yield to a relay echo.
+public struct WatchSubmission: Sendable {
+    public let text: String
+    public let pendingID: String?
+
+    public init(_ input: String, draft: WatchDraft?) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = trimmed
+        let original = draft?.event
+        pendingID = original?.content == trimmed ? original?.id : nil
+    }
+
+    public func canStart(stored: WatchDraft?, shown: Set<String>) -> Bool {
+        guard let pendingID else { return true }
+        // Never recreate a cleared retry or overwrite a replacement draft.
+        return !shown.contains(pendingID) && stored?.event?.id == pendingID &&
+            stored?.text.trimmingCharacters(in: .whitespacesAndNewlines) == text
+    }
+}

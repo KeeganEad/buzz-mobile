@@ -99,3 +99,27 @@ extension MessageActionTests {
         XCTAssertNil(DraftAddress.directPeers(tags: [["p", "owner"]], owner: "owner"))
     }
 }
+
+extension MessageActionTests {
+    func testEchoBetweenDoneAndTaskEntryCannotRecreateARetry() throws {
+        let key = try WatchKey(hex: String(repeating: "0", count: 63) + "3")
+        for parent in [nil, "parent"] as [String?] {
+            let address = DraftAddress(relay: "r", owner: key.pubkey, channel: "dm", parent: parent)
+            let target = parent.map { MessageTarget(channel: "dm", id: $0, author: "peer") }
+            var draft = WatchDraft("hello")
+            let event = try draft.prepare(key: key, tags: address.tags(peers: ["peer"], reply: target), at: 100)
+            var stored = [address: draft]
+            let retry = WatchSubmission(" hello ", draft: stored[address])
+            XCTAssertEqual(retry.pendingID, event.id)
+            XCTAssertTrue(retry.canStart(stored: stored[address], shown: []))
+            XCTAssertFalse(retry.canStart(stored: stored[address], shown: [event.id]))
+            // Deliver the echo before the queued task reaches edit().
+            stored[address] = nil
+            XCTAssertFalse(retry.canStart(stored: stored[address], shown: [event.id]))
+            XCTAssertFalse(retry.canStart(stored: stored[address], shown: []))
+            XCTAssertFalse(retry.canStart(stored: WatchDraft("replacement"), shown: []))
+            XCTAssertTrue(WatchSubmission("edited", draft: draft).canStart(stored: nil, shown: [event.id]))
+            XCTAssertTrue(WatchSubmission("hello", draft: nil).canStart(stored: nil, shown: [event.id]))
+        }
+    }
+}

@@ -610,15 +610,17 @@ final class WatchModel: ObservableObject {
     }
 
     func submit(_ input: String, to destination: DraftAddress, replacing: String? = nil) {
+        let submission = WatchSubmission(input, draft: drafts[destination])
         Task {
-            do { try await deliver(input, to: destination, replacing: replacing) }
+            do { try await deliver(submission, to: destination, replacing: replacing) }
             catch { errors[destination] = error.localizedDescription }
         }
     }
 
-    func deliver(_ input: String, to destination: DraftAddress, reply: MessageTarget? = nil,
+    func deliver(_ submission: WatchSubmission, to destination: DraftAddress, reply: MessageTarget? = nil,
                  replacing: String? = nil) async throws {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard submission.canStart(stored: drafts[destination], shown: shown) else { return }
+        let text = submission.text
         guard !text.isEmpty, !sending.contains(destination) else { throw DeliveryFailure.changed }
         if let replacing {
             guard drafts[destination]?.pending?.id == replacing, expiredIDs[destination] == replacing,
