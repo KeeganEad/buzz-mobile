@@ -13,6 +13,12 @@ public struct MessageTarget: Hashable, Sendable {
         self.root = root ?? id
     }
 
+    public func spokenLabel(mine: Bool, name: String?, text: String, media: [Attachment]) -> String {
+        let sender = mine ? "You" : name ?? "Sender " + String(author.prefix(8))
+        let parts = [text.trimmingCharacters(in: .whitespacesAndNewlines)] + media.map { $0.video ? "Video" : "Photo" }
+        return ([sender] + parts.filter { !$0.isEmpty }).joined(separator: ", ")
+    }
+
     public static func threadRoot(_ tags: [[String]]) -> String? {
         var root: String?
         var parent: String?
@@ -98,8 +104,12 @@ public struct WatchDraft: Codable, Sendable {
 
     /// Capture before any suspension. A matching echo can remove the stored draft during a roster read.
     public var pending: NostrEvent? {
-        guard let event, event.content == text else { return nil }
+        guard let event, event.content == text.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         return event
+    }
+
+    public mutating func refused(_ id: String, previous: NostrEvent?) {
+        if pending?.id == id && previous?.id != id { signed = nil }
     }
 
     public static func confirmed(_ prior: NostrEvent?, shown: Set<String>, stored: WatchDraft?) -> Bool {
@@ -136,6 +146,16 @@ public struct WatchSubmission: Sendable {
         text = trimmed
         let original = draft?.event
         pendingID = original?.content == trimmed ? original?.id : nil
+    }
+
+    /// Persist at Done, before a reconnect can retire the action sheet.
+    public static func capture(_ input: String, at address: DraftAddress,
+                               in drafts: inout [DraftAddress: WatchDraft]) -> WatchSubmission {
+        let submission = WatchSubmission(input, draft: drafts[address])
+        if !submission.text.isEmpty {
+            drafts[address, default: WatchDraft(submission.text)].text = submission.text
+        }
+        return submission
     }
 
     public func canStart(stored: WatchDraft?, shown: Set<String>) -> Bool {

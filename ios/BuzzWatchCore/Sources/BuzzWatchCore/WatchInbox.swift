@@ -1,3 +1,5 @@
+import Foundation
+
 /// Updates shows one incoming message per conversation. Activity keeps each
 /// mention and the latest incoming message in each direct conversation.
 public enum WatchInbox {
@@ -12,9 +14,48 @@ public enum WatchInbox {
         return metadata.tags.contains { $0.first == "hidden" }
     }
 
-    public static func visible(_ metadata: NostrEvent, hidden: Set<String>) -> Bool {
+    public static func visible(_ metadata: NostrEvent, hidden: Set<String>, backing: Set<String> = []) -> Bool {
         guard let id = metadata.tag("d"), metadata.tag("archived") != "true" else { return false }
+        if (metadata.tag("t") ?? "stream") == "stream", !isDirect(metadata),
+           metadata.tags.contains(where: { $0.first == "private" }),
+           !metadata.tags.contains(where: { $0.first == "public" }) {
+            if backing.contains(id) { return false }
+            if id.count >= 8, metadata.tag("name") == "huddle-" + id.prefix(8),
+               let ttl = Int32(metadata.tag("ttl") ?? ""), ttl > 0 { return false }
+        }
         return !isDirect(metadata) || !hidden.contains(id)
+    }
+
+    public static func backingIDs(_ starts: [NostrEvent], members: [String: [NostrEvent]]) -> Set<String> {
+        Set(starts.compactMap { start in
+            guard start.kind == 48100,
+                  let json = try? JSONSerialization.jsonObject(with: Data(start.content.utf8)) as? [String: Any],
+                  let id = json["ephemeral_channel_id"] as? String, !id.isEmpty,
+                  let roster = members[id]?.max(by: { $0.createdAt < $1.createdAt }),
+                  roster.kind == 39002, roster.tags.contains(where: {
+                      $0.count >= 4 && $0[0] == "p" && $0[1].lowercased() == start.pubkey.lowercased() && $0[3] == "owner"
+                  }) else { return nil }
+            return id
+        })
+    }
+
+    public static func memberships(fetch: (NostrEvent?) async throws -> [NostrEvent]) async throws -> [NostrEvent] {
+        var result: [NostrEvent] = []
+        var seen = Set<String>()
+        var cursor: NostrEvent?
+        for _ in 0..<100 {
+            try Task.checkCancellation()
+            let batch = try await fetch(cursor)
+            let fresh = batch.filter { seen.insert($0.id).inserted }
+            if fresh.isEmpty { return result }
+            result += fresh
+            cursor = batch.last
+        }
+        throw URLError(.dataLengthExceedsMaximum)
+    }
+
+    public static func matches(_ event: NostrEvent, id: String, channel: String) -> Bool {
+        event.id == id && event.tag("h") == channel && kinds.contains(event.kind)
     }
 
     public static func hidden(_ snapshots: [NostrEvent]) -> Set<String> {

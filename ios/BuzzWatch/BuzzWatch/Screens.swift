@@ -2,7 +2,7 @@ import BuzzWatchCore
 import SwiftUI
 
 enum Route: Hashable {
-    case inbox, messages, newMessage, search, conversation(String)
+    case inbox, messages, newMessage, search, conversation(String, event: String? = nil)
     case channels, communities, agents
     case emoji(DraftAddress)
     case people, contact(Choice)
@@ -70,8 +70,8 @@ struct RootView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .inbox, .messages, .search:
-                    Directory(route: route, switchChannel: { path.append(.channels) }, newMessage: { path.append(.newMessage) }) { choice in
-                        path.append(.conversation(choice.id))
+                    Directory(route: route, switchChannel: { path.append(.channels) }, newMessage: { path.append(.newMessage) }) { choice, event in
+                        path.append(.conversation(choice.id, event: event))
                     }
                 case .newMessage:
                     List {
@@ -82,7 +82,7 @@ struct RootView: View {
                     .navigationTitle("New")
                 case .create(let action):
                     CreationPreview(action: action)
-                case .conversation(let id):
+                case .conversation(let id, _):
                     if model.channel?.id == id {
                         Conversation(path: $path)
                     } else if model.unavailable {
@@ -139,10 +139,10 @@ struct RootView: View {
                 return false
             }) { path.removeSubrange(index...) }
         }
-        .onChange(of: path.compactMap { route -> String? in
-            if case .conversation(let id) = route { return id }
-            return nil
-        }.last) { _, id in model.follow(id) }
+        .onChange(of: path.last(where: { if case .conversation = $0 { return true }; return false })) { _, route in
+            if case .conversation(let id, let event) = route { model.navigate(id, event: event) }
+            else { model.navigate(nil, event: nil) }
+        }
     }
 
     private func homeRow(_ title: String, _ icon: BuzzIcon, _ route: Route) -> some View {
@@ -160,7 +160,7 @@ struct RootView: View {
 
 private struct InboxFeed: View {
     let allActivity: Bool
-    let open: (Choice) -> Void
+    let open: (Choice, String?) -> Void
     @EnvironmentObject private var model: WatchModel
     @State private var refresh = 0
     @State private var failed = false
@@ -211,7 +211,7 @@ private struct InboxFeed: View {
 
     private func rows(_ items: [WatchModel.Update]) -> some View {
         ForEach(items) { item in
-            Button { open(item.channel) } label: {
+            Button { open(item.channel, item.id) } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 7) {
                         Avatar(choice: item.author, size: 32)
@@ -291,7 +291,7 @@ private struct Directory: View {
     let route: Route
     let switchChannel: () -> Void
     let newMessage: () -> Void
-    let open: (Choice) -> Void
+    let open: (Choice, String?) -> Void
     @EnvironmentObject private var model: WatchModel
     @State private var query = ""
     @State private var allActivity = false
@@ -418,7 +418,7 @@ private struct Directory: View {
                     .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
                     if isOpen {
                         ForEach(choices) { choice in
-                            Button { open(choice) } label: {
+                            Button { open(choice, nil) } label: {
                                 conversationLabel(choice)
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 6)
@@ -438,7 +438,7 @@ private struct Directory: View {
 
     private func conversationRows(_ choices: [Choice]) -> some View {
         ForEach(choices) { choice in
-            Button { open(choice) } label: {
+            Button { open(choice, nil) } label: {
                 conversationLabel(choice)
             }
         }
@@ -608,8 +608,15 @@ private struct Conversation: View {
                             .multilineTextAlignment(.center)
                             .padding(.top, 12)
                     }
+                    if let id = model.focusID, !model.lines.contains(where: { $0.id == id }) {
+                        Text("Selected message unavailable").font(.footnote).id(id)
+                    }
                     ForEach(model.lines) { line in
                         let bubble = Bubble(line: line) { path.append(.picture($0)) }
+                            .overlay(alignment: .leading) {
+                                if model.focusID == line.id { Capsule().fill(Color.accentColor).frame(width: 3) }
+                            }
+                            .id(line.id)
                         if model.channel?.forum == true {
                             bubble
                         } else {
@@ -620,7 +627,7 @@ private struct Conversation: View {
                                 }
                         }
                     }
-                    ForEach(model.missingReplies, id: \.self) { destination in
+                    ForEach(model.savedReplies, id: \.self) { destination in
                         SavedReply(destination: destination, path: $path)
                     }
                     if let busy = model.busy {
@@ -633,8 +640,22 @@ private struct Conversation: View {
                 .padding(.horizontal, 4)
             }
             .defaultScrollAnchor(.bottom)
-            .onChange(of: model.lines.count) { _, _ in withAnimation { scroll.scrollTo("end", anchor: .bottom) } }
-            .onChange(of: model.busy) { _, _ in withAnimation { scroll.scrollTo("end", anchor: .bottom) } }
+            .task(id: model.focusID) {
+                guard let id = model.focusID else { return }
+                await Task.yield()
+                scroll.scrollTo(id, anchor: .center)
+            }
+            .onChange(of: model.savedReplies) { before, after in
+                if after.contains(where: { !before.contains($0) }) { scroll.scrollTo("end", anchor: .bottom) }
+            }
+            .onChange(of: model.lines.count) { _, _ in
+                guard model.focusID == nil else { return }
+                withAnimation { scroll.scrollTo("end", anchor: .bottom) }
+            }
+            .onChange(of: model.busy) { _, _ in
+                guard model.focusID == nil else { return }
+                withAnimation { scroll.scrollTo("end", anchor: .bottom) }
+            }
         }
         .conversationBar {
             if model.channel?.forum == true {
@@ -683,13 +704,14 @@ private struct SavedReply: View {
         VStack {
             Text("Saved reply").font(.headline)
             Text(model.drafts[destination]?.text ?? "")
-            Button("Open original") {
+            if let error = model.errors[destination] { Text(error).font(.footnote) }
+            Button("Review reply") {
                 loading = true
                 Task {
                     defer { loading = false }
                     do {
                         let target = try await model.restoreParent(destination)
-                        guard path.last == .conversation(destination.channel) else { return }
+                        guard case .conversation(let id, _) = path.last, id == destination.channel else { return }
                         path.append(.actions(target, model.actionSession, UUID()))
                     } catch { failed = true }
                 }
@@ -718,23 +740,24 @@ private struct MessageActions: View {
     private var route: Route { .actions(target, account, presentation) }
 
     private func send(reaction: String? = nil, reply: String? = nil, replacing: String? = nil) {
-        guard !sending, account == model.actionSession, path.last == route else { return }
+        guard !sending, !model.sending.contains(address), account == model.actionSession, path.last == route else { return }
         if let reply, reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
         sending = true
         let destination = address
-        let submission = reply.map { WatchSubmission($0, draft: model.drafts[destination]) }
+        let submission = reply.map { model.capture($0, at: destination) }
         Task {
             defer { sending = false }
             do {
                 if let reaction {
                     try await model.react(reaction, to: target, account: account)
                 } else if let submission {
-                    guard account == model.actionSession else { return }
+                    guard account == model.actionSession else { throw WatchModel.DeliveryFailure.changed }
                     try await model.deliver(submission, to: destination, reply: target, replacing: replacing)
                 }
                 guard account == model.actionSession, path.last == route else { return }
                 path.removeLast()
             } catch {
+                if submission != nil, model.drafts[destination] != nil { model.errors[destination] = error.localizedDescription }
                 guard path.last == route else { return }
                 more = false
                 expiredID = reply == nil ? nil : model.expiredIDs[destination]
@@ -890,6 +913,7 @@ private struct TypingBubble: View {
 }
 
 private struct Bubble: View {
+    @EnvironmentObject private var model: WatchModel
     let line: Line
     let onView: (String) -> Void
 
@@ -906,7 +930,9 @@ private struct Bubble: View {
         .frame(maxWidth: .infinity, alignment: line.mine ? .trailing : .leading)
         .padding(line.mine ? .leading : .trailing, 18)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel((line.mine ? "You: " : "Agent: ") + line.text)
+        .accessibilityLabel(line.target.spokenLabel(mine: line.mine,
+            name: model.participants.first(where: { $0.id == line.target.author })?.name,
+            text: line.text, media: line.media))
     }
 }
 

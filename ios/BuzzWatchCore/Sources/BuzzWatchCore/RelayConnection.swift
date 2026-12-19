@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct RelayRefused: Error, LocalizedError {
@@ -280,5 +281,54 @@ private final class Collected: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return list
+    }
+}
+
+private final class NoRosterRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+extension RelayConnection {
+    // Only the HTTP query endpoint honors writer consistency. Never fall back to a replica.
+    static func rosterRequest(relay: URL, key: WatchKey, channel: String) throws -> URLRequest {
+        guard var parts = URLComponents(url: relay, resolvingAgainstBaseURL: false),
+              ["ws", "wss"].contains(parts.scheme), parts.host != nil else { throw URLError(.badURL) }
+        parts.scheme = parts.scheme == "wss" ? "https" : "http"
+        parts.user = nil
+        parts.password = nil
+        parts.path = "/query"
+        parts.query = nil
+        parts.fragment = nil
+        guard let url = parts.url else { throw URLError(.badURL) }
+        let filter: [String: Any] = ["kinds": [39002], "#d": [channel], "#p": [key.pubkey],
+                                     "limit": 1, "consistency": "strong"]
+        let body = try JSONSerialization.data(withJSONObject: [filter])
+        let auth = key.sign(kind: 27235, tags: [["u", url.absoluteString], ["method", "POST"],
+            ["payload", Data(SHA256.hash(data: body)).hex], ["nonce", UUID().uuidString]], content: "")
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Nostr " + Data(auth.json.utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    static func roster(_ data: Data, channel: String, owner: String) throws -> NostrEvent {
+        guard let rows = try JSONSerialization.jsonObject(with: data) as? [Any], rows.count == 1,
+              let event = NostrEvent(json: rows[0]), event.kind == 39002, event.tag("d") == channel,
+              verify(event), DraftAddress.directPeers(tags: event.tags, owner: owner) != nil else {
+            throw URLError(.badServerResponse)
+        }
+        return event
+    }
+
+    public func writerRoster(_ channel: String) async throws -> NostrEvent {
+        let request = try Self.rosterRequest(relay: relayURL, key: key, channel: channel)
+        let (data, response) = try await session.data(for: request, delegate: NoRosterRedirect())
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try Self.roster(data, channel: channel, owner: key.pubkey)
     }
 }
