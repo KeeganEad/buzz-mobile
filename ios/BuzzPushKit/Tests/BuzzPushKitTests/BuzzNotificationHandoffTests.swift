@@ -12,6 +12,7 @@ struct BuzzNotificationHandoffTests {
     try session.restrict(containerURL: directory)
     defer { session.release() }
     var delivered: [String] = []
+    var restrictions: [Bool] = []
     var cleanupCount = 0
     var deletionCompletion: ((Error?) -> Void)?
     let deletion = BuzzInteractionDeletionDeadline(
@@ -19,7 +20,10 @@ struct BuzzNotificationHandoffTests {
       deleteAllInteractions: { deletionCompletion = $0 },
       scheduleTimeout: { _, _ in }
     )
-    let handoff = BuzzNotificationHandoff<String> { delivered.append($0) }
+    let handoff = BuzzNotificationHandoff<String> {
+      #expect(restrictions == [true])
+      delivered.append($0)
+    }
     func finish(_ content: String) {
       handoff.finish(
         content,
@@ -27,6 +31,7 @@ struct BuzzNotificationHandoffTests {
         handoffIfAllowed: { deliver in
           BuzzAgeRestrictionSession.handoffIfAllowed(containerURL: directory, deliver: deliver)
         },
+        willDeliver: { restrictions.append($0) },
         cleanup: {
           // Neither the Intents callback nor its timer needs to fire for delivery.
           #expect(delivered == ["Open Buzz to view this message."])
@@ -44,6 +49,7 @@ struct BuzzNotificationHandoffTests {
     finish("Private message")
     #expect(delivered == ["Open Buzz to view this message."])
     #expect(cleanupCount == 1)
+    #expect(restrictions == [true])
   }
 
   @Test func `Unchanged fence delivers resolved content once without cleanup`() {

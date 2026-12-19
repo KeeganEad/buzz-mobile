@@ -1175,10 +1175,12 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     URLProtocolStub.redirect = nil
 
     // Signing out while the relay query is in flight drops what that assertion fetched.
+    let revokedTally = BuzzPushWakeTally()
     signOutDuringQuery = true
     XCTAssertNil(resolve(makeResolver(
       communitiesData: try snapshotData([community(relayUrl: "wss://relay.org.example")]),
-      now: Date(timeIntervalSince1970: TimeInterval(Self.now)), assertionIssuer: issuer)))
+      now: Date(timeIntervalSince1970: TimeInterval(Self.now)), assertionIssuer: issuer, tally: revokedTally)))
+    XCTAssertEqual(revokedTally.genericReason.0, .restricted)
     signOutDuringQuery = false
 
     // Signing out after the message arrived revokes delivery, which rechecks the session.

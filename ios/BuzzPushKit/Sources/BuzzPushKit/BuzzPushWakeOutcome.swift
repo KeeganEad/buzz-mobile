@@ -102,8 +102,18 @@ public struct BuzzPushWakeOutcomeStore {
   }
 
   private func dropOldest() throws {
-    let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-      .filter { $0.hasSuffix(".json") }.sorted()
+    let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+    // Foundation's atomic writes can leave .sb- files behind if iOS kills
+    // the extension. Spare concurrent writers well beyond a wake's lifetime.
+    let cutoff = Date().addingTimeInterval(-300)
+    for name in files where name.hasPrefix(".sb-") {
+      let url = directory.appendingPathComponent(name)
+      guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+        values.isRegularFile == true, let modified = values.contentModificationDate, modified < cutoff
+      else { continue }
+      try? FileManager.default.removeItem(at: url)
+    }
+    let names = files.filter { $0.hasSuffix(".json") }.sorted()
     for name in names.prefix(max(0, names.count - maximumRecords)) {
       // The app may have taken it already.
       try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
@@ -117,6 +127,7 @@ public final class BuzzPushWakeTally: @unchecked Sendable {
   private var asked = 0
   private var failures: [BuzzPushWakeOutcome.Failure] = []
   private var claimed = false
+  private var restricted = false
 
   public init() {}
 
@@ -129,6 +140,12 @@ public final class BuzzPushWakeTally: @unchecked Sendable {
   func noteFailure(_ failure: BuzzPushWakeOutcome.Failure) {
     lock.lock()
     failures.append(failure)
+    lock.unlock()
+  }
+
+  func noteRestricted() {
+    lock.lock()
+    restricted = true
     lock.unlock()
   }
 
@@ -146,6 +163,7 @@ public final class BuzzPushWakeTally: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     if asked == 0 { return (.notQueried, nil) }
+    if restricted { return (.restricted, nil) }
     if claimed { return (.unshowable, nil) }
     for failure in [BuzzPushWakeOutcome.Failure.timeout, .authRefused, .other]
     where failures.contains(failure) {

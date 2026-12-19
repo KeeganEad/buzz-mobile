@@ -17,6 +17,7 @@ public final class BuzzNotificationHandoff<Content> {
     _ content: Content,
     restrictedFallback: Content,
     handoffIfAllowed: (() -> Void) -> Bool,
+    willDeliver: @escaping (_ restricted: Bool) -> Void = { _ in },
     cleanup: () -> Void
   ) {
     // Keep expiry from observing a consumed handler before delivery finishes.
@@ -26,8 +27,14 @@ public final class BuzzNotificationHandoff<Content> {
       return
     }
     self.handler = nil
-    let handedOff = handoffIfAllowed { handler(content) }
-    if !handedOff { handler(restrictedFallback) }
+    let handedOff = handoffIfAllowed {
+      willDeliver(false)
+      handler(content)
+    }
+    if !handedOff {
+      willDeliver(true)
+      handler(restrictedFallback)
+    }
     lock.unlock()
     if !handedOff { cleanup() }
   }
