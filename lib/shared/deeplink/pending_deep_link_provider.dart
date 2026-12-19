@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'deep_link.dart';
+import '../auth/auth_provider.dart';
+import '../hosted/builderlab_build.dart';
 import '../community/community_provider.dart';
 import '../push/push_bridge.dart';
 
@@ -37,7 +39,19 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   BuzzDeepLink? build() {
     _waiting.clear();
     final stream = debugUriStreamOverride ?? AppLinks().uriLinkStream;
-    _subscription = stream.listen(open);
+    _subscription = stream.listen((uri) {
+      if (defaultTargetPlatform == TargetPlatform.iOS &&
+          uri.scheme == 'https' &&
+          uri.path.startsWith('/open/')) {
+        openUniversalLink(
+          uri,
+          distribution: BuilderlabBuild.distribution,
+          domains: BuilderlabBuild.relayDomains,
+        );
+        return;
+      }
+      open(uri);
+    });
     _pushNotificationListener = () {
       final link = pendingPushNotificationLink.value;
       if (link != null) _enqueue(link);
@@ -54,6 +68,22 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
     return pendingPushNotificationLink.value;
   }
 
+  void openUniversalLink(
+    Uri uri, {
+    required BuilderlabDistribution? distribution,
+    required List<String> domains,
+  }) {
+    final link = parseUniversalLink(
+      uri,
+      distribution: distribution,
+      domains: domains,
+    );
+    if (link != null &&
+        ref.read(authProvider).value?.status != AuthStatus.unauthenticated) {
+      _enqueue(link);
+    }
+  }
+
   /// Parse and park an incoming URI. Unsupported links are ignored loudly.
   void open(Uri uri) {
     final link = parseBuzzDeepLink(uri);
@@ -65,12 +95,38 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
     _enqueue(link);
   }
 
+  /// Cold-start activities can arrive before session restoration completes.
+  void discardUniversalLinks() {
+    _waiting.removeWhere((link) => link.universalHost != null);
+    if (state?.universalHost != null) consume();
+  }
+
   /// Acknowledge the current link and expose the next queued link, if any.
   void consume() {
     if (pendingPushNotificationLink.value == state) {
       pendingPushNotificationLink.value = null;
     }
     state = _waiting.isEmpty ? null : _waiting.removeFirst();
+  }
+
+  Future<DeepLinkCommunityPreparation> prepareUniversalHost(String host) async {
+    try {
+      final communities = await ref.read(communityListProvider.future);
+      final match = communities.where((c) {
+        final relay = Uri.tryParse(c.relayUrl);
+        return relay != null &&
+            BuilderlabBuild.matchesRelay(relay, [host]) &&
+            relay.host == host;
+      }).singleOrNull;
+      if (match == null) return DeepLinkCommunityPreparation.unavailable;
+      if (!ref.mounted || state?.universalHost != host) {
+        return DeepLinkCommunityPreparation.unavailable;
+      }
+      return await prepareCommunity(match.id);
+    } catch (error) {
+      debugPrint('Could not load communities: $error');
+      return DeepLinkCommunityPreparation.failed;
+    }
   }
 
   /// Selects the device-local community a push or share target names.

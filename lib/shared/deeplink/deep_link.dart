@@ -9,13 +9,16 @@ library;
 
 import '../relay/relay_validation.dart';
 import '../hosted/hosted_environment.dart';
+import '../hosted/builderlab_build.dart';
 
 part 'agent_creation_link.dart';
 part 'share_link.dart';
+part 'universal_link.dart';
 
 /// A parsed deep link supported by the app.
 sealed class BuzzDeepLink {
-  const BuzzDeepLink();
+  const BuzzDeepLink({this.universalHost});
+  final String? universalHost;
 
   /// Community addressed by entry links; other actions have no relay target.
   String? get relayUrl => null;
@@ -65,14 +68,16 @@ class ChannelDeepLink extends BuzzDeepLink {
   /// Channel UUID from the sole path segment.
   final String channelId;
 
-  const ChannelDeepLink({required this.channelId});
+  const ChannelDeepLink({super.universalHost, required this.channelId});
 
   @override
   bool operator ==(Object other) =>
-      other is ChannelDeepLink && other.channelId == channelId;
+      other is ChannelDeepLink &&
+      other.universalHost == universalHost &&
+      other.channelId == channelId;
 
   @override
-  int get hashCode => channelId.hashCode;
+  int get hashCode => Object.hash(universalHost, channelId);
 
   @override
   String toString() => 'ChannelDeepLink(channel: $channelId)';
@@ -94,6 +99,7 @@ class MessageDeepLink extends BuzzDeepLink {
   final String? threadRootId;
 
   const MessageDeepLink({
+    super.universalHost,
     this.communityId,
     required this.channelId,
     required this.messageId,
@@ -103,14 +109,20 @@ class MessageDeepLink extends BuzzDeepLink {
   @override
   bool operator ==(Object other) =>
       other is MessageDeepLink &&
+      other.universalHost == universalHost &&
       other.communityId == communityId &&
       other.channelId == channelId &&
       other.messageId == messageId &&
       other.threadRootId == threadRootId;
 
   @override
-  int get hashCode =>
-      Object.hash(communityId, channelId, messageId, threadRootId);
+  int get hashCode => Object.hash(
+    universalHost,
+    communityId,
+    channelId,
+    messageId,
+    threadRootId,
+  );
 
   @override
   String toString() =>
@@ -155,7 +167,7 @@ String buildMessageLink({
 /// The channel ID must be the URI's sole non-empty path segment. Query
 /// parameters and fragments are rejected so malformed or ambiguous links never
 /// become navigation targets.
-ChannelDeepLink? parseChannelDeepLink(Uri uri) {
+ChannelDeepLink? parseChannelDeepLink(Uri uri, {String? universalHost}) {
   if (uri.scheme != 'buzz' || uri.host != 'channel') return null;
   if (uri.hasQuery ||
       uri.hasFragment ||
@@ -173,7 +185,10 @@ ChannelDeepLink? parseChannelDeepLink(Uri uri) {
   ).hasMatch(channelId)) {
     return null;
   }
-  return ChannelDeepLink(channelId: channelId.toLowerCase());
+  return ChannelDeepLink(
+    universalHost: universalHost,
+    channelId: channelId.toLowerCase(),
+  );
 }
 
 /// Parse a `buzz://message?…` URI into a [MessageDeepLink].
@@ -181,7 +196,7 @@ ChannelDeepLink? parseChannelDeepLink(Uri uri) {
 /// Returns `null` unless the URI exactly matches the canonical message-link
 /// shape: no path, fragment, credentials, duplicate or unknown parameters; a
 /// UUID channel; and 64-character hexadecimal message/thread event IDs.
-MessageDeepLink? parseMessageDeepLink(Uri uri) {
+MessageDeepLink? parseMessageDeepLink(Uri uri, {String? universalHost}) {
   if (uri.scheme != 'buzz' || uri.host != 'message') return null;
   if (uri.path.isNotEmpty ||
       uri.hasFragment ||
@@ -213,6 +228,7 @@ MessageDeepLink? parseMessageDeepLink(Uri uri) {
   }
 
   return MessageDeepLink(
+    universalHost: universalHost,
     channelId: channel.toLowerCase(),
     messageId: id.toLowerCase(),
     threadRootId: thread?.toLowerCase(),

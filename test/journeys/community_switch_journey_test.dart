@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/app.dart';
+import 'package:buzz/shared/hosted/builderlab_build.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/community/community.dart';
@@ -86,6 +87,36 @@ void expectIsolated(FakeRelay other, Set<String> oldIds) {
 }
 
 void main() {
+  testWidgets('a hosted conversation link stays on the named community', (
+    tester,
+  ) async {
+    final (app, other, first, second) = await _start(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    final links = container.read(pendingDeepLinkProvider.notifier);
+    void follow(String host) => links.openUniversalLink(
+      Uri.parse('https://$host.test/open/channel/$_channel'),
+      distribution: BuilderlabDistribution.public,
+      domains: const ['test'],
+    );
+    app.teammatePosts(_channel, 'First community only');
+    follow('unjoined');
+    await app.settle(const Duration(milliseconds: 500));
+    expect(find.text('Community unavailable'), findsOneWidget);
+    expect(container.read(activeCommunityProvider).value?.id, first.id);
+    follow('first');
+    await app.settle();
+    app.expectSees(['First community only']);
+    follow('second');
+    await app.settle();
+    expect(container.read(activeCommunityProvider).value?.id, second.id);
+    expect(find.text('First community only'), findsNothing);
+    expect(other.reqs, isNotEmpty);
+    await app.quit();
+  });
+
   for (final hidden in [true, false]) {
     testWidgets('a chat stays on its own relay when switching with the '
         '${hidden ? 'phone picker' : 'tablet shortcut'}', (tester) async {

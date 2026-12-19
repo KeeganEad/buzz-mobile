@@ -55,6 +55,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   bool _closingProfile = false;
   bool _preparingInvite = false;
   bool _preparingShare = false;
+  bool _switchingHost = false;
 
   /// Manifests of share links, read once the link reaches dispatch.
   final Map<ShareDeepLink, PendingShare> _shares = {};
@@ -139,8 +140,8 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         !widget.dispatchMessageLinks) {
       return;
     }
-    if (link is MessageDeepLink) {
-      unawaited(_dispatchNotificationLink(link));
+    if (link.universalHost != null || link is MessageDeepLink) {
+      unawaited(_dispatchCommunityLink(link));
       return;
     }
 
@@ -221,10 +222,23 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
   }
 
-  Future<void> _dispatchNotificationLink(MessageDeepLink link) async {
-    final preparation = await ref
-        .read(pendingDeepLinkProvider.notifier)
-        .prepareCommunity(link.communityId);
+  Future<void> _dispatchCommunityLink(BuzzDeepLink link) async {
+    final pending = ref.read(pendingDeepLinkProvider.notifier);
+    final host = link.universalHost;
+    final DeepLinkCommunityPreparation preparation;
+    if (host != null) {
+      if (_switchingHost) return;
+      _switchingHost = true;
+      try {
+        preparation = await pending.prepareUniversalHost(host);
+      } finally {
+        _switchingHost = false;
+      }
+    } else {
+      preparation = await pending.prepareCommunity(
+        (link as MessageDeepLink).communityId,
+      );
+    }
     if (!mounted || !identical(ref.read(pendingDeepLinkProvider), link)) return;
     switch (preparation) {
       case DeepLinkCommunityPreparation.ready:
@@ -240,6 +254,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
           kind: ToastKind.error,
         );
       case DeepLinkCommunityPreparation.failed:
+        if (host != null) pending.consume();
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
           const SnackBar(content: Text('Couldn’t open community')),
           kind: ToastKind.error,
@@ -314,6 +329,12 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
   void _dispatchNavigableLink(BuzzDeepLink link) {
     if (_resolvingLink || _openingChannel || !widget.dispatchMessageLinks) {
+      return;
+    }
+    final host = link.universalHost;
+    if (host != null &&
+        Uri.parse(ref.read(relayConfigProvider).baseUrl).origin !=
+            'https://$host') {
       return;
     }
     final channelId = switch (link) {
