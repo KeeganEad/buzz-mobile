@@ -9,11 +9,13 @@ struct Choice: Identifiable, Hashable {
     var picture: String?
     var direct = false
     var participantCount = 0
+    var directPeer: String?
     var channelIcon: BuzzIcon?
 }
 
 /// One message in the conversation.
 struct Line: Identifiable {
+    let target: MessageTarget
     let id: String
     let mine: Bool
     let text: String
@@ -199,6 +201,7 @@ final class WatchModel: ObservableObject {
                 return Choice(id: id, name: name.isEmpty ? String(id.prefix(8)) : name,
                               picture: participants.count == 1 ? pictures[participants[0]] : nil,
                               direct: peers[id] != nil, participantCount: participants.count,
+                              directPeer: latest.tag("t") == "dm" && participants.count == 1 ? participants[0] : nil,
                               channelIcon: peers[id] == nil ? icon : nil)
             }
             .sorted { $0.name.lowercased() < $1.name.lowercased() }
@@ -246,6 +249,41 @@ final class WatchModel: ObservableObject {
         }
     }
 
+    func resolvePeople() async {
+        guard let relay = connection else { return }
+        let token = opening
+        let ids = participants.map(\.id)
+        for offset in stride(from: 0, to: ids.count, by: 80) {
+            let batch = Array(ids.dropFirst(offset).prefix(80))
+            let events = await relay.query(Filter(kinds: [0]).authors(batch).limit(batch.count))
+            guard !Task.isCancelled, connection === relay, opening == token else { return }
+            let profiles = Dictionary(grouping: events, by: \.pubkey)
+            participants = participants.map { person in
+                guard let event = profiles[person.id]?.max(by: { $0.createdAt < $1.createdAt }) else { return person }
+                let value = Self.profile(event)
+                return Choice(id: person.id, name: value.name ?? person.name, picture: value.picture ?? person.picture)
+            }
+        }
+    }
+
+    func directConversation(with person: Choice) async throws -> Choice {
+        guard let relay = connection, participants.contains(where: { $0.id == person.id }) else {
+            throw URLError(.notConnectedToInternet)
+        }
+        let token = opening
+        let id = try await relay.openDirectMessage(peer: person.id)
+        guard connection === relay, opening == token, !Task.isCancelled else { throw CancellationError() }
+        if let existing = channels.first(where: { $0.id == id }) {
+            guard existing.directPeer == person.id else { throw URLError(.badServerResponse) }
+            return existing
+        }
+        let dm = Choice(id: id, name: person.name, picture: person.picture, direct: true,
+                        participantCount: 1, directPeer: person.id)
+        channels.append(dm)
+        channels.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return dm
+    }
+
     func open(_ picked: Choice) {
         guard let relay = connection else { return }
         let attempt = generation
@@ -279,7 +317,9 @@ final class WatchModel: ObservableObject {
         let bots = Array(Set(members.filter { $0.dropFirst(2).contains("bot") }.map { $0[1] }))
         var profiles: [String: (name: String?, picture: String?)] = [:]
         var seenParticipants = Set<String>()
-        let headerIDs = Array(members.map { $0[1] }.filter { seenParticipants.insert($0).inserted }.prefix(4))
+        var memberIDs = members.map { $0[1] }.filter { seenParticipants.insert($0).inserted }
+        if memberIDs.isEmpty, let peer = picked.directPeer { memberIDs = [peer] }
+        let headerIDs = Array(memberIDs.prefix(4))
         let profileIDs = Array(Set(bots + headerIDs))
         if !profileIDs.isEmpty {
             let found = await relay.query(Filter(kinds: [0]).authors(profileIDs).limit(profileIDs.count))
@@ -296,9 +336,19 @@ final class WatchModel: ObservableObject {
         guard generation == attempt, opening == token, connection === relay else { return }
         if let pairing { PairingStore.setChannel(picked.id, for: pairing.relay) }
         channel = picked
-        participants = headerIDs.map { Choice(id: $0, name: profiles[$0]?.name ?? "?", picture: profiles[$0]?.picture) }
-        agents = found
-        agent = chosen
+        participants = memberIDs.map { id in
+            let peer = id == picked.directPeer
+            return Choice(id: id, name: profiles[id]?.name ?? (peer ? picked.name : String(id.prefix(8)) + "…"),
+                          picture: profiles[id]?.picture ?? (peer ? picked.picture : nil))
+        }
+        // A Solo may omit the bot role. Reuse the header identity for display only.
+        if picked.channelIcon == .messageCircle, participants.count == 1 {
+            agents = participants
+            agent = participants.first
+        } else {
+            agents = found
+            agent = chosen
+        }
         lines = []
         shown = []
         working = [:]
@@ -338,12 +388,14 @@ final class WatchModel: ObservableObject {
             text = text.replacingOccurrences(of: "!\\[[^\\]]*\\]\\(\(escaped)\\)", with: "", options: .regularExpression)
                 .replacingOccurrences(of: item.url, with: "")
         }
-        append(id: event.id, mine: event.pubkey == me, text: text, media: media)
+        append(id: event.id, mine: event.pubkey == me, text: text, media: media, author: event.pubkey, root: MessageTarget.threadRoot(event.tags))
     }
 
-    private func append(id: String, mine: Bool, text: String, media: [Attachment] = []) {
+    private func append(id: String, mine: Bool, text: String, media: [Attachment] = [], author: String? = nil, root: String? = nil) {
+        guard let channel else { return }
+        let target = MessageTarget(channel: channel.id, id: id, author: author ?? me, root: root)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        lines.append(Line(id: id, mine: mine, text: trimmed, styled: markdown(trimmed), media: media))
+        lines.append(Line(target: target, id: id, mine: mine, text: trimmed, styled: markdown(trimmed), media: media))
     }
 
     /// Recompute who is working, and keep checking until nobody is.
@@ -360,6 +412,36 @@ final class WatchModel: ObservableObject {
             expiry = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if !Task.isCancelled { self?.refreshBusy() }
+            }
+        }
+    }
+
+    private var reactionKey: String { "watch.reactions.\(pairing?.relay ?? "").\(me)" }
+
+    private var ranking: QuickReactions {
+        guard let data = UserDefaults.standard.data(forKey: reactionKey),
+              let value = try? JSONDecoder().decode(QuickReactions.self, from: data) else { return QuickReactions() }
+        return value
+    }
+
+    func frequentEmoji() async -> [String] {
+        return ranking.six()
+    }
+
+    func perform(_ target: MessageTarget, reaction: String? = nil, reply: String? = nil) async throws {
+        guard let relay = connection, status == .connected, channel?.id == target.channel,
+              lines.contains(where: { $0.target == target }) else { throw URLError(.notConnectedToInternet) }
+        let key = reactionKey
+        if let reaction {
+            try await relay.react(reaction, to: target)
+            guard key == reactionKey else { return }
+            var updated = ranking
+            updated.record(reaction)
+            UserDefaults.standard.set(try? JSONEncoder().encode(updated), forKey: key)
+        } else if let text = reply?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            let id = try await relay.reply(text, to: target)
+            if key == reactionKey, channel?.id == target.channel, shown.insert(id).inserted {
+                append(id: id, mine: true, text: text, root: target.root)
             }
         }
     }

@@ -25,6 +25,8 @@ enum BuzzIcon: String {
     case close = "\u{eb55}" // x
     case check = "\u{ea5e}" // check
     case mic = "\u{eaf0}" // microphone
+    case smilePlus = "\u{f7b9}" // mood-plus
+    case smile = "\u{eaf7}" // mood-smile
     case keyboard = "\u{ebd6}" // keyboard
     case chevronDown = "\u{ea5f}" // chevron-down
 
@@ -57,6 +59,7 @@ struct RoundIcon: View {
 struct Avatar: View {
     let choice: Choice?
     let size: CGFloat
+    var onImage: ((UIImage) -> Void)? = nil
 
     @EnvironmentObject private var model: WatchModel
     @State private var artwork: UIImage?
@@ -80,16 +83,19 @@ struct Avatar: View {
             artwork = nil
             guard let url = choice?.picture, let media = model.media else { return }
             let poster = url.components(separatedBy: "#buzz-anim=")[0]
-            let key = "40 \(poster)" as NSString
+            let side = max(40, size)
+            let key = "\(Int(side)) \(poster)" as NSString
             if let cached = Pictures.cache.object(forKey: key) {
                 artwork = cached
+                onImage?(cached)
                 return
             }
             guard let data = await media.fetch(poster),
-                  let image = await Task.detached(operation: { Pictures.decode(data, maxSide: 40) }).value,
+                  let image = await Task.detached(operation: { Pictures.decode(data, maxSide: side) }).value,
                   !Task.isCancelled else { return }
             Pictures.cache.setObject(image, forKey: key)
             artwork = image
+            onImage?(image)
         }
     }
 }

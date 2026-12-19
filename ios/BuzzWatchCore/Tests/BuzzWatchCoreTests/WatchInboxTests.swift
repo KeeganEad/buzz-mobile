@@ -22,3 +22,17 @@ final class WatchInboxTests: XCTestCase {
                                          direct: ["dm"], allActivity: true).map(\.id), ["5", "4", "2"])
     }
 }
+
+final class WatchDirectMessageTests: XCTestCase {
+    func testOpenResponse() throws {
+        for prefix in ["response:", ""] {
+            XCTAssertEqual(try RelayConnection.directChannelID(prefix + #"{"channel_id":"dm1","created":true}"#), "dm1")
+        }
+    }
+
+    func testInvalidResponseCannotOpenAChannel() {
+        for message in ["", "response:{}", #"{"channel_id":" "}"#, #"{"channel_id":false}"#] {
+            XCTAssertThrowsError(try RelayConnection.directChannelID(message))
+        }
+    }
+}

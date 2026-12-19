@@ -4,6 +4,9 @@ import SwiftUI
 enum Route: Hashable {
     case inbox, messages, newMessage, search, conversation(String)
     case channels, communities, agents
+    case emoji(String)
+    case people, contact(Choice)
+    case actions(MessageTarget)
     case picture(String)
     case create(Creation)
 }
@@ -64,7 +67,7 @@ struct RootView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .inbox, .messages, .search:
-                    Directory(route: route, newMessage: { path.append(.newMessage) }) { choice in
+                    Directory(route: route, switchChannel: { path.append(.channels) }, newMessage: { path.append(.newMessage) }) { choice in
                         model.open(choice)
                         path.append(.conversation(choice.id))
                     }
@@ -92,12 +95,20 @@ struct RootView: View {
                         onSwitch: { path.append(.communities) }
                     ) {
                         model.open($0)
-                        path = Array(path.dropLast(2)) + [.conversation($0.id)]
+                        path = Array(path.dropLast()) + [.conversation($0.id)]
                     }
                 case .communities:
                     Picker(title: "Community", choices: model.communities, selected: model.community?.id) {
                         model.enter($0)
                         path = []
+                    }
+                case .people: PeopleList(path: $path)
+                case .contact(let person): ContactCard(person: person, path: $path)
+                case .emoji(let target):
+                    ReactionPicker { glyph in
+                        guard path.last == .emoji(target), model.channel?.id == target else { return }
+                        path.removeLast()
+                        model.submit(glyph, to: target)
                     }
                 case .agents:
                     if model.agents.isEmpty {
@@ -110,6 +121,7 @@ struct RootView: View {
                             path.removeLast()
                         }
                     }
+                case .actions(let target): MessageActions(target: target, path: $path)
                 case .picture(let url): FullPicture(url: url)
                 }
             }
@@ -254,6 +266,7 @@ private struct ConversationIcon: View {
 
 private struct Directory: View {
     let route: Route
+    let switchChannel: () -> Void
     let newMessage: () -> Void
     let open: (Choice) -> Void
     @EnvironmentObject private var model: WatchModel
@@ -327,6 +340,7 @@ private struct Directory: View {
                         section("solo", "Solo Chats", matches.filter { $0.channelIcon == .messageCircle })
                         section("channels", "All Channels", matches.filter { !$0.direct && $0.channelIcon != .messageCircle })
                         section("dms", "Direct Messages", matches.filter { $0.direct })
+                        Button("Switch channel") { switchChannel() }
                     }
                     .padding(.horizontal, 2)
                 }
@@ -415,6 +429,101 @@ private struct Directory: View {
     }
 }
 
+private struct PeopleList: View {
+    @EnvironmentObject private var model: WatchModel
+    @Binding var path: [Route]
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            if model.participants.isEmpty { Text("No other members") }
+            ForEach(model.participants.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { person in
+                Button { path.append(.contact(person)) } label: {
+                    HStack(spacing: 8) {
+                        Avatar(choice: person, size: 32)
+                        Text(person.name).lineLimit(2)
+                    }
+                }
+            }
+        }
+        .navigationTitle("People")
+        .searchable(text: $search, prompt: "Name")
+        .task(id: model.channel?.id) { await model.resolvePeople() }
+    }
+}
+
+private struct ContactCard: View {
+    let person: Choice
+    @Binding var path: [Route]
+    @EnvironmentObject private var model: WatchModel
+    @State private var tint = Theme.surface
+    @State private var opening = false
+    @State private var failed = false
+
+    private var canMessage: Bool {
+        model.channel?.directPeer != person.id &&
+            !(model.channel?.channelIcon == .messageCircle && model.participants.count == 1)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                Avatar(choice: person, size: canMessage ? 76 : 98) { image in
+                    tint = Self.sample(image)
+                }
+                Text(person.name).font(.headline).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if canMessage {
+                    Button {
+                        opening = true
+                    } label: {
+                        if opening { ProgressView() }
+                        else { Label("Message", systemImage: "message.fill") }
+                    }
+                    .disabled(opening)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .background {
+            LinearGradient(colors: [tint, tint.opacity(0.55), .black], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        }
+        .task(id: opening) {
+            guard opening else { return }
+            defer { opening = false }
+            do {
+                let dm = try await model.directConversation(with: person)
+                guard !Task.isCancelled, path.last == .contact(person) else { return }
+                model.open(dm)
+                path = Array(path.prefix { route in
+                    if case .conversation = route { return false }
+                    return true
+                }) + [.conversation(dm.id)]
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+        .alert("Couldn’t open this conversation", isPresented: $failed) { Button("OK") {} }
+    }
+
+    private static func sample(_ image: UIImage) -> Color {
+        guard let cg = image.cgImage else { return Theme.surface }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let drawn = pixel.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                          bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.interpolationQuality = .high
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        guard drawn, pixel[3] > 0 else { return Theme.surface }
+        let scale = 0.62 / Double(max(1, pixel[0], pixel[1], pixel[2]))
+        return Color(red: Double(pixel[0]) * scale, green: Double(pixel[1]) * scale, blue: Double(pixel[2]) * scale)
+    }
+}
+
 /// Matches the mobile DmHeaderCluster positions in its 60-point inner circle.
 private struct ParticipantCluster: View {
     let people: [Choice]
@@ -479,6 +588,8 @@ private struct Conversation: View {
                     }
                     ForEach(model.lines) { line in
                         Bubble(line: line) { path.append(.picture($0)) }
+                            .onLongPressGesture { path.append(.actions(line.target)) }
+                            .accessibilityAction(named: "React or reply") { path.append(.actions(line.target)) }
                     }
                     if let busy = model.busy {
                         TypingBubble()
@@ -501,7 +612,13 @@ private struct Conversation: View {
         .navigationTitle(model.channel?.name ?? "Buzz")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { path.append(.channels) } label: {
+                Button {
+                    if model.participants.count == 1, let person = model.participants.first {
+                        path.append(.contact(person))
+                    } else {
+                        path.append(.people)
+                    }
+                } label: {
                     if let channel = model.channel, channel.direct && channel.participantCount <= 1 {
                         Avatar(choice: channel, size: 34)
                     } else if !model.participants.isEmpty {
@@ -512,10 +629,143 @@ private struct Conversation: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(model.channel?.name ?? "Buzz"). \(statusText)")
-                .accessibilityHint("Change channel")
+                .accessibilityHint(model.participants.count == 1 ? "Show profile" : "Show people")
             }
 
         }
+    }
+}
+
+private struct MessageActions: View {
+    let target: MessageTarget
+    @Binding var path: [Route]
+    @EnvironmentObject private var model: WatchModel
+    @State private var quick = QuickReactions().six()
+    @State private var more = false
+    @State private var sending = false
+    @State private var failed = false
+    @State private var pendingReply = ""
+
+    private func send(reaction: String? = nil, reply: String? = nil) {
+        guard !sending, path.last == .actions(target) else { return }
+        if let reply, reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        sending = true
+        pendingReply = reply ?? ""
+        Task {
+            defer { sending = false }
+            do {
+                try await model.perform(target, reaction: reaction, reply: reply)
+                guard path.last == .actions(target) else { return }
+                path.removeLast()
+            } catch {
+                more = false
+                failed = true
+            }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 6) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                    ForEach(quick, id: \.self) { glyph in
+                        Button { send(reaction: glyph) } label: {
+                            Text(glyph).font(.system(size: 25))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if !pendingReply.isEmpty && !sending {
+                    TextField("Reply", text: $pendingReply).onSubmit { send(reply: pendingReply) }
+                } else {
+                    let reply = TextFieldLink(prompt: Text("Reply")) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrowshape.turn.up.left.fill")
+                            Text("Reply")
+                        }
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                    } onSubmit: { send(reply: $0) }
+                    if #available(watchOS 26, *) {
+                        reply.buttonStyle(.glass).tint(nil)
+                    } else {
+                        reply.buttonStyle(.bordered).tint(nil)
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .navigationTitle("React")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { more = true } label: { BuzzIcon.smilePlus.glyph(size: 23) }
+                    .tint(nil)
+                    .accessibilityLabel("More emoji")
+                    .disabled(sending)
+            }
+        }
+        .navigationDestination(isPresented: $more) {
+            ReactionPicker { send(reaction: $0) }.disabled(sending)
+        }
+        .disabled(sending)
+        .task { quick = await model.frequentEmoji() }
+        .alert("Delivery unconfirmed", isPresented: $failed) { Button("OK") {} }
+            message: { Text("Check the conversation before trying again.") }
+    }
+}
+
+private struct ReactionPicker: View {
+    let choose: (String) -> Void
+    @State private var search = ""
+    private struct Catalog: Decodable {
+        struct Category: Decodable { let id: String; let emoji: [String] }
+        struct Entry: Decodable { let n: String; let u: [String]; let k: [String] }
+        let categories: [Category]
+        let emoji: [String: Entry]
+    }
+    private static let catalog: Catalog? = {
+        guard let url = Bundle.main.url(forResource: "emoji-data", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Catalog.self, from: data)
+    }()
+
+    var body: some View {
+        ScrollView {
+            if let catalog = Self.catalog {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 42), spacing: 3)], spacing: 3) {
+                    ForEach(catalog.categories, id: \.id) { category in
+                        let ids = category.emoji.filter { id in
+                            guard let entry = catalog.emoji[id] else { return false }
+                            return search.isEmpty || id.localizedCaseInsensitiveContains(search)
+                                || entry.n.localizedCaseInsensitiveContains(search)
+                                || entry.k.contains { $0.localizedCaseInsensitiveContains(search) }
+                        }
+                        if !ids.isEmpty {
+                            Section {
+                                ForEach(ids, id: \.self) { id in
+                                    if let entry = catalog.emoji[id], let glyph = entry.u.first {
+                                        Button { choose(glyph) } label: {
+                                            Text(glyph).font(.system(size: 26))
+                                                .frame(maxWidth: .infinity, minHeight: 44)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(entry.n)
+                                    }
+                                }
+                            } header: {
+                                Text(category.id.capitalized).font(.footnote).foregroundStyle(Theme.muted)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
+                            }
+                        }
+                    }
+                }
+            } else { Text("Emoji unavailable") }
+        }
+        .searchable(text: $search, prompt: "Find emoji")
+        .navigationTitle("Emoji")
     }
 }
 
@@ -673,7 +923,7 @@ private extension View {
     }
 }
 
-/// Agent selection, dictation and keyboard entry.
+/// Emoji or agent selection, dictation and keyboard entry.
 private struct ConversationControls: View {
     @Binding var path: [Route]
     @EnvironmentObject private var model: WatchModel
@@ -689,21 +939,29 @@ private struct ConversationControls: View {
             }
             if draft.isEmpty {
                 HStack(spacing: 8) {
-                    Button { path.append(.agents) } label: {
-                        Group {
-                            if let agent = model.agent {
-                                Avatar(choice: agent, size: 36)
-                            } else {
-                                AgentMark()
-                            }
+                    if model.channel?.channelIcon == .messageCircle && model.agents.count == 1 {
+                        Button { path.append(.emoji(target)) } label: {
+                            RoundIcon(icon: .smile, size: 46)
                         }
-                        .frame(width: 46, height: 46)
-                        .background(Theme.surface, in: Circle())
-                        .contentShape(Circle())
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Send emoji")
+                    } else {
+                        Button { path.append(.agents) } label: {
+                            Group {
+                                if let agent = model.agent {
+                                    Avatar(choice: agent, size: 36)
+                                } else {
+                                    AgentMark()
+                                }
+                            }
+                            .frame(width: 46, height: 46)
+                            .background(Theme.surface, in: Circle())
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Agents")
+                        .accessibilityValue(model.agent?.name ?? "No agents")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Agents")
-                    .accessibilityValue(model.agent?.name ?? "No agents")
                     TextFieldLink(prompt: Text("Dictate or type")) {
                         RoundIcon(icon: .mic, primary: true, size: 54)
                     } onSubmit: { model.submit($0, to: target) }

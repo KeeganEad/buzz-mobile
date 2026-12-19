@@ -44,7 +44,7 @@ public actor RelayConnection {
     private var authenticated = false
     private var lost = false
     private var login: CheckedContinuation<Void, Error>?
-    private var pendingOK: [String: CheckedContinuation<Void, Error>] = [:]
+    private var pendingOK: [String: CheckedContinuation<String, Error>] = [:]
     private var subscriptions: [String: @Sendable (NostrEvent) -> Void] = [:]
     private var ends: [String: CheckedContinuation<Void, Never>] = [:]
     private var counter = 0
@@ -97,7 +97,35 @@ public actor RelayConnection {
         return event.id
     }
 
+    public func react(_ emoji: String, to target: MessageTarget) async throws {
+        let event = key.sign(kind: 7, tags: target.reactionTags, content: emoji)
+        try await publish(event)
+    }
+
+    public func reply(_ text: String, to target: MessageTarget) async throws -> String {
+        try await sendMessage(channel: target.channel, text: text, extraTags: target.replyTags)
+    }
+
     public func publish(_ event: NostrEvent, timeout: TimeInterval = 15) async throws {
+        _ = try await publishResponse(event, timeout: timeout)
+    }
+
+    /// Open or create a DM using the same command as the phone, without sharing history.
+    public func openDirectMessage(peer: String) async throws -> String {
+        let command = key.sign(kind: 41010, tags: [["p", peer]], content: "")
+        return try Self.directChannelID(await publishResponse(command, timeout: 15))
+    }
+
+    static func directChannelID(_ message: String) throws -> String {
+        let prefix = "response:"
+        let json = message.hasPrefix(prefix) ? String(message.dropFirst(prefix.count)) : message
+        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let id = object["channel_id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw RelayRefused(reason: "Missing direct conversation ID") }
+        return id
+    }
+
+    private func publishResponse(_ event: NostrEvent, timeout: TimeInterval) async throws -> String {
         let id = event.id
         // The same text sent twice within a second is the same event.
         if pendingOK[id] != nil { throw RelayRefused(reason: "already sending") }
@@ -106,7 +134,7 @@ public actor RelayConnection {
             if !Task.isCancelled { await self?.settle(id, .failure(RelayRefused(reason: "the relay did not confirm in time"))) }
         }
         defer { deadline.cancel() }
-        try await withCheckedThrowingContinuation { (waiting: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (waiting: CheckedContinuation<String, Error>) in
             pendingOK[id] = waiting
             do { try send("[\"EVENT\",\(event.json)]") } catch { settle(id, .failure(error)) }
         }
@@ -183,7 +211,7 @@ public actor RelayConnection {
                 }
                 login = nil
             } else {
-                settle(string(1), accepted ? .success(()) : .failure(RelayRefused(reason: "event refused: \(string(3))")))
+                settle(string(1), accepted ? .success(string(3)) : .failure(RelayRefused(reason: "event refused: \(string(3))")))
             }
         case "EVENT":
             guard frame.count > 2, let event = NostrEvent(json: frame[2]), verify(event) else { return }
@@ -198,7 +226,7 @@ public actor RelayConnection {
         }
     }
 
-    private func settle(_ id: String, _ result: Result<Void, Error>) {
+    private func settle(_ id: String, _ result: Result<String, Error>) {
         pendingOK.removeValue(forKey: id)?.resume(with: result)
     }
 

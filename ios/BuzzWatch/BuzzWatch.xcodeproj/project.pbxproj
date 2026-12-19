@@ -14,6 +14,7 @@
 		58290C879DBC0F667F420E47 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4A5DF56C18775BA3C5D50DA9 /* Assets.xcassets */; };
 		5DF91EBE8EF6984EE4C1F99C /* Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9DE410E4E7FE46FB0005980 /* Screens.swift */; };
 		715C9AAEDA0C2E32E5E24249 /* tabler_icons.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D5C28D0B8AF83193441E287E /* tabler_icons.ttf */; };
+		BC91123EF03419FFABD00401 /* emoji-data.json in Resources */ = {isa = PBXBuildFile; fileRef = BC91123EF03419FFABD00402 /* emoji-data.json */; };
 		809C4C3B14B5A282F1C6E494 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3154E3D880E67501C7DE70A /* Theme.swift */; };
 		AADE353156ED6196668187FB /* BuzzWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00B17D07175E4080C07306F7 /* BuzzWatchApp.swift */; };
 /* End PBXBuildFile section */
@@ -27,6 +28,7 @@
 		AB4C5BD6F6A53C7B36C8EFBA /* BuzzWatch.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; path = BuzzWatch.xcconfig; sourceTree = "<group>"; };
 		B9DE410E4E7FE46FB0005980 /* Screens.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Screens.swift; sourceTree = "<group>"; };
 		D5C28D0B8AF83193441E287E /* tabler_icons.ttf */ = {isa = PBXFileReference; includeInIndex = 1; name = tabler_icons.ttf; path = Fonts/tabler_icons.ttf; sourceTree = "<group>"; };
+		BC91123EF03419FFABD00402 /* emoji-data.json */ = {isa = PBXFileReference; includeInIndex = 1; name = emoji-data.json; path = ../../../assets/emoji/emoji-data.json; sourceTree = "<group>"; };
 		F3154E3D880E67501C7DE70A /* Theme.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		F50EA08AE616A47035613FB7 /* Bees.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Bees.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -70,6 +72,7 @@
 				420F03622F2C3995129E8A7F /* WatchModel.swift */,
 				4A5DF56C18775BA3C5D50DA9 /* Assets.xcassets */,
 				D5C28D0B8AF83193441E287E /* tabler_icons.ttf */,
+				BC91123EF03419FFABD00402 /* emoji-data.json */,
 			);
 			name = BuzzWatch;
 			path = BuzzWatch;
@@ -154,6 +157,7 @@
 			files = (
 				58290C879DBC0F667F420E47 /* Assets.xcassets in Resources */,
 				715C9AAEDA0C2E32E5E24249 /* tabler_icons.ttf in Resources */,
+				BC91123EF03419FFABD00401 /* emoji-data.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
