@@ -256,13 +256,6 @@ final class WatchModel: ObservableObject {
         return found
     }
 
-    private func page(_ relay: RelayConnection, _ filter: Filter, limit: Int) async throws -> [NostrEvent] {
-        try await WatchInbox.visiblePage(limit: limit) { cursor in
-            let query = cursor.map { filter.before($0) } ?? filter
-            return try await relay.completeQuery(query.limit(limit))
-        }
-    }
-
     func inbox(allActivity: Bool) async throws -> [Update] {
         guard let relay = connection else { throw URLError(.notConnectedToInternet) }
         let channels = try await refreshDirectory(relay)
@@ -270,23 +263,24 @@ final class WatchModel: ObservableObject {
         let directory = Dictionary(uniqueKeysWithValues: channels.map { ($0.id, $0) })
         let filter = Filter(kinds: WatchInbox.kinds)
         var events: [NostrEvent] = []
+        let direct = Set(channels.filter(\.direct).map(\.id))
+        let visible = Set(directory.keys)
         if allActivity {
-            events = try await page(relay, filter.tag("p", [me]), limit: 60)
+            // DMs have their own latest-per-conversation query below.
+            let mentions = filter.tag("p", [me]).limit(60)
+            events = try await WatchInbox.mentions(owner: me, channels: visible.subtracting(direct)) { cursor in
+                try await relay.completeQuery(cursor.map { mentions.before($0) } ?? mentions)
+            }
         }
-        let ids = channels.filter { !allActivity || $0.direct }.map(\.id)
-        for batch in WatchInbox.batches(ids) {
-            if allActivity {
-                events += try await page(relay, filter.tag("h", batch), limit: 60)
-            } else {
-                events += try await WatchInbox.updates(channels: batch, owner: me) { remaining, cursor in
-                    let query = filter.tag("h", remaining).limit(120)
-                    return try await relay.completeQuery(cursor.map { query.before($0) } ?? query)
-                }
+        for batch in WatchInbox.batches(Array(allActivity ? direct : visible)) {
+            events += try await WatchInbox.updates(channels: batch, owner: me) { remaining, cursor in
+                let query = filter.tag("h", remaining).limit(120)
+                return try await relay.completeQuery(cursor.map { query.before($0) } ?? query)
             }
         }
         guard connection === relay, !Task.isCancelled else { throw CancellationError() }
-        let feed = WatchInbox.select(events, owner: me, channels: Set(directory.keys),
-                                     direct: Set(channels.filter(\.direct).map(\.id)), allActivity: allActivity)
+        let feed = WatchInbox.select(events, owner: me, channels: visible,
+                                     direct: direct, allActivity: allActivity)
         let authors = Array(Set(feed.map(\.pubkey)))
         guard !authors.isEmpty else { return [] }
         let profiles = await relay.query(Filter(kinds: [0]).authors(authors).limit(authors.count))

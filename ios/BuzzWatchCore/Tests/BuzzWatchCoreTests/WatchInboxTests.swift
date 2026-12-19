@@ -89,15 +89,15 @@ extension WatchInboxTests {
 extension WatchInboxTests {
     func testQuietPageRefillsAcrossSameSecondBoundary() async {
         let quiet = (0..<120).map { index -> NostrEvent in
-            var event = message(10, "busy")
+            var event = message(10, "busy", mention: true)
             event.id = String(format: "%03d", index)
             event.tags.append(["audience", "agents"])
             return event
         }
-        var dm = message(10, "dm")
+        var dm = message(10, "dm", mention: true)
         dm.id = "120"
         var reads = 0
-        let visible = await WatchInbox.visiblePage(limit: 120) { cursor in
+        let visible = await WatchInbox.mentions(owner: "me", channels: ["busy", "dm"], pageSize: 120) { cursor in
             reads += 1
             guard let cursor else { return quiet.reversed().map { $0 } }
             let request = Filter(kinds: WatchInbox.kinds).before(cursor)
@@ -111,13 +111,34 @@ extension WatchInboxTests {
 
     func testQuietRefillBound() async {
         var reads = 0
-        let visible = await WatchInbox.visiblePage(limit: 1) { _ in
+        let visible = await WatchInbox.mentions(owner: "me", channels: ["busy"], pageSize: 1) { _ in
             reads += 1
-            var event = message(Int64(10 - reads), "busy")
+            var event = message(Int64(101 - reads), "busy", mention: true)
             event.tags.append(["audience", "agents"])
             return [event]
         }
-        XCTAssertEqual(reads, 4)
+        XCTAssertEqual(reads, 100)
         XCTAssertTrue(visible.isEmpty)
+    }
+}
+
+extension WatchInboxTests {
+    func testActivityRefillsPastWorkflowOwnersAndInvisibleChannels() async {
+        let owners = (0..<60).map { index -> NostrEvent in
+            var event = message(Int64(180 - index), "joined")
+            event.tags += [["buzz:workflow", "true"], ["p", "me", "", "owner"]]
+            return event
+        }
+        let hidden = (0..<60).map { message(Int64(120 - $0), "outside", mention: true) }
+        let rows = await WatchInbox.mentions(owner: "me", channels: ["joined"]) { cursor in
+            switch cursor?.id {
+            case nil: return owners
+            case "121": return hidden
+            case "61": return [message(60, "joined", author: "me", mention: true),
+                               message(59, "joined", mention: true)]
+            default: XCTFail("Unexpected cursor"); return []
+            }
+        }
+        XCTAssertEqual(rows.map(\.id), ["59"])
     }
 }

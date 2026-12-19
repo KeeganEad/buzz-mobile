@@ -63,21 +63,23 @@ public enum WatchInbox {
         return Set(latest?.tags.compactMap { $0.count > 1 && $0[0] == "h" ? $0[1] : nil } ?? [])
     }
 
-    /// Refill quiet rows using the relay's composite cursor, including same-second ties.
-    public static func visiblePage(limit: Int, fetch: (NostrEvent?) async throws -> [NostrEvent]) async rethrows -> [NostrEvent] {
+    /// Count only eligible mentions, advancing the cursor over every raw page.
+    public static func mentions(owner: String, channels: Set<String>, pageSize: Int = 60,
+                                fetch: (NostrEvent?) async throws -> [NostrEvent]) async rethrows -> [NostrEvent] {
         var cursor: NostrEvent?
         var seen = Set<String>()
         var result: [NostrEvent] = []
-        for _ in 0..<4 {
+        guard !channels.isEmpty else { return [] }
+        for _ in 0..<100 {
             let batch = try await fetch(cursor)
             let page = batch.sorted {
                 $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
             }.filter { seen.insert($0.id).inserted }
-            result += page.filter { !$0.tags.contains(where: { $0.starts(with: ["audience", "agents"]) }) }
-            guard page.count >= limit, result.count < limit, let last = page.last else { break }
+            result += select(page, owner: owner, channels: channels, direct: [], allActivity: true)
+            guard batch.count >= pageSize, result.count < 30, let last = page.last else { break }
             cursor = last
         }
-        return Array(result.prefix(limit))
+        return Array(result.prefix(30))
     }
 
     /// Once a conversation has its latest incoming row, exclude it from subsequent reads.
