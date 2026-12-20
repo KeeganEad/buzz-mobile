@@ -159,6 +159,22 @@ void main() {
       expect((await handler.wake())['failure'], isNull);
     });
 
+    test('a failed first local claim follows a successful lookup', () async {
+      final relay = fixture.addCommunity();
+      relay.message(relay.dmChannel(), relay.person('Friend'), 'hello');
+      final store = FailingShownMessageStore(
+        fixture.openStore(),
+        relay.communityId,
+      );
+      final payload = await PushWakeChannelHandler(
+        PushWakeRunner((_) => fixture.wake(store: store)),
+      ).wake();
+      expect(payload['unshowable'], isTrue);
+      expect(payload['failure'], isNull);
+      expect(payload['unreported'], isFalse);
+      expect((await fixture.wake()).notifications.single.body, 'hello');
+    });
+
     test('reports a relay too busy to answer beside named ones', () async {
       final busy = fixture.addCommunity();
       busy.message(busy.dmChannel(), busy.person('Friend'), 'hello');

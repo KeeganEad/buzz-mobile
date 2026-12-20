@@ -157,6 +157,7 @@ class PushWakeResult {
     this.failedCommunityIds = const [],
     this.interrupted = false,
     this.unreported = false,
+    this.claimFailed = false,
     this.relayBusy = false,
     this.failure,
   });
@@ -177,6 +178,9 @@ class PushWakeResult {
   /// no later wake finds it, and the caller shows its generic notification
   /// beside any others. Unlike [incomplete], a retry can't recover it.
   final bool unreported;
+
+  /// Storage failed after a message was found. A later wake may retry it.
+  final bool claimFailed;
 
   /// Whether a relay turned away a community's read because it was busy
   /// (HTTP 503). That community's messages may be waiting even when other
@@ -363,6 +367,7 @@ Future<PushWakeResult> resolvePushWake({
       notifications: capPushWakeNotifications(run.notifications),
       failedCommunityIds: run.failed.toSet().toList()..sort(),
       unreported: unreported,
+      claimFailed: run.claimFailed,
       relayBusy: run.relayBusy,
       failure: run.pendingPages > 0 ? PushWakeFailure.timeout : run.failure,
     );
@@ -394,6 +399,7 @@ class _WakeRun {
   bool closed = false;
   bool relayBusy = false;
   int pendingPages = 0;
+  bool claimFailed = false;
   PushWakeFailure? failure;
 
   void noteFailure(Object error) {
@@ -752,6 +758,7 @@ Future<void> _resolveCommunity(
       try {
         won = await store.claim(community.id, event.id, createdAt);
       } on Object {
+        run.claimFailed = true;
         complete = false;
         break;
       } finally {

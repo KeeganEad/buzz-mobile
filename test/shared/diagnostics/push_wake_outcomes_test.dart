@@ -53,6 +53,11 @@ String _record({
   wake.duration.inMilliseconds,
 );
 
+class _EnabledDiagnostics extends RecordingDiagnostics {
+  @override
+  bool get reporting => true;
+}
+
 void main() {
   group('reading a record', () {
     for (final entry in _cases) {
@@ -156,7 +161,7 @@ void main() {
       );
       // The extension's atomic write leaves a temporary file before renaming.
       write('.0001797000000005-e.json.tmp', _record());
-      final reporter = RecordingDiagnostics();
+      final reporter = _EnabledDiagnostics();
 
       await countPushWakeOutcomes(
         directory,
@@ -188,7 +193,7 @@ void main() {
     });
 
     test('a folder not made yet counts nothing', () async {
-      final reporter = RecordingDiagnostics();
+      final reporter = _EnabledDiagnostics();
       await countPushWakeOutcomes(
         Directory('${directory.path}/missing'),
         reporter: reporter,
@@ -198,6 +203,30 @@ void main() {
     });
   });
 
+  testWidgets('disabled reporting leaves earlier records alone on resume', (
+    tester,
+  ) async {
+    var opened = false;
+    final container = ProviderContainer(
+      overrides: [
+        diagnosticReporterProvider.overrideWithValue(
+          const NoopDiagnosticReporter(),
+        ),
+        pushWakeOutcomesDirectoryProvider.overrideWithValue(() async {
+          opened = true;
+          return null;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(pushWakeOutcomeReportingProvider);
+    tester.binding
+      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(opened, isFalse);
+  });
+
   testWidgets('counts at start and on each return to the foreground', (
     tester,
   ) async {
@@ -205,7 +234,7 @@ void main() {
       () => Directory.systemTemp.createTemp('push-wakes'),
     ))!;
     addTearDown(() => directory.deleteSync(recursive: true));
-    final reporter = RecordingDiagnostics();
+    final reporter = _EnabledDiagnostics();
     final container = ProviderContainer(
       overrides: [
         diagnosticReporterProvider.overrideWithValue(reporter),
@@ -243,7 +272,7 @@ void main() {
 
   test('an unreadable folder is reported, not thrown', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
-    final reporter = RecordingDiagnostics();
+    final reporter = _EnabledDiagnostics();
     final container = ProviderContainer(
       overrides: [
         diagnosticReporterProvider.overrideWithValue(reporter),

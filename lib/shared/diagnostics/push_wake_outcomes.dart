@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -37,6 +38,7 @@ Future<Directory?> _outcomesDirectory() async {
 /// foreground, one pass at a time.
 final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
   final reporter = ref.watch(diagnosticReporterProvider);
+  if (!reporter.reporting) return;
   final directory = ref.watch(pushWakeOutcomesDirectoryProvider);
   Future<void>? running;
   void count() {
@@ -75,45 +77,59 @@ Future<void> countPushWakeOutcomes(
   DateTime Function() now = DateTime.now,
 }) async {
   if (!await directory.exists()) return;
-  final files = [
-    await for (final entry in directory.list())
-      if (entry is File && entry.path.endsWith('.json')) entry,
-  ]..sort((a, b) => a.path.compareTo(b.path));
-  for (final file in files) {
-    List<int>? bytes;
-    try {
-      bytes = await file.readAsBytes();
-      await file.delete();
-    } on PathNotFoundException {
-      // The extension dropped it as one of the oldest while this pass ran.
-      continue;
-    } on FileSystemException catch (error, stackTrace) {
-      // One file that can't be read or deleted leaves the rest counted. Not
-      // deleted, it isn't counted either, or the next pass would count it
-      // again.
-      reporter.reportError(
-        error,
-        stackTrace,
-        operation: DiagnosticOperation.storedData,
-      );
-      if (bytes == null) {
-        await file.delete().then<void>((_) {}, onError: (Object _) {});
-      }
-      continue;
+  final results = await _readOutcomes(directory.path, now());
+  var sent = 0;
+  for (final result in results) {
+    // Give foreground work a turn between small batches of SDK calls.
+    if (sent++ == 8) {
+      await Future<void>.delayed(Duration.zero);
+      sent = 1;
     }
-    try {
-      reporter.countPushWake(
-        parsePushWakeOutcome(utf8.decode(bytes), now: now()),
-      );
-    } on FormatException catch (error, stackTrace) {
-      reporter.reportError(
-        error,
-        stackTrace,
-        operation: DiagnosticOperation.storedData,
-      );
+    switch (result) {
+      case PushWakeCount wake:
+        reporter.countPushWake(wake);
+      case (Object error, StackTrace stack):
+        reporter.reportError(
+          error,
+          stack,
+          operation: DiagnosticOperation.storedData,
+        );
     }
   }
 }
+
+// Keep the reporter and its SDK state out of the isolate closure.
+Future<List<Object>> _readOutcomes(String path, DateTime now) =>
+    Isolate.run(() {
+      final files =
+          Directory(path)
+              .listSync(followLinks: false)
+              .whereType<File>()
+              .where((file) => file.path.endsWith('.json'))
+              .toList()
+            ..sort((a, b) => a.path.compareTo(b.path));
+      final results = <Object>[];
+      for (final file in files) {
+        try {
+          final bytes = file.readAsBytesSync();
+          file.deleteSync();
+          results.add(parsePushWakeOutcome(utf8.decode(bytes), now: now));
+        } on PathNotFoundException {
+          // The writer dropped an old record during this pass.
+          continue;
+        } on FileSystemException catch (error, stack) {
+          results.add((error, stack));
+          try {
+            file.deleteSync();
+          } on FileSystemException {
+            // A file still present may be retried. It hasn't been counted.
+          }
+        } on FormatException catch (error, stack) {
+          results.add((error, stack));
+        }
+      }
+      return results;
+    });
 
 /// The furthest a [DateTime] reaches from the epoch, in milliseconds.
 const _latestMillis = 8640000000000000;

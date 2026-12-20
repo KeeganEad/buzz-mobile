@@ -62,28 +62,16 @@ internal object PushWake {
     fun handle(context: Context) {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Handle a wake off the main thread" }
         val app = context.applicationContext
-        val receivedAt = System.currentTimeMillis()
-        val started = SystemClock.elapsedRealtime()
         val handled = Wake()
         main.post { begin(app, handled) }
         // The watchdog ends the run; the extra time covers only its own posting.
-        if (handled.done.await(WATCHDOG_MS + 2_000, TimeUnit.MILLISECONDS)) {
-            handled.outcome?.let {
-                WakeOutcomes.save(app.filesDir, receivedAt, handled.finishedAt - started, it)
-            }
-        }
+        handled.done.await(WATCHDOG_MS + 2_000, TimeUnit.MILLISECONDS)
     }
 
     private class Wake {
+        val receivedAt = System.currentTimeMillis()
+        val started = SystemClock.elapsedRealtime()
         val done = CountDownLatch(1)
-        var outcome: WakeOutcome? = null
-        var finishedAt = 0L
-
-        fun complete(result: WakeOutcome?, at: Long = SystemClock.elapsedRealtime()) {
-            outcome = result
-            finishedAt = at
-            done.countDown()
-        }
     }
 
     private fun begin(context: Context, handled: Wake) {
@@ -96,7 +84,7 @@ internal object PushWake {
         // leaves it out: the system log must not reveal the age decision.
         if (foreground || AgeRestriction.isRestricted || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             Log.i(TAG, "wake ignored foreground=$foreground")
-            handled.complete(null)
+            handled.done.countDown()
             return
         }
         val current = run
@@ -241,7 +229,7 @@ internal object PushWake {
             // generic card beside a named notification were posted.
             if (outcome != WakeOutcome.SHOWN) {
                 outcome = when {
-                    map["unreported"] == true -> WakeOutcome.UNSHOWABLE
+                    map["unreported"] == true || map["unshowable"] == true -> WakeOutcome.UNSHOWABLE
                     map["incomplete"] == true || map["relayBusy"] == true -> WakeOutcome.fallback(map)
                     else -> WakeOutcome.NOTHING
                 }
@@ -288,10 +276,17 @@ internal object PushWake {
                 !answered && why == "watchdog" -> WakeOutcome.EXPIRED
                 else -> outcome
             }
+            // Queue the decision while Firebase still keeps the process alive.
+            // Neither delivery nor the next callback waits for storage.
+            if (result != null && context.resources.getBoolean(R.bool.wake_reporting)) {
+                waiting.forEach {
+                    WakeOutcomes.enqueue(context, it.receivedAt, ended - it.started, result)
+                }
+            }
             engine?.destroy()
             engine = null
             run = null
-            waiting.forEach { it.complete(result, ended) }
+            waiting.forEach { it.done.countDown() }
             log("finished_$why")
         }
     }

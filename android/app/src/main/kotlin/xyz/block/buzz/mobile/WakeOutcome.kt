@@ -1,9 +1,13 @@
 package xyz.block.buzz.mobile
 
+import android.content.Context
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** Only fixed values cross into diagnostics, never the notification or a relay's error. */
 internal enum class WakeOutcome(
@@ -39,11 +43,18 @@ internal enum class WakeOutcome(
     }
 }
 
-/** Called on the waiting FCM worker. One writer at a time, even for joined wakes. */
+/** One writer per process. Overload loses samples without delaying notifications. */
 internal object WakeOutcomes {
     private const val LIMIT = 500
 
-    @Synchronized
+    private val writer = ThreadPoolExecutor(
+        0, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue(LIMIT), ThreadPoolExecutor.DiscardPolicy(),
+    )
+
+    fun enqueue(context: Context, receivedAt: Long, duration: Long, outcome: WakeOutcome) {
+        writer.execute { save(context.filesDir, receivedAt, duration, outcome) }
+    }
+
     fun save(files: File, receivedAt: Long, duration: Long, outcome: WakeOutcome) {
         try {
             val directory = File(files, "push-wake-outcomes")
