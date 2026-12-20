@@ -447,30 +447,23 @@ class _PageTransitions extends PageTransitionsTheme {
     Widget child,
   ) {
     final reduced = reduceMotionOf(context);
-    if (Theme.of(context).platform == TargetPlatform.android) {
-      // Keep the detector mounted until it receives cancel or commit. At
-      // zero progress, cancellation ends the gesture without another tick.
-      return ValueListenableBuilder<bool>(
-        valueListenable: route.navigator!.userGestureInProgressNotifier,
-        builder: (context, active, page) => reduced && !active
-            ? page!
-            : super.buildTransitions(
-                route,
-                context,
-                animation,
-                secondaryAnimation,
-                page!,
-              ),
-        child: child,
-      );
-    }
-    if (!reduced) {
-      return super.buildTransitions(
+    final android = Theme.of(context).platform == TargetPlatform.android;
+    if (android || !reduced) {
+      final transition = super.buildTransitions(
         route,
         context,
         animation,
         secondaryAnimation,
         child,
+      );
+      if (!android) return transition;
+      // Keep the detector mounted through cancel or commit, even at zero
+      // progress where cancellation causes no further animation tick.
+      // Cache the transition so a gesture on another route leaves it alone.
+      return ValueListenableBuilder<bool>(
+        valueListenable: route.navigator!.userGestureInProgressNotifier,
+        builder: (_, active, cached) => reduced && !active ? child : cached!,
+        child: transition,
       );
     }
     // Keep the iOS back gesture detector, but hold both pages in

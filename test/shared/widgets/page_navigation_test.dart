@@ -73,19 +73,35 @@ void main() {
     }),
   );
 
-  for (final action in ['cancel', 'cancel at edge', 'commit']) {
+  for (final action in [
+    'normal cancel',
+    'cancel',
+    'cancel at edge',
+    'commit',
+  ]) {
     testWidgets(
-      'taps work and the next swipe stays still after predictive Back ($action)',
+      action == 'normal cancel'
+          ? 'cancelling predictive Back leaves a fully covered page alone'
+          : 'taps work and the next swipe stays still after predictive Back ($action)',
       (tester) async {
         addTearDown(
           tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
         );
+        var rootBuilds = 0;
         String? tapped;
         Widget page(String name) => Scaffold(
           body: TextButton(onPressed: () => tapped = name, child: Text(name)),
         );
         await tester.pumpWidget(
-          MaterialApp(theme: AppTheme.light(), home: page('Root')),
+          MaterialApp(
+            theme: AppTheme.light(),
+            home: StatefulBuilder(
+              builder: (_, setState) {
+                rootBuilds++;
+                return page('Root');
+              },
+            ),
+          ),
         );
         final navigator = tester.state<NavigatorState>(find.byType(Navigator));
         navigator.push(MaterialPageRoute<void>(builder: (_) => page('Home')));
@@ -117,6 +133,13 @@ void main() {
         await back('startBackGesture', 0);
         await back('updateBackGestureProgress', 0.35);
         expect(navigator.userGestureInProgress, isTrue);
+        if (action == 'normal cancel') {
+          final beforeCancel = rootBuilds;
+          await back('cancelBackGesture');
+          await tester.pumpAndSettle();
+          expect(rootBuilds, beforeCancel);
+          return;
+        }
         tester.platformDispatcher.accessibilityFeaturesTestValue =
             const FakeAccessibilityFeatures(disableAnimations: true);
         await tester.pump();
