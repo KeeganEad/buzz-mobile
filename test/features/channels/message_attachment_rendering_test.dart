@@ -7,6 +7,7 @@ import 'package:buzz/features/channels/media_viewer_page.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/media_loading_placeholder.dart';
+import 'package:flutter/gestures.dart' show Drag;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,7 +75,7 @@ class _DelayedCache extends MediaDiskCache {
   }) => saved.future;
 }
 
-void _dataSaver(WidgetTester tester, bool Function() on) {
+void _dataSaver(WidgetTester tester, FutureOr<bool> Function() on) {
   const channel = MethodChannel('buzz/data_saver');
   final messenger = tester.binding.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (_) async => on());
@@ -437,7 +438,10 @@ void main() {
   testWidgets('a jump across the gallery preloads only the photo it lands '
       'on', (tester) async {
     var saver = false;
-    _dataSaver(tester, () => saver);
+    final permission = Completer<bool>();
+    var checks = 0;
+    _dataSaver(tester, () => ++checks == 2 ? permission.future : saver);
+    final first = Completer<void>();
     final urls = [
       for (final hash in ['a1', 'b2', 'c3', 'd4'])
         '$_base/media/${hash * 32}.png',
@@ -448,6 +452,7 @@ void main() {
     final requests = <String>[];
     final client = MockClient((request) async {
       requests.add(request.url.toString());
+      if (request.url.toString() == urls.first) await first.future;
       if (request.url.path.endsWith('.large.webp')) await large.future;
       return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
     });
@@ -477,18 +482,63 @@ void main() {
         ),
       ),
     );
-    Future<void> jump(int index) async {
-      await tester.tap(find.byKey(ValueKey('page-indicator-dot-$index')));
-      await tester.pumpAndSettle();
-      await _waitForImages(tester);
-      await tester.pumpAndSettle();
+    Iterable<String> originals() => requests.where(urls.contains);
+    // A painted preview can still be hashing its bytes in another isolate.
+    Future<void> waitFor(bool Function() ready, String event) async {
+      for (var i = 0; i < 200; i++) {
+        if (ready()) return;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      fail('Missing $event after $checks checks and $requests');
     }
 
-    Iterable<String> originals() => requests.where(urls.contains);
-    await _waitForImages(tester);
+    Future<void> jump(int index) async {
+      final before = checks;
+      await tester.tap(find.byKey(ValueKey('page-indicator-dot-$index')));
+      await tester.pumpAndSettle();
+      await waitFor(() => checks > before, 'settled check for $index');
+      await tester.pumpAndSettle();
+      expect(checks, before + 1);
+    }
+
+    await waitFor(() => originals().contains(urls.first), 'first original');
+    expect(originals(), [urls.first]);
+    final pages = find.byType(PageView);
+    final pager = tester.widget<PageView>(pages).controller!;
+    Drag partialDrag(double dx) {
+      final drag = pager.position.drag(DragStartDetails(), () {});
+      drag.update(
+        DragUpdateDetails(
+          globalPosition: Offset.zero,
+          delta: Offset(dx, 0),
+          primaryDelta: dx,
+        ),
+      );
+      expect(pager.page, isNot(pager.page!.roundToDouble()));
+      return drag;
+    }
+
+    // A snap-back keeps the slow first transfer.
+    final swipe = partialDrag(-40);
+    swipe.end(DragEndDetails(primaryVelocity: 0));
     await tester.pumpAndSettle();
     expect(originals(), [urls.first]);
+    expect(checks, 1);
+    first.complete();
+
+    // A permission answer from before the drag cannot start a download.
     await jump(3);
+    final drag = partialDrag(40);
+    permission.complete(false);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(originals(), [urls.first]);
+    drag.end(DragEndDetails(primaryVelocity: 0));
+    await tester.pumpAndSettle();
+    expect(checks, 3);
+    await waitFor(() => originals().contains(urls.last), 'last original');
     expect(originals(), [urls.first, urls.last]);
 
     await jump(2);

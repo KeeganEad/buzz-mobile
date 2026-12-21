@@ -280,6 +280,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
     final previewReady = useRef<int?>(null);
     final pendingPinch = useRef(false);
     final warming = useRef<Completer<void>?>(null);
+    final hasReader = useRef(false);
     final requested = useState<int?>(null);
     // False while the pager moves, so photos passed on the way to another
     // don't preload.
@@ -346,6 +347,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
     void cancelWarmup() {
       warming.value?.complete();
       warming.value = null;
+      hasReader.value = false;
     }
 
     void onPageChanged(int index) {
@@ -421,6 +423,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
             fullResolution: true,
           );
           if (!photo.refreshingVariant) {
+            hasReader.value = true;
             photo.loadEncodedBytes(cancel: cancel.future).ignore();
           }
         }),
@@ -668,7 +671,9 @@ class MediaImageViewerPage extends HookConsumerWidget {
                       if (notification.depth != 0) return false;
                       if (notification is ScrollStartNotification) {
                         pageSettled.value = false;
-                        cancelWarmup();
+                        // Invalidate a pending permission check. An active
+                        // reader stays until the page changes or closes.
+                        if (!hasReader.value) cancelWarmup();
                       } else if (notification is ScrollEndNotification) {
                         pageSettled.value = true;
                         warmOriginal();
@@ -828,7 +833,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                     currentIndex: currentIndex.value,
                     onSelect: (index) {
                       if (index == currentIndex.value) return;
-                      cancelWarmup();
+                      if (!hasReader.value) cancelWarmup();
                       if (MediaQuery.disableAnimationsOf(context)) {
                         pageController.jumpToPage(index);
                         return;
