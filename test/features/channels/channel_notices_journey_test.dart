@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -288,8 +289,7 @@ void main() {
     });
   }
 
-  testWidgets('scrolling back recovers notices after a failed read and '
-      'interleaves them with older messages', (tester) async {
+  Future<void> scrollBack(WidgetTester tester, {required bool dialog}) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     tester.view.physicalSize = const Size(390, 844);
@@ -298,9 +298,11 @@ void main() {
     final relay = FakeRelay();
     final notice = _notice(relay, 75, 'Older topic');
     relay.seed([for (var i = 1; i <= 151; i++) _message(relay, i), notice]);
-    relay.failQuery(
-      (filter) => (filter['kinds'] as List).singleOrNull == 40099,
-    );
+    if (!dialog) {
+      relay.failQuery(
+        (filter) => (filter['kinds'] as List).singleOrNull == 40099,
+      );
+    }
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -330,6 +332,31 @@ void main() {
     expect(find.text('Message 151'), findsOneWidget);
     expect(find.textContaining('Older topic'), findsNothing);
 
+    final context = tester.element(find.byType(ChannelDetailPage));
+    final container = ProviderScope.containerOf(context, listen: false);
+    final provider = channelMessagesProvider(_channelId);
+    expect(_noticeReads(relay), hasLength(1));
+    if (dialog) {
+      // The video loading dialog can come and go between two builds.
+      final navigator = Navigator.of(context);
+      final loading = DialogRoute<void>(
+        context: context,
+        builder: (_) => const AlertDialog(content: Text('Loading video…')),
+      );
+      final older = container.read(provider.notifier).fetchOlder();
+      unawaited(navigator.push(loading));
+      await tester.idle();
+      expect(await older, isTrue);
+      expect(
+        container.read(provider).requireValue.map((e) => e.content),
+        contains('Message 75'),
+      );
+      expect(_noticeReads(relay), hasLength(1));
+      navigator.removeRoute(loading);
+      await tester.pumpAndSettle();
+      expect(_noticeReads(relay), hasLength(2));
+    }
+
     // Drive the actual timeline's older-page trigger with scroll gestures.
     for (
       var i = 0;
@@ -340,19 +367,24 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(find.textContaining('Older topic'), findsOneWidget);
-    final container = ProviderScope.containerOf(
-      tester.element(find.byType(ChannelDetailPage)),
-    );
-    final events = container
-        .read(channelMessagesProvider(_channelId))
-        .requireValue;
+    final events = container.read(provider).requireValue;
     final position = events.indexWhere((event) => event.id == notice.id);
     expect(position, greaterThan(0));
     expect(events[position - 1].createdAt, lessThanOrEqualTo(75));
     expect(events[position + 1].createdAt, greaterThanOrEqualTo(75));
     expect(events.where((event) => event.id == notice.id), hasLength(1));
     expect(_noticeReads(relay).map((filter) => filter['since']), contains(52));
-  });
+  }
+
+  testWidgets(
+    'scrolling back recovers notices after a failed read and '
+    'interleaves them with older messages',
+    (tester) => scrollBack(tester, dialog: false),
+  );
+  testWidgets(
+    'scrolling back shows older notices after a dialog closes between frames',
+    (tester) => scrollBack(tester, dialog: true),
+  );
 }
 
 class _Resumed extends AppLifecycleNotifier {

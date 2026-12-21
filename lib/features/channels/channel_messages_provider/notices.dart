@@ -133,10 +133,18 @@ extension _ChannelNotices on ChannelMessagesNotifier {
     // Pause at each request boundary, including between auxiliary pages.
     // A warm return continues the same read. Detach and disposal retire it.
     Future<List<NostrEvent>> query(List<NostrFilter> filters) async {
+      bool visible() => _visibleTimelines.any((current) => current());
       while (_isCurrentInit(initVersion) &&
-          (!_hasListeners ||
-              (expanding && !_visibleTimelines.any((visible) => visible())))) {
-        await (_noticeWait ??= Completer<void>()).future;
+          (!_hasListeners || (expanding && !visible()))) {
+        final wait = _noticeWait ??= Completer<void>();
+        // A dialog can open and close between builds, leaving the same
+        // timeline registered. Recheck once after the routes settle.
+        if (_hasListeners && _visibleTimelines.isNotEmpty) {
+          SchedulerBinding.instance.addPostFrameCallback((_) {
+            if (_noticeWait == wait && visible()) _wakeNoticeReader();
+          });
+        }
+        await wait.future;
       }
       if (!_isCurrentInit(initVersion)) throw _RetiredWindow();
       return _summarySession.queryRelay(filters);
