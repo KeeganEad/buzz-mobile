@@ -31,9 +31,11 @@ val reportingDestination = dartDefines.split(',').mapNotNull { encoded ->
 }.lastOrNull().orEmpty()
 val wakeReporting = runCatching {
     val uri = URI(reportingDestination)
+    // Dart normalizes final dot segments to a path without a project ID.
+    val project = uri.rawPath.orEmpty().substringAfterLast('/').replace("%2e", ".", ignoreCase = true)
     uri.scheme in setOf("https", "http") && !uri.host.isNullOrEmpty() &&
         uri.rawUserInfo.orEmpty().substringBefore(':').isNotEmpty() &&
-        uri.rawPath.orEmpty().substringAfterLast('/').isNotEmpty()
+        project !in setOf("", ".", "..")
 }.getOrDefault(false)
 val pushGatewayDefinePrefix = "BUZZ_PUSH_GATEWAY_URL="
 val pushGatewayOrigins =

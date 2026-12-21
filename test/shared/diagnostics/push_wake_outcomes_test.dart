@@ -147,50 +147,78 @@ void main() {
     void write(String name, String text) =>
         File('${directory.path}/$name').writeAsStringSync(text);
 
-    test('counts each record oldest first, then deletes it', () async {
-      write('0001797000000002-b.json', _record(reason: 'expired'));
-      write('0001797000000001-a.json', _record(outcome: 'shown', reason: null));
-      write('0001797000000003-c.json', 'half a reco');
-      // Not text at all: it must not hold up the newer records.
-      File(
-        '${directory.path}/0001797000000003-cc.json',
-      ).writeAsBytesSync([0xff, 0xfe, 0x7b]);
-      write(
-        '0001797000000004-d.json',
-        _record(reason: 'relayFailed', failure: 'authRefused'),
+    for (final (platform, drain) in [
+      ('iOS', countPushWakeOutcomes),
+      ('Android', countAndroidPushWakeOutcomes),
+    ]) {
+      test(
+        '$platform counts each record oldest first, then deletes it',
+        () async {
+          write('0001797000000002-b.json', _record(reason: 'expired'));
+          write(
+            '0001797000000001-a.json',
+            _record(outcome: 'shown', reason: null),
+          );
+          write('0001797000000003-c.json', 'half a reco');
+          // Not text at all: it must not hold up the newer records.
+          File(
+            '${directory.path}/0001797000000003-cc.json',
+          ).writeAsBytesSync([0xff, 0xfe, 0x7b]);
+          write(
+            '0001797000000004-d.json',
+            _record(reason: 'relayFailed', failure: 'authRefused'),
+          );
+          // The extension's atomic write leaves a temporary file before renaming.
+          write('.0001797000000005-e.json.tmp', _record());
+          final reporter = _EnabledDiagnostics();
+
+          await drain(
+            directory,
+            reporter: reporter,
+            now: () {
+              if (platform == 'iOS' && reporter.wakes.isEmpty) {
+                expect(
+                  File(
+                    '${directory.path}/0001797000000001-a.json',
+                  ).existsSync(),
+                  isFalse,
+                );
+                expect(
+                  File(
+                    '${directory.path}/0001797000000002-b.json',
+                  ).existsSync(),
+                  isTrue,
+                );
+              }
+              return _receivedAt;
+            },
+          );
+
+          expect(reporter.wakes.map((wake) => _summary(wake).$1), [
+            'shown',
+            'generic',
+            'generic',
+          ]);
+          expect(reporter.wakes.map((wake) => wake.reason), [
+            null,
+            PushWakeReason.expired,
+            PushWakeReason.relayFailed,
+          ]);
+          expect(reporter.errors, [
+            (FormatException, DiagnosticOperation.storedData),
+            (FormatException, DiagnosticOperation.storedData),
+          ]);
+          expect(
+            directory.listSync().map((entry) => entry.uri.pathSegments.last),
+            ['.0001797000000005-e.json.tmp'],
+          );
+
+          reporter.wakes.clear();
+          await drain(directory, reporter: reporter);
+          expect(reporter.wakes, isEmpty);
+        },
       );
-      // The extension's atomic write leaves a temporary file before renaming.
-      write('.0001797000000005-e.json.tmp', _record());
-      final reporter = _EnabledDiagnostics();
-
-      await countPushWakeOutcomes(
-        directory,
-        reporter: reporter,
-        now: () => _receivedAt,
-      );
-
-      expect(reporter.wakes.map((wake) => _summary(wake).$1), [
-        'shown',
-        'generic',
-        'generic',
-      ]);
-      expect(reporter.wakes.map((wake) => wake.reason), [
-        null,
-        PushWakeReason.expired,
-        PushWakeReason.relayFailed,
-      ]);
-      expect(reporter.errors, [
-        (FormatException, DiagnosticOperation.storedData),
-        (FormatException, DiagnosticOperation.storedData),
-      ]);
-      expect(directory.listSync().map((entry) => entry.uri.pathSegments.last), [
-        '.0001797000000005-e.json.tmp',
-      ]);
-
-      reporter.wakes.clear();
-      await countPushWakeOutcomes(directory, reporter: reporter);
-      expect(reporter.wakes, isEmpty);
-    });
+    }
 
     test('a folder not made yet counts nothing', () async {
       final reporter = _EnabledDiagnostics();
@@ -203,29 +231,32 @@ void main() {
     });
   });
 
-  testWidgets('disabled reporting leaves earlier records alone on resume', (
-    tester,
-  ) async {
-    var opened = false;
-    final container = ProviderContainer(
-      overrides: [
-        diagnosticReporterProvider.overrideWithValue(
-          const NoopDiagnosticReporter(),
-        ),
-        pushWakeOutcomesDirectoryProvider.overrideWithValue(() async {
-          opened = true;
-          return null;
-        }),
-      ],
-    );
-    addTearDown(container.dispose);
-    container.read(pushWakeOutcomeReportingProvider);
-    tester.binding
-      ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
-      ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
-    expect(opened, isFalse);
-  });
+  for (final android in [true, false]) {
+    testWidgets('disabled reporting on ${android ? "Android" : "iOS"}', (
+      tester,
+    ) async {
+      var opened = false;
+      final container = ProviderContainer(
+        overrides: [
+          androidWakeReportingProvider.overrideWithValue(android),
+          diagnosticReporterProvider.overrideWithValue(
+            const NoopDiagnosticReporter(),
+          ),
+          pushWakeOutcomesDirectoryProvider.overrideWithValue(() async {
+            opened = true;
+            return null;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(pushWakeOutcomeReportingProvider);
+      tester.binding
+        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(opened, !android);
+    });
+  }
 
   testWidgets('counts at start and on each return to the foreground', (
     tester,

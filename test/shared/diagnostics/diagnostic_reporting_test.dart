@@ -664,6 +664,8 @@ void main() {
     ('a destination the SDK cannot parse', 'https://key@example.org'),
     ('a destination without a public key', 'https://example.org/1'),
     ('a destination without an HTTP host', 'ftp://key@example.org/1'),
+    ('a final dot segment', 'https://key@example.org/foo/.'),
+    ('an encoded parent segment', 'https://key@example.org/foo/%2E%2e'),
     ('a destination with an uppercase scheme', 'HTTPS://key@example.org/1'),
   ]) {
     test('a build with $name starts without the SDK', () async {

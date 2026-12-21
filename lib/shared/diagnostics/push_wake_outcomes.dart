@@ -34,11 +34,18 @@ Future<Directory?> _outcomesDirectory() async {
   return path == null ? null : Directory(path);
 }
 
+final androidWakeReportingProvider = Provider<bool>(
+  (ref) => Platform.isAndroid,
+);
+
 /// Counts the saved outcomes at startup and on each return to the
 /// foreground, one pass at a time.
 final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
   final reporter = ref.watch(diagnosticReporterProvider);
-  if (!reporter.reporting) return;
+  // The iOS extension always writes records, even in builds without reporting.
+  final android = ref.watch(androidWakeReportingProvider);
+  if (android && !reporter.reporting) return;
+  final drain = android ? countAndroidPushWakeOutcomes : countPushWakeOutcomes;
   final directory = ref.watch(pushWakeOutcomesDirectoryProvider);
   Future<void>? running;
   void count() {
@@ -47,7 +54,7 @@ final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
     running = () async {
       try {
         if (await directory() case final found?) {
-          await countPushWakeOutcomes(found, reporter: reporter);
+          await drain(found, reporter: reporter);
         }
       } on Object catch (error, stackTrace) {
         // The folder itself is unreadable; reporting must not reach the app.
@@ -72,6 +79,53 @@ final pushWakeOutcomeReportingProvider = Provider<void>((ref) {
 /// that can't be read as an outcome is reported as unreadable saved data and
 /// deleted too, and the pass goes on to the next file.
 Future<void> countPushWakeOutcomes(
+  Directory directory, {
+  required DiagnosticReporter reporter,
+  DateTime Function() now = DateTime.now,
+}) async {
+  if (!await directory.exists()) return;
+  final files = [
+    await for (final entry in directory.list())
+      if (entry is File && entry.path.endsWith('.json')) entry,
+  ]..sort((a, b) => a.path.compareTo(b.path));
+  for (final file in files) {
+    List<int>? bytes;
+    try {
+      bytes = await file.readAsBytes();
+      await file.delete();
+    } on PathNotFoundException {
+      // The extension dropped it as one of the oldest while this pass ran.
+      continue;
+    } on FileSystemException catch (error, stackTrace) {
+      // One file that can't be read or deleted leaves the rest counted. Not
+      // deleted, it isn't counted either, or the next pass would count it
+      // again.
+      reporter.reportError(
+        error,
+        stackTrace,
+        operation: DiagnosticOperation.storedData,
+      );
+      if (bytes == null) {
+        await file.delete().then<void>((_) {}, onError: (Object _) {});
+      }
+      continue;
+    }
+    try {
+      reporter.countPushWake(
+        parsePushWakeOutcome(utf8.decode(bytes), now: now()),
+      );
+    } on FormatException catch (error, stackTrace) {
+      reporter.reportError(
+        error,
+        stackTrace,
+        operation: DiagnosticOperation.storedData,
+      );
+    }
+  }
+}
+
+/// Android processes the folder off the UI isolate, then reports in batches.
+Future<void> countAndroidPushWakeOutcomes(
   Directory directory, {
   required DiagnosticReporter reporter,
   DateTime Function() now = DateTime.now,
