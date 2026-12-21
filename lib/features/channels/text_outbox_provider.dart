@@ -73,59 +73,46 @@ final textOutboxMessagesProvider = FutureProvider.autoDispose
       return ref.read(textOutboxStoreProvider).list(scope);
     });
 
-/// A saved community's signer, read without deriving a key: the pubkey saved
-/// with it, or, for an older one saved without, the session's own cached
-/// pubkey when it is the community the session signs in to. Any other
-/// membership saved without a pubkey has no cached signer to read.
-String? _signerOf(ProviderContainer container, Community community) {
-  final saved = community.pubkey?.toLowerCase();
-  if (saved != null && saved.isNotEmpty) return saved;
-  final nsec = community.nsec;
-  if (nsec == null || nsec != container.read(relayConfigProvider).nsec) {
+/// In-memory proof of the membership at submit. Only [scope] goes to disk.
+/// A saved public key may be absent or stale after a credential change.
+final class SendMembership {
+  SendMembership._(this.scope, this._nsec);
+
+  final TextOutboxScope scope;
+  final String _nsec;
+
+  static SendMembership? capture(ProviderContainer container) {
+    final config = container.read(relayConfigProvider);
+    final nsec = config.nsec?.trim();
+    if (nsec == null || nsec.isEmpty) return null;
+    // During a lease refresh the session can still have its original signer.
+    final scope =
+        container.read(textOutboxScopeProvider) ??
+        _membershipScope(
+          active: container.read(activeCommunityProvider).value,
+          config: config,
+          pubkey: container.read(myPubkeyProvider),
+          communities: () => container.read(communityListProvider).value,
+        );
+    return scope == null ? null : SendMembership._(scope, nsec);
+  }
+
+  Community? savedCommunity(ProviderContainer container) {
+    final communities = container.read(communityListProvider).value;
+    for (final community in communities ?? const <Community>[]) {
+      if (community.id == scope.communityId &&
+          !community.accountSyncRemoved &&
+          community.nsec?.trim() == _nsec) {
+        return community;
+      }
+    }
     return null;
   }
-  return container.read(myPubkeyProvider)?.toLowerCase();
-}
-
-/// The scope a send is made under: the one shown, or, while a reload in place
-/// leaves none, the active community the session is on, with its signer.
-/// There is none while the session is on another relay, so nothing binds a
-/// send to a community it isn't sent to.
-TextOutboxScope? outboxScopeForSubmit(ProviderContainer container) {
-  final shown = container.read(textOutboxScopeProvider);
-  if (shown != null) return shown;
-  // The session's cached pubkey, which belongs to the active community once
-  // the config check passes.
-  return _membershipScope(
-    active: container.read(activeCommunityProvider).value,
-    config: container.read(relayConfigProvider),
-    pubkey: container.read(myPubkeyProvider),
-    communities: () => container.read(communityListProvider).value,
-  );
-}
-
-/// The saved community [scope] belongs to, if it and its signer are still on
-/// this device. A removal or sign-out is deliberate and leaves nothing, so
-/// a scope that no longer names one has no row to wait in.
-Community? savedCommunityForScope(
-  ProviderContainer container,
-  TextOutboxScope scope,
-) {
-  final communities = container.read(communityListProvider).value;
-  for (final community in communities ?? const <Community>[]) {
-    if (community.id != scope.communityId || community.accountSyncRemoved) {
-      continue;
-    }
-    if (_signerOf(container, community) == scope.pubkey.toLowerCase()) {
-      return community;
-    }
-  }
-  return null;
 }
 
 /// Enqueues the settled composer payload and checks that it still belongs to
 /// the active community. A local write failure propagates to the composer.
-/// A [failed] row is decided from the saved memberships, with no wait: while
+/// A refused row is decided from the saved memberships, with no wait: while
 /// that community and signer are still saved, it is written under the scope it
 /// was sent under, even when another community or account is shown (or none,
 /// during a reload in place), and waits there until the person returns.
@@ -146,13 +133,14 @@ final queueConversationTextProvider = Provider(
         bool personal = false,
         String? implicitSoloAgent,
         NostrEvent? possiblySent,
-        bool failed = false,
+        SendMembership? refusal,
         List<String>? sentDmPartners,
       }) async {
         if (scope == null ||
-            ref.read(textOutboxScopeProvider) != scope &&
-                !(failed &&
-                    savedCommunityForScope(ref.container, scope) != null)) {
+            (refusal == null
+                ? ref.read(textOutboxScopeProvider) != scope
+                : refusal.scope != scope ||
+                      refusal.savedCommunity(ref.container) == null)) {
           throw ActiveCommunityChangedError('Queued send changed communities.');
         }
         // A possibly delivered event is republished as signed, so its row
@@ -226,7 +214,7 @@ final queueConversationTextProvider = Provider(
                         ],
                 ),
                 possiblySent: possiblySent,
-                failed: failed,
+                failed: refusal != null,
               );
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');
@@ -235,7 +223,7 @@ final queueConversationTextProvider = Provider(
           );
         }
         // A removal that landed during the write leaves nothing on disk.
-        if (failed && savedCommunityForScope(ref.container, scope) == null) {
+        if (refusal != null && refusal.savedCommunity(ref.container) == null) {
           await ref
               .read(textOutboxStoreProvider)
               .discard(scope, id)

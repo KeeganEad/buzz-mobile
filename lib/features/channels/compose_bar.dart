@@ -63,7 +63,6 @@ import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/share/pending_share.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
-import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'camera_capture_cleanup.dart';
 import 'channel.dart';
@@ -122,7 +121,7 @@ part 'compose_bar/message_edit_sheet.dart';
 
 /// Callback used by channels and threads to submit composer content.
 /// Commits the resolved text and tags before the composer clears its draft.
-/// A [failed] send is saved as "Not sent", waiting for the person to retry,
+/// A send with a [refusal] is saved as "Not sent", waiting for the person to retry,
 /// copy or discard it.
 typedef ComposeBarOnQueueText =
     Future<void> Function(
@@ -132,9 +131,8 @@ typedef ComposeBarOnQueueText =
       List<String> recipients,
       List<List<String>> tags, {
       NostrEvent? possiblySent,
-      bool failed,
       List<String>? dmPartners,
-      TextOutboxScope? sentScope,
+      SendMembership? refusal,
     });
 
 typedef ComposeBarOnSend =

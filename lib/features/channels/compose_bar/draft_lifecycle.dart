@@ -44,7 +44,9 @@ Future<void> _sendTextOnlyDraft({
   List<String>? sentDmPartners;
   final queueAtSubmit = onQueueText;
   // The membership this send was made under, which a refused copy stays with.
-  final scopeAtSubmit = outboxScopeForSubmit(container);
+  final membership = onQueueText == null
+      ? null
+      : SendMembership.capture(container);
   String? savedElsewhere;
 
   bool draftChanged() =>
@@ -92,6 +94,7 @@ Future<void> _sendTextOnlyDraft({
     final queue = queueAtSubmit;
     final tags = sentTags;
     if (queue == null ||
+        membership == null ||
         tags == null ||
         // The text is already kept where the send left it when the send never
         // cleared it and the editor, or for a composer that is gone the saved
@@ -106,19 +109,15 @@ Future<void> _sendTextOnlyDraft({
         payload.content,
         outgoing.pubkeys,
         tags,
-        failed: true,
         dmPartners: sentDmPartners,
-        sentScope: scopeAtSubmit,
+        refusal: membership,
       );
       // Saved under the community it was sent in, which is no longer the one
       // shown, so the person is told where to find it. With none shown, a
       // community is reloading in place and the row appears once it is back.
       final shown = container.read(textOutboxScopeProvider);
-      if (scopeAtSubmit != null && shown != null && shown != scopeAtSubmit) {
-        final name = savedCommunityForScope(
-          container,
-          scopeAtSubmit,
-        )?.name.trim();
+      if (shown != null && shown != membership.scope) {
+        final name = membership.savedCommunity(container)?.name.trim();
         savedElsewhere = name == null || name.isEmpty ? 'that community' : name;
       }
     } catch (storageError) {
@@ -159,7 +158,7 @@ Future<void> _sendTextOnlyDraft({
     }
     // With an outbox but no identity to bind the send to, a refusal couldn't
     // keep the text behind a newer draft, so keep it in the composer.
-    if (onQueueText != null && scopeAtSubmit == null) {
+    if (onQueueText != null && membership == null) {
       messenger?.showFeedbackSnackBar(
         const SnackBar(content: Text('Not sent. Try again in a moment.')),
         kind: ToastKind.error,

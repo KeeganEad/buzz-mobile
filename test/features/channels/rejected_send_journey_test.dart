@@ -320,6 +320,7 @@ class _Chat {
     String text,
     String reason, {
     Future<void> Function()? meanwhile,
+    Future<void> Function()? duringWrite,
     Future<void> Function()? afterAnswer,
     Finder? report,
   }) async {
@@ -338,7 +339,24 @@ class _Chat {
     await tester.pump();
     expect(draft(), isEmpty, reason: 'the send cleared the composer');
     await meanwhile?.call();
+    final writing = Completer<void>();
+    final release = Completer<void>();
+    if (duringWrite != null) {
+      beforeDiskAccess = () {
+        beforeDiskAccess = null;
+        writing.complete();
+        return release.future;
+      };
+    }
     answer.complete();
+    if (duringWrite != null) {
+      await waitFor(() => writing.isCompleted, 'the refusal write');
+      try {
+        await duringWrite();
+      } finally {
+        release.complete();
+      }
+    }
     await afterAnswer?.call();
     // The composer reports the outcome once it has kept or saved the text.
     await waitFor(() => shown(find.byType(SnackBar)), 'the failure report');
@@ -486,8 +504,6 @@ void main() {
     // still names the community and signer, so the refusal is saved at once,
     // once, for the same account, under the usual report, as the row shows
     // up once the scope is back.
-    final writing = Completer<void>();
-    final disk = Completer<void>();
     final ack = chat.relay.holdOk();
     final echo = chat.relay.holdEcho();
     await chat.sendRefused(
@@ -497,20 +513,15 @@ void main() {
         await chat.typeNext('newer');
         chat.setScope(null);
         await tester.pump();
-        chat.beforeDiskAccess = () {
-          chat.beforeDiskAccess = null;
-          writing.complete();
-          return disk.future;
-        };
       },
-      afterAnswer: () async {
-        await chat.waitFor(() => writing.isCompleted, 'the refused write');
+      duringWrite: () async {
         expect(find.byType(SnackBar), findsNothing);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pump();
         expect(chat.published(), contains('newer'));
         await chat.typeNext('third draft');
-        disk.complete();
+      },
+      afterAnswer: () async {
         await chat.waitFor(
           () => chat.shown(find.byType(SnackBar)),
           'the refusal save to finish',
@@ -535,22 +546,31 @@ void main() {
     expect(chat.draft(), 'third draft');
     expect(chat.published().where((c) => c == 'sixth'), hasLength(1));
 
-    // Another community is shown when it is refused. The message stays with
-    // the one it was written in, which keeps it under Not sent, and the
-    // report says where to find it. Nothing is saved to the one shown now.
-    final other = (communityId: 'other-community', pubkey: 'b' * 64);
-    // The saved pubkey is what names the signer: this membership's key would
-    // derive another one, which no check here derives.
-    chat.communities.set([
-      chat.saved(nostr.Keys.generate().nsec, pubkey: chat.relay.pubkey),
-    ]);
+    // An older membership has no saved public key. Switch signers after
+    // its refusal enters the store but before the write completes.
+    final stranger = nostr.Keys.generate();
+    final other = (communityId: 'other-community', pubkey: stranger.public);
+    final original = chat.saved(chat.relay.keys.nsec);
+    final next = chat.saved(stranger.nsec, id: other.communityId);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp)),
+    );
+    chat.communities.set([original, next]);
     await chat.sendRefused(
       'seventh',
       'restricted: not allowed here',
       meanwhile: () async {
         await chat.typeNext('newest');
+      },
+      duringWrite: () async {
+        await chat.leave();
+        chat.communities.set([next, original]);
+        container
+            .read(relayConfigProvider.notifier)
+            .update(baseUrl: next.relayUrl, nsec: next.nsec);
         chat.setScope(other);
         await tester.pump();
+        expect(container.read(myPubkeyProvider), other.pubkey);
       },
       report: find.text('Not sent. Saved to Not sent in Example Org.'),
     );
@@ -559,8 +579,29 @@ void main() {
       hasLength(1),
     );
     expect(await chat.savedTexts(other), isEmpty);
+
+    container
+        .read(relayConfigProvider.notifier)
+        .update(baseUrl: original.relayUrl, nsec: original.nsec);
+    chat.communities.set([original]);
+    chat.setScope(chat.original);
+    await chat.open();
+
+    // A different scope can also be showing before recovery starts.
+    await chat.sendRefused(
+      'already switched',
+      'restricted: not allowed here',
+      meanwhile: () async {
+        await chat.typeNext('newest');
+        chat.setScope(other);
+        await tester.pump();
+      },
+      report: find.text('Not sent. Saved to Not sent in Example Org.'),
+    );
+    expect(await chat.savedTexts(chat.original), contains('already switched'));
+    expect(await chat.savedTexts(other), isEmpty);
     expect(find.text('Not sent'), findsNothing);
-    expect(find.text('seventh'), findsNothing);
+    expect(find.text('already switched'), findsNothing);
 
     // Removing the community leaves nothing, so a message whose community is
     // gone when it is refused is dropped.
@@ -581,13 +622,16 @@ void main() {
     // The same for a community kept under another signer.
     chat.setScope(chat.original);
     await tester.pump();
-    final stranger = nostr.Keys.generate();
-    chat.communities.set([chat.saved(stranger.nsec, pubkey: stranger.public)]);
+    chat.communities.set([original]);
     await chat.sendRefused(
       'ninth',
       'restricted: not allowed here',
       meanwhile: () async {
         await chat.typeNext('newest');
+        // A stale public key must not hide a changed signing credential.
+        chat.communities.set([
+          chat.saved(stranger.nsec, pubkey: chat.relay.pubkey),
+        ]);
         chat.setScope(other);
         await tester.pump();
       },
@@ -626,7 +670,7 @@ void main() {
       'eleventh',
       'restricted: not allowed here',
       meanwhile: () => chat.typeNext('newest'),
-      afterAnswer: () async => chat.communities.set(const []),
+      duringWrite: () async => chat.communities.set(const []),
       report: find.textContaining('changed communities'),
     );
     for (final account in [other, chat.original]) {

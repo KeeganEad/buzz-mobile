@@ -1721,9 +1721,8 @@ void main() {
                   _,
                   _, {
                   possiblySent,
-                  bool failed = false,
                   List<String>? dmPartners,
-                  TextOutboxScope? sentScope,
+                  SendMembership? refusal,
                 }) async {
                   fail('A connected send should use the optimistic timeline.');
                 },
@@ -1820,9 +1819,8 @@ void main() {
               recipients,
               tags, {
               possiblySent,
-              bool failed = false,
               List<String>? dmPartners,
-              TextOutboxScope? sentScope,
+              SendMembership? refusal,
             }) {
               expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
               expect(content, text.trim());
@@ -1936,9 +1934,8 @@ void main() {
                 recipients,
                 tags, {
                 possiblySent,
-                bool failed = false,
                 List<String>? dmPartners,
-                TextOutboxScope? sentScope,
+                SendMembership? refusal,
               }) async {
                 queued.add((recipients, tags));
               },
@@ -1981,9 +1978,8 @@ void main() {
                 _,
                 _, {
                 possiblySent,
-                bool failed = false,
                 List<String>? dmPartners,
-                TextOutboxScope? sentScope,
+                SendMembership? refusal,
               }) async {
                 fail('An image is not queued.');
               },
