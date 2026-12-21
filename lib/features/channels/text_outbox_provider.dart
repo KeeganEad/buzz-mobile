@@ -73,8 +73,19 @@ final textOutboxMessagesProvider = FutureProvider.autoDispose
       return ref.read(textOutboxStoreProvider).list(scope);
     });
 
-String? _signerOf(Community community) =>
-    (pubkeyFromNsec(community.nsec?.trim()) ?? community.pubkey)?.toLowerCase();
+/// A saved community's signer, read without deriving a key: the pubkey saved
+/// with it, or, for an older one saved without, the session's own cached
+/// pubkey when it is the community the session signs in to. Any other
+/// membership saved without a pubkey has no cached signer to read.
+String? _signerOf(ProviderContainer container, Community community) {
+  final saved = community.pubkey?.toLowerCase();
+  if (saved != null && saved.isNotEmpty) return saved;
+  final nsec = community.nsec;
+  if (nsec == null || nsec != container.read(relayConfigProvider).nsec) {
+    return null;
+  }
+  return container.read(myPubkeyProvider)?.toLowerCase();
+}
 
 /// The scope a send is made under: the one shown, or, while a reload in place
 /// leaves none, the active community the session is on, with its signer.
@@ -83,16 +94,14 @@ String? _signerOf(Community community) =>
 TextOutboxScope? outboxScopeForSubmit(ProviderContainer container) {
   final shown = container.read(textOutboxScopeProvider);
   if (shown != null) return shown;
-  final active = container.read(activeCommunityProvider).value;
-  final signer = active == null ? null : _signerOf(active);
-  return signer == null || signer.isEmpty
-      ? null
-      : _membershipScope(
-          active: active,
-          config: container.read(relayConfigProvider),
-          pubkey: signer,
-          communities: () => container.read(communityListProvider).value,
-        );
+  // The session's cached pubkey, which belongs to the active community once
+  // the config check passes.
+  return _membershipScope(
+    active: container.read(activeCommunityProvider).value,
+    config: container.read(relayConfigProvider),
+    pubkey: container.read(myPubkeyProvider),
+    communities: () => container.read(communityListProvider).value,
+  );
 }
 
 /// The saved community [scope] belongs to, if it and its signer are still on
@@ -107,7 +116,9 @@ Community? savedCommunityForScope(
     if (community.id != scope.communityId || community.accountSyncRemoved) {
       continue;
     }
-    if (_signerOf(community) == scope.pubkey.toLowerCase()) return community;
+    if (_signerOf(container, community) == scope.pubkey.toLowerCase()) {
+      return community;
+    }
   }
   return null;
 }

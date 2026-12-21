@@ -105,13 +105,23 @@ class _Chat {
   /// reload the community in place, or to another account to switch.
   /// The communities saved on this device: the one the app is signed in to,
   /// until a test removes it or changes its signer.
-  late final communities = _HeldCommunities([saved(relay.keys.nsec)]);
+  late final communities = _HeldCommunities([
+    saved(relay.keys.nsec, pubkey: relay.pubkey),
+  ]);
 
-  Community saved(String nsec, {String? id, String? relayUrl}) => Community(
+  /// A saved community. Without a [pubkey], like a membership saved by an
+  /// older build, only the session's own key has a cached pubkey.
+  Community saved(
+    String nsec, {
+    String? id,
+    String? relayUrl,
+    String? pubkey,
+  }) => Community(
     id: id ?? original.communityId,
     name: 'Example Org',
     relayUrl: relayUrl ?? 'https://relay.test',
     nsec: nsec,
+    pubkey: pubkey,
     addedAt: DateTime(2025),
   );
 
@@ -489,6 +499,11 @@ void main() {
     // the one it was written in, which keeps it under Not sent, and the
     // report says where to find it. Nothing is saved to the one shown now.
     final other = (communityId: 'other-community', pubkey: 'b' * 64);
+    // The saved pubkey is what names the signer: this membership's key would
+    // derive another one, which no check here derives.
+    chat.communities.set([
+      chat.saved(nostr.Keys.generate().nsec, pubkey: chat.relay.pubkey),
+    ]);
     await chat.sendRefused(
       'seventh',
       'restricted: not allowed here',
@@ -526,7 +541,8 @@ void main() {
     // The same for a community kept under another signer.
     chat.setScope(chat.original);
     await tester.pump();
-    chat.communities.set([chat.saved(nostr.Keys.generate().nsec)]);
+    final stranger = nostr.Keys.generate();
+    chat.communities.set([chat.saved(stranger.nsec, pubkey: stranger.public)]);
     await chat.sendRefused(
       'ninth',
       'restricted: not allowed here',
