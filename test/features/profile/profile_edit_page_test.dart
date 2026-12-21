@@ -250,6 +250,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Profile').first);
+    await tester.pumpAndSettle();
     final photoRow = find.byKey(const ValueKey('edit-profile-photo'));
     await tester.ensureVisible(photoRow);
     await tester.tap(photoRow);

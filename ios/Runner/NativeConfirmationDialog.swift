@@ -88,14 +88,14 @@ final class NativeConfirmationDialogCoordinator: NSObject {
   }
 
   /// Dismisses an outstanding alert without authorizing any action.
-  func cancel() { finish(cancelValue) }
+  func cancel(animated: Bool = true) { finish(cancelValue, animated: animated) }
 
-  private func finish(_ value: Any?) {
+  private func finish(_ value: Any?, animated: Bool = true) {
     guard pendingResult != nil, !isFinishing else { return }
     isFinishing = true
     guard let alert else { resolve(value); return }
     // Finish native dismissal before Flutter removes the underlying route.
-    alert.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { [weak self] in
+    alert.dismiss(animated: animated && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
       self?.resolve(value)
     }
   }

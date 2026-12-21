@@ -187,6 +187,7 @@ Widget _manualFallback(
   DateTime today,
   String? viewer,
   bool solo,
+  bool chronological,
   VoidCallback clear,
 ) {
   void open() => openConversation(
@@ -219,6 +220,7 @@ Widget _manualFallback(
       today: today,
       channel: channel,
       currentPubkey: viewer,
+      chronological: chronological,
       isDone: false,
       cachedIdentity: true,
       previewUnavailable: true,

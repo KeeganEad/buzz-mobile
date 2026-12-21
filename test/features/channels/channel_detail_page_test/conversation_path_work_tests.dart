@@ -656,7 +656,7 @@ Future<void> _chooseTypeInActivity(WidgetTester tester, String label) async {
   await tester.ensureVisible(choice);
   await tester.tap(choice);
   await tester.pumpAndSettle();
-  Navigator.of(tester.element(choice)).pop();
+  await tester.tap(find.byTooltip('Apply filters'));
   await tester.pumpAndSettle();
 }
 

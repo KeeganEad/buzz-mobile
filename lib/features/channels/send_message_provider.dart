@@ -97,6 +97,9 @@ class SendMessage {
         : channel?.isDm == true
         ? await _fetchDmRecipientPubkeys(channelId, channel!, authorPubkey)
         : null;
+    if (dmRecipientPubkeys != null) {
+      ComposerSendOrigin.didResolveDmPartners(dmRecipientPubkeys);
+    }
     final resolvedMentions = messageMentionPubkeys(
       senderPubkey: authorPubkey,
       explicitMentions: explicitMentions,

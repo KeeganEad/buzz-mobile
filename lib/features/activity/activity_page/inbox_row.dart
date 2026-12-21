@@ -17,6 +17,7 @@ class _InboxRow extends HookConsumerWidget {
   final DateTime today;
   final Channel? channel;
   final String? currentPubkey;
+  final bool chronological;
   final bool isDone;
   final bool cachedIdentity;
   final bool previewUnavailable;
@@ -31,6 +32,7 @@ class _InboxRow extends HookConsumerWidget {
     required this.today,
     required this.channel,
     required this.currentPubkey,
+    required this.chronological,
     required this.isDone,
     required this.cachedIdentity,
     this.previewUnavailable = false,
@@ -48,7 +50,7 @@ class _InboxRow extends HookConsumerWidget {
     // Day headings supply the date. Broader groups and older unreads
     // still need a date on each row.
     final timeOnly =
-        isDone &&
+        (isDone || chronological) &&
         date.isAfter(
           DateTime(today.year, today.month, today.day - 7, 23, 59, 59),
         );
@@ -276,6 +278,23 @@ class _InboxRow extends HookConsumerWidget {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
+                              if (chronological && !isDone) ...[
+                                const SizedBox(width: Grid.xxs),
+                                Semantics(
+                                  label: 'Unread',
+                                  child: Container(
+                                    key: ValueKey(
+                                      'inbox-unread-dot-${item.id}',
+                                    ),
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: context.colors.primary,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                           const SizedBox(height: Grid.quarter),
@@ -331,7 +350,12 @@ class _InboxRow extends HookConsumerWidget {
     final followRootId = _followRootId;
     final following =
         followRootId != null &&
-        ref.read(threadFollowsProvider).isFollowing(followRootId);
+        ref
+            .read(channelsProvider.notifier)
+            .followsThread(
+              followRootId,
+              channelId: channel?.id ?? item.item.channelId,
+            );
     final reminderChannelId = item.item.channelId;
     final canRemind =
         reminderChannelId != null && ref.read(reminderServiceProvider) != null;
@@ -570,6 +594,10 @@ class _ActivityAvatarBadge extends StatelessWidget {
         child: _threadSpool(context, activityBadgeIconSize),
       ),
       'channel' || 'activity' when !isAgent => glyph(BuzzIcons.hash),
+      'agent_activity' => AgentNavigationIcon(
+        size: activityBadgeIconSize,
+        color: color,
+      ),
       _ => glyph(BuzzIcons.bot),
     };
     return Stack(

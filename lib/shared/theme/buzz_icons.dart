@@ -209,6 +209,9 @@ abstract final class BuzzIcons {
   /// Tabler `heart`.
   static const heart = IconData(0xeabe, fontFamily: 'BuzzTabler');
 
+  /// Tabler `history`.
+  static const history = IconData(0xebea, fontFamily: 'BuzzTabler');
+
   /// Tabler `home`.
   static const house300 = IconData(0xeac1, fontFamily: 'BuzzTabler');
   static const puzzle = IconData(0xeb10, fontFamily: 'BuzzTabler');

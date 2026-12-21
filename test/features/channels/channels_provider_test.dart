@@ -5557,6 +5557,7 @@ NostrEvent _meta({
   bool unlisted = false,
   String? membershipAuthority,
   List<String> participants = const [],
+  List<String> labels = const [],
 }) => NostrEvent(
   id: eventId ?? 'meta-$id',
   pubkey: 'creator',
@@ -5569,6 +5570,7 @@ NostrEvent _meta({
     if (createdTag != null) ['created_at', createdTag],
     if (description != null) ['about', description],
     ['t', channelType],
+    for (final label in labels) ['t', label],
     [visibility == 'private' ? 'private' : 'public'],
     if (ttlSeconds != null) ['ttl', '$ttlSeconds'],
     if (archived) ['archived', 'true'],
@@ -5784,6 +5786,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
   Completer<void>? gapBatchGate;
   Object? latestBatchError;
   Object? messageHistoryError;
+  // Fails Activity's mention read, in a batch and on its own, while its
+  // other reads still return [recentMessages].
+  Object? mentionReadError;
   int messageHistoryCount = 0;
 
   final List<NostrFilter> directoryQueryFilters = [];
@@ -6082,8 +6087,16 @@ class _FakeRelaySession extends RelaySessionNotifier {
     // Per-filter websocket fallback of a message batch.
     messageHistoryCount++;
     if (messageHistoryError case final error?) throw error;
+    if (mentionReadError case final error?) {
+      if (_isMentionRead(filter)) throw error;
+      return _matching([filter], List.of(recentMessages));
+    }
     return const [];
   }
+
+  static bool _isMentionRead(NostrFilter filter) =>
+      filter.tags.containsKey('#p') &&
+      filter.kinds.contains(EventKind.streamMessageV2);
 
   @override
   Future<List<NostrEvent>> queryRelay(
@@ -6173,6 +6186,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
       throw RelayException(400, '{"error":"too many explicit channels"}');
     }
     if (messageBatchError case final error?) throw error;
+    if (mentionReadError case final error? when filters.any(_isMentionRead)) {
+      throw error;
+    }
     if (headDeletionBatchError case final error?
         when filters.isNotEmpty &&
             filters.every(
@@ -6215,6 +6231,13 @@ class _FakeRelaySession extends RelaySessionNotifier {
         }
       }
     }
+    return _matching(filters, messageSnapshot);
+  }
+
+  List<NostrEvent> _matching(
+    List<NostrFilter> filters,
+    List<NostrEvent> messageSnapshot,
+  ) {
     final matched = <String, NostrEvent>{};
     for (final filter in filters) {
       final matches = messageSnapshot.where((event) {

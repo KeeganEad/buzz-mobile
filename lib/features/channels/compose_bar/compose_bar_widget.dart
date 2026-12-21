@@ -701,6 +701,8 @@ class ComposeBar extends HookConsumerWidget {
             draftRevision: draftRevision,
             submittedDraftRevision: submittedDraftRevision,
             submittedText: draft,
+            container: ProviderScope.containerOf(context, listen: false),
+            draftKey: draftKey,
             cleanupStoredDraft: cleanupStoredDraft,
             focusNode: focusNode,
             clearComposer: clearComposer,

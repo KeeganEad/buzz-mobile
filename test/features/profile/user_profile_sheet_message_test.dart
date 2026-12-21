@@ -1,3 +1,5 @@
+import 'package:buzz/shared/theme/profile_contrast.dart';
+import 'package:buzz/features/profile/presence_cache_provider.dart';
 import 'package:buzz/shared/widgets/profile_glass_surface.dart';
 import 'package:buzz/features/profile/profile_edit_page.dart';
 import 'package:buzz/shared/widgets/profile_action_chip.dart';
@@ -207,6 +209,7 @@ void main() {
           ProviderScope(
             overrides: [
               currentPubkeyProvider.overrideWith((ref) => 'self'),
+              presentedPresenceProvider.overrideWithValue({peer: 'offline'}),
               agentOwnersProvider.overrideWithValue(
                 const AsyncValue.data(<String, String>{}),
               ),
@@ -232,7 +235,7 @@ void main() {
               meGroupsProvider.overrideWith((ref) => const Stream.empty()),
             ],
             child: MaterialApp(
-              theme: AppTheme.light(),
+              theme: nativeSheet ? AppTheme.light() : AppTheme.dark(),
               home: Builder(
                 builder: (context) => Scaffold(
                   body: TextButton(
@@ -279,6 +282,22 @@ void main() {
         }
 
         await openProfile();
+        final badge = find.bySemanticsLabel('Presence: Offline');
+        final dot = find.descendant(
+          of: badge,
+          matching: find.byType(Container),
+        );
+        final fill =
+            tester.widget<Container>(dot).decoration! as ShapeDecoration;
+        final theme = Theme.of(tester.element(dot));
+        if (nativeSheet) {
+          expect(fill.color, theme.colorScheme.outline);
+        } else {
+          expect(
+            profileContrast(fill.color!, theme.scaffoldBackgroundColor),
+            greaterThanOrEqualTo(3),
+          );
+        }
         if (nativeSheet) {
           Navigator.of(tester.element(find.byType(UserProfileSheet))).pop();
           await tester.pumpAndSettle();

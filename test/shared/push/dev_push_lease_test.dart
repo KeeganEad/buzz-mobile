@@ -128,6 +128,110 @@ void main() {
     );
   });
 
+  for (final reason in [
+    'invalid: unsupported version',
+    'invalid: unknown field',
+    'invalid: unknown field: skip_aware',
+    'invalid: unknown field: other',
+    'forbidden',
+  ]) {
+    test('eligible lease handles $reason without broad retries', () async {
+      final information = _descriptorJson(relay.public);
+      final extensions = List<String>.from(
+        information['supported_extensions'] as List,
+      );
+      information['supported_extensions'] = [
+        ...extensions,
+        'buzz-push-lease-v2',
+      ];
+      expect(
+        BuzzPushLeaseDescriptor.fromRelayInformation(
+          information,
+        ).supportsEligibility,
+        isFalse,
+      );
+      information['supported_extensions'] = [
+        ...extensions,
+        'buzz-v1-push-eligible',
+      ];
+      expect(
+        BuzzPushLeaseDescriptor.fromRelayInformation(
+          information,
+        ).supportsEligibility,
+        isFalse,
+      );
+      information['supported_extensions'] = [
+        ...extensions,
+        'buzz-push-lease-v2',
+        'buzz-v1-push-eligible',
+      ];
+      final capable = BuzzPushLeaseDescriptor.fromRelayInformation(information);
+      final versions = <int>[];
+      Future<BuzzPushLeasePublication> publish(bool ready) =>
+          publishBuzzDevPushLease(
+            grant: grant,
+            leaseGeneration: 7,
+            descriptor: capable,
+            nsec: signer.nsec,
+            memberPubkey: signer.public,
+            eligibilityReady: ready,
+            subscriptions: [
+              BuzzPushSubscription(
+                filter: BuzzPushFilter(
+                  kinds: const [9],
+                  pTags: [signer.public],
+                ),
+                notificationClass: 'default',
+              ),
+            ],
+            now: () => now,
+            submit:
+                ({
+                  required kind,
+                  required content,
+                  required tags,
+                  createdAt,
+                }) async {
+                  final body = jsonDecode(
+                    nip44Decrypt(
+                      getConversationKey(relay.secret, signer.public),
+                      content,
+                    ),
+                  );
+                  versions.add(body['v'] as int);
+                  if (body['v'] == 2) {
+                    expect(body['skip_aware'], isTrue);
+                    throw RelayEventRejectedException(
+                      'Relay rejected event: $reason',
+                    );
+                  }
+                  expect(body.containsKey('skip_aware'), isFalse);
+                  return const NostrEvent(
+                    id: 'ok',
+                    pubkey: '',
+                    createdAt: 0,
+                    kind: 0,
+                    tags: [],
+                    content: '',
+                    sig: '',
+                  );
+                },
+          );
+      await publish(false);
+      if (reason == 'forbidden' || reason.endsWith(': other')) {
+        await expectLater(
+          publish(true),
+          throwsA(isA<RelayEventRejectedException>()),
+        );
+        expect(versions, [1, 2]);
+      } else {
+        await publish(true);
+        expect(versions, [1, 2, 1]);
+        expect(capable.supportsEligibility, isFalse);
+      }
+    });
+  }
+
   test('publishes strict kind-30350 lease and waits for accepted OK', () async {
     Map<String, dynamic>? submitted;
     final publication = await publishBuzzDevPushLease(

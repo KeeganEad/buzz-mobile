@@ -5,6 +5,7 @@ import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
@@ -148,7 +149,7 @@ void main() {
             ),
             verifiedProfileDiscoveryFetchProvider.overrideWith(
               (ref) =>
-                  () => discovery.future,
+                  () async => Nip11Document(await discovery.future),
             ),
             verifiedProfileProofCheckerProvider.overrideWithValue(
               (events) async => [

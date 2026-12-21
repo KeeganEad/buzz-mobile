@@ -120,6 +120,8 @@ part 'compose_bar/message_edit_sheet.dart';
 
 /// Callback used by channels and threads to submit composer content.
 /// Commits the resolved text and tags before the composer clears its draft.
+/// A [failed] send is saved as "Not sent", waiting for the person to retry,
+/// copy or discard it.
 typedef ComposeBarOnQueueText =
     Future<void> Function(
       String id,
@@ -128,6 +130,8 @@ typedef ComposeBarOnQueueText =
       List<String> recipients,
       List<List<String>> tags, {
       NostrEvent? possiblySent,
+      bool failed,
+      List<String>? dmPartners,
     });
 
 typedef ComposeBarOnSend =

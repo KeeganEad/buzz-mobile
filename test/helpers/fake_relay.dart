@@ -56,7 +56,10 @@ class FakeRelay {
   /// The subscription ids clients closed, in order.
   final closes = <String>[];
   final unanswerable = <String>[];
-  final _rejections = <({bool Function(NostrEvent) match, String message})>[];
+  final _rejections =
+      <
+        ({bool Function(NostrEvent) match, String message, Future<void>? after})
+      >[];
   final _requests = <bool Function(NostrEvent)>[];
   final _refusals =
       <({bool Function(Map<String, dynamic>) match, String message})>[];
@@ -178,9 +181,17 @@ class FakeRelay {
   }
 
   /// The next published event that [match]es is answered `OK false` and is
-  /// neither stored nor fanned out.
-  void rejectNext(String message, {bool Function(NostrEvent)? match}) =>
-      _rejections.add((match: match ?? (_) => true, message: message));
+  /// neither stored nor fanned out. The answer waits for [after], as a relay
+  /// that is slow to refuse would.
+  void rejectNext(
+    String message, {
+    bool Function(NostrEvent)? match,
+    Future<void>? after,
+  }) => _rejections.add((
+    match: match ?? (_) => true,
+    message: message,
+    after: after,
+  ));
 
   /// Published events that [match] are stored as requests, the way a relay
   /// answers a membership change in a channel with a membership authority
@@ -298,8 +309,11 @@ class FakeRelay {
     published.add(event);
     final index = _rejections.indexWhere((r) => r.match(event));
     if (index >= 0) {
-      final message = _rejections.removeAt(index).message;
-      scheduleMicrotask(() => socket._reply(['OK', event.id, false, message]));
+      final (:message, :after, match: _) = _rejections.removeAt(index);
+      scheduleMicrotask(() async {
+        await after;
+        socket._reply(['OK', event.id, false, message]);
+      });
       return;
     }
     stored.add(event);

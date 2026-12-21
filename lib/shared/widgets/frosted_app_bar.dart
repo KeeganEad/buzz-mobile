@@ -33,6 +33,7 @@ export 'ios_navigation_bar.dart' show IosNavigationAction;
 
 part 'frosted_app_bar/centered_navigation_layout.dart';
 part 'frosted_title_room.dart';
+part 'frosted_title_semantics.dart';
 
 /// Space below the Android conversation toolbar controls.
 double conversationNavigationBottomPadding(BuildContext context) =>
@@ -100,6 +101,14 @@ double _nativeCompactHeight(BuildContext context, [double titleHeight = 0]) {
       ? max(height, titleHeight)
       : max(height.clamp(44.0, double.infinity), titleHeight) +
             duoHeaderTopClearance;
+}
+
+/// The Duo cover has a side rail and a phone-sized window.
+bool isIosDuoCover(BuildContext context) {
+  if (defaultTargetPlatform != TargetPlatform.iOS) return false;
+  final scope = DuoToolbarScope.maybeOf(context);
+  final strip = scope == null ? FoldGeometry.of(context).strip : scope.strip;
+  return strip != null && isCompactDuoWindow(context);
 }
 
 bool hasIosPortraitHeader(BuildContext context) {
@@ -574,6 +583,7 @@ class FrostedAppBar extends StatelessWidget {
         ephemeralLabel: nativeEphemeralLabel?.value,
         titleAvatar: nativeTitleAvatar,
         titleAvatars: nativeTitleAvatars,
+        coverPortrait: nativeTitleAvatars.isNotEmpty && isIosDuoCover(context),
         titleMaxWidth: nativeTitleMaxWidth,
         titlePresenceColor: nativeTitlePresenceColor,
         titleRefreshing: nativeTitleRefreshing,
@@ -680,8 +690,7 @@ class FrostedAppBar extends StatelessWidget {
                             0.0,
                             1.0,
                           ),
-                          child: Semantics(
-                            header: true,
+                          child: _pageHeading(
                             child: Text(
                               nativeTitle ?? '',
                               key: const ValueKey('expanded-navigation-title'),
@@ -879,7 +888,6 @@ class FrostedAppBar extends StatelessWidget {
                     )
             : null);
 
-    final isPortraitHeading = portraitHeader != null && !useNativeNavigation;
     final rowEndInset =
         horizontalInset +
         (portraitHeader == null
@@ -888,7 +896,7 @@ class FrostedAppBar extends StatelessWidget {
                 0.0,
                 MediaQuery.sizeOf(context).width - portraitHeader.right,
               ));
-    final titleRow = SizedBox(
+    final row = SizedBox(
       height: barContentHeight,
       child: Padding(
         padding: EdgeInsets.only(left: horizontalInset, right: rowEndInset),
@@ -905,9 +913,7 @@ class FrostedAppBar extends StatelessWidget {
             topAlignedActions: nativeTitleAvatars.isNotEmpty,
             title: title == null
                 ? null
-                : Semantics(
-                    header: isPortraitHeading ? true : null,
-                    headingLevel: isPortraitHeading ? 1 : null,
+                : _pageHeading(
                     child: DefaultTextStyle.merge(
                       style: effectiveTitleStyle,
                       overflow: TextOverflow.ellipsis,
@@ -957,6 +963,10 @@ class FrostedAppBar extends StatelessWidget {
           ),
         ),
       ),
+    );
+    final titleRow = _titleRowSemantics(
+      row,
+      title == null && collapsingTitle == null ? nativeTitle : null,
     );
     final contentBody = bottomHeight > 0
         ? SizedBox(

@@ -5,6 +5,7 @@ import '../hosted/builderlab_build.dart';
 import '../http/app_http_client.dart';
 import '../relay/relay_provider.dart';
 import 'diagnostic_reporter.dart';
+import 'push_wake_outcomes.dart';
 
 /// Keeps later reports attributed to the signed-in member: set when a session
 /// starts, changed when the account switches and cleared on sign-out.
@@ -26,8 +27,8 @@ final diagnosticBackendsProvider = Provider<void>((ref) {
   if (BuilderlabBuild.origin case final origin?) add(origin.toString());
 });
 
-/// Holds [diagnosticMemberProvider] and [diagnosticBackendsProvider] for the
-/// life of the app.
+/// Holds [diagnosticMemberProvider], [diagnosticBackendsProvider] and
+/// [pushWakeOutcomeReportingProvider] for the life of the app.
 class DiagnosticMemberBinding extends ConsumerWidget {
   const DiagnosticMemberBinding({super.key, required this.child});
 
@@ -37,7 +38,8 @@ class DiagnosticMemberBinding extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     ref
       ..watch(diagnosticMemberProvider)
-      ..watch(diagnosticBackendsProvider);
+      ..watch(diagnosticBackendsProvider)
+      ..watch(pushWakeOutcomeReportingProvider);
     return child;
   }
 }

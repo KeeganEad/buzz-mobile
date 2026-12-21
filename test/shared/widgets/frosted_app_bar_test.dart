@@ -14,6 +14,62 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
+  testWidgets(
+    'Duo cover uses the chat chip while landscape and regular phones stack',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      for (final (size, rail, inline) in [
+        (const Size(466, 678), true, true),
+        (const Size(951, 669), true, false),
+        (const Size(390, 844), false, false),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: DuoToolbarScope(
+                active: true,
+                strip: rail
+                    ? FoldStrip(
+                        side: FoldStripSide.right,
+                        rect: Rect.fromLTWH(
+                          size.width - 80,
+                          0,
+                          80,
+                          size.height,
+                        ),
+                        topClearance: 170,
+                        bottomClearance: 0,
+                        isClearanceEstimated: true,
+                      )
+                    : null,
+                contentInsets: EdgeInsets.only(right: rail ? 80 : 0),
+                child: const FrostedScaffold(
+                  appBar: FrostedAppBar(
+                    nativeTitle: 'Chat',
+                    nativeTitleAvatars: [IosNavigationAction(label: 'Chat')],
+                  ),
+                  body: SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final params =
+            tester
+                    .widget<UiKitView>(find.byType(UiKitView).first)
+                    .creationParams!
+                as Map;
+        expect(params['inlinePortrait'], inline);
+        expect(params['coverPortrait'], inline);
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets('Duo uses native pane treatment while title stays in content', (
     tester,
   ) async {

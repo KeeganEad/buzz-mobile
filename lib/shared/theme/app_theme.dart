@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/reduce_motion.dart';
 import 'app_colors.dart';
 import 'buzz_tokens.dart';
 import 'color_scheme.dart';
@@ -104,6 +105,7 @@ class AppTheme {
         : BuzzTokens.light;
     return ThemeData(
       useMaterial3: true,
+      pageTransitionsTheme: const _PageTransitions(),
       colorScheme: scheme,
       splashFactory: NoSplash.splashFactory,
       scaffoldBackgroundColor: scheme.surface,
@@ -412,6 +414,59 @@ class AppTheme {
           borderRadius: BorderRadius.circular(Radii.lg),
         ),
       ),
+    );
+  }
+}
+
+class _PageTransitions extends PageTransitionsTheme {
+  const _PageTransitions();
+
+  // Flutter also lets the incoming route animate the page underneath it.
+  @override
+  DelegatedTransitionBuilder? delegatedTransition(TargetPlatform platform) {
+    final delegate = super.delegatedTransition(platform);
+    if (delegate == null) return null;
+    return (context, animation, secondaryAnimation, allowSnapshotting, child) =>
+        reduceMotionOf(context)
+        ? null
+        : delegate(
+            context,
+            animation,
+            secondaryAnimation,
+            allowSnapshotting,
+            child,
+          );
+  }
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    // Removing the Android Back detector mid-swipe leaves the navigator
+    // ignoring taps because it never receives the cancel or commit.
+    final android = Theme.of(context).platform == TargetPlatform.android;
+    if (!reduceMotionOf(context) || (android && route.popGestureInProgress)) {
+      return super.buildTransitions(
+        route,
+        context,
+        animation,
+        secondaryAnimation,
+        child,
+      );
+    }
+    if (android) return child;
+    // Keep the iOS back gesture detector, but hold both pages in
+    // place. Only the top page fades, including during an interactive pop.
+    return super.buildTransitions(
+      route,
+      context,
+      kAlwaysCompleteAnimation,
+      kAlwaysDismissedAnimation,
+      FadeTransition(opacity: animation, child: child),
     );
   }
 }

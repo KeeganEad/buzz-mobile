@@ -725,6 +725,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                                 animate:
                                                     !wide &&
                                                     controller.animateSelection,
+                                                backGestures: detailShown,
                                                 child: _CoveringDetail(
                                                   covering: coveringDetail,
                                                   mounted: mountedDetails,
@@ -971,11 +972,17 @@ class _ConversationPlaceholderRoute extends PageRoute<void>
 class _ConversationDetailPage extends MaterialPage<void> {
   const _ConversationDetailPage({
     required this.animate,
+    required this.backGestures,
     required super.child,
     super.key,
   });
 
   final bool animate;
+
+  /// False while another route covers the pane's own route. The chat is still
+  /// current in the pane's navigator then, and would otherwise claim a Back
+  /// gesture meant for the page on top.
+  final bool backGestures;
 
   @override
   Route<void> createRoute(BuildContext context) =>
@@ -991,6 +998,9 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
   @override
   Widget buildContent(BuildContext context) =>
       _ClearsBottomControls(child: _page.child);
+
+  @override
+  bool get popGestureEnabled => _page.backGestures && super.popGestureEnabled;
 
   @override
   Duration get transitionDuration =>

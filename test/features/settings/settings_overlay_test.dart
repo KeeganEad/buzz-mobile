@@ -57,6 +57,8 @@ void main() {
         SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
         final prefs = await SharedPreferences.getInstance();
         final presence = _Presence();
+        MethodChannel? avatarMenu;
+        final presenceRequests = <bool>[];
         final nativeChannels = <MethodChannel>[];
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           SystemChannels.platform_views,
@@ -67,6 +69,18 @@ void main() {
                 '${args['viewType']}/${args['id']}',
               );
               nativeChannels.add(channel);
+              if (args['viewType'] == 'buzz/navigation_glass_group' ||
+                  args['viewType'] == 'buzz/presence_menu') {
+                final params =
+                    const StandardMessageCodec().decodeMessage(
+                          ByteData.sublistView(args['params'] as Uint8List),
+                        )
+                        as Map;
+                if (params.containsKey('profile')) avatarMenu = channel;
+                if (args['viewType'] == 'buzz/presence_menu') {
+                  presenceRequests.add(params['openOnEntry'] as bool);
+                }
+              }
               tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
                 channel,
                 (_) async => null,
@@ -122,6 +136,14 @@ void main() {
               home: HomePage(
                 onAgents: showAgents,
                 openBestieConversation: (_, _, _) async {},
+                presenceSettingsPageBuilder: (_) => SettingsPage(
+                  profileHeader: const SettingsProfileHeader(
+                    openPresence: true,
+                  ),
+                  onSetStatus: (_) =>
+                      fail('Availability must not edit status text'),
+                  identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
+                ),
                 settingsPageBuilder: (_) => SettingsPage(
                   profileHeader: const SettingsProfileHeader(),
                   identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
@@ -132,6 +154,17 @@ void main() {
         );
         await tester.pumpAndSettle();
         if (platform == TargetPlatform.iOS) {
+          await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+            avatarMenu!.name,
+            const StandardMethodCodec().encodeMethodCall(
+              const MethodCall('openPresence'),
+            ),
+            (_) {},
+          );
+          await tester.pumpAndSettle();
+          expect(presenceRequests, [true]);
+          Navigator.pop(tester.element(find.byType(SettingsPage)));
+          await tester.pumpAndSettle();
           pressNativeNavigationControl(tester, 'Your profile');
         } else {
           await tester.tap(find.byTooltip('Community menu'));
@@ -146,8 +179,9 @@ void main() {
             find.byKey(const ValueKey('settings-presence-menu')),
           );
           expect(menu.viewType, 'buzz/presence_menu');
+          expect(presenceRequests, [true, false]);
           expect(menu.creationParams, containsPair('presence', 'offline'));
-          final nativeMenu = nativeChannels.singleWhere(
+          final nativeMenu = nativeChannels.lastWhere(
             (channel) => channel.name.startsWith('buzz/presence_menu/'),
           );
           await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -194,6 +228,9 @@ void main() {
           await tester.pumpAndSettle();
         }
         expect(presence.selected, ['online']);
+        await _capture(tester, '${platform.name}-sections');
+        await tester.tap(find.text('Identity').first);
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Copy public key (npub)'));
         await tester.pumpAndSettle();
         expect(copied, startsWith('npub1'));

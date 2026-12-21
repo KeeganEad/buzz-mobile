@@ -13,6 +13,7 @@ import '../../shared/widgets/ios_navigation_bar.dart' show IosNavigationBar;
 import '../../shared/widgets/top_edge_fade.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 
+import 'package:duo_kit/duo_kit.dart' show FoldGeometry;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -82,50 +83,6 @@ part 'activity_page/solo_unread.dart';
 part 'activity_page/lists.dart';
 part 'activity_page/status_views.dart';
 
-EdgeInsets _activityScrollPadding(
-  BuildContext context, {
-  double horizontal = 0,
-  double top = Grid.xxs,
-  double bottom = Grid.xxs,
-}) => EdgeInsets.fromLTRB(
-  horizontal,
-  top,
-  horizontal,
-  MediaQuery.paddingOf(context).bottom + bottom,
-);
-
-/// Conversation-oriented Activity inbox.
-///
-/// Matches desktop's Home inbox item design and semantics (see
-/// `desktop/src/features/home/ui/InboxListPane.tsx`): full sender avatar +
-/// name, destination chip, time,
-/// message preview — while keeping mobile's list → canonical destination
-/// navigation. Row taps deep-link to the represented message (oldest unread
-/// for grouped conversations) rather than just opening the channel.
-const _activityTypeOptions = {
-  InboxFilter.all: 'All',
-  InboxFilter.thread: 'Threads',
-  InboxFilter.mention: 'Mentions',
-  InboxFilter.dm: 'DMs',
-  InboxFilter.reminders: 'Reminders',
-  InboxFilter.drafts: 'Drafts',
-};
-
-/// Snapshot only the openers that can move between these two filters.
-/// Participation itself is mutable, so compare membership by value.
-@immutable
-class _JoinedOpeners {
-  const _JoinedOpeners(this.ids);
-  final Set<String> ids;
-
-  @override
-  bool operator ==(Object other) =>
-      other is _JoinedOpeners && setEquals(ids, other.ids);
-
-  @override
-  int get hashCode => Object.hashAllUnordered(ids);
-}
-
 class ActivityPage extends HookConsumerWidget {
   const ActivityPage({
     this.tabReselection,
@@ -134,6 +91,7 @@ class ActivityPage extends HookConsumerWidget {
     this.showSegments = true,
     this.typeFilter,
     this.senderFilter,
+    this.sortOrder,
     this.attentionGroups,
     this.manualChannels,
     this.leading,
@@ -143,6 +101,7 @@ class ActivityPage extends HookConsumerWidget {
 
   final ValueNotifier<InboxFilter>? typeFilter;
   final ValueNotifier<String>? senderFilter;
+  final ValueListenable<ActivitySort>? sortOrder;
   final Widget? segmentControl;
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
@@ -166,6 +125,7 @@ class ActivityPage extends HookConsumerWidget {
     final localType = useValueNotifier(InboxFilter.all);
     final localSender = useValueNotifier('Anyone');
     final filter = useListenable(typeFilter ?? localType);
+    final display = useListenable(sortOrder)?.value ?? ActivitySort.unreadFirst;
     final sender = useListenable(senderFilter ?? localSender);
     final agents = ref.watch(knownAgentPubkeysProvider);
     final profiles = ref.watch(userCacheProvider);
@@ -876,7 +836,12 @@ class ActivityPage extends HookConsumerWidget {
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
-      final sections = _activitySections(visibleItems, isDone, today);
+      final sections = _activitySections(
+        visibleItems,
+        isDone,
+        today,
+        groupUnread: display == ActivitySort.unreadFirst,
+      );
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
           color: context.colors.surface,
@@ -905,6 +870,7 @@ class ActivityPage extends HookConsumerWidget {
                     item: item,
                     channel: channel,
                     currentPubkey: myPk,
+                    chronological: display == ActivitySort.chronological,
                     isDone: read,
                     cachedIdentity: manualRows.containsKey(item),
                     selected: splitDuo
@@ -946,6 +912,7 @@ class ActivityPage extends HookConsumerWidget {
                     today,
                     myPk,
                     c.isSoloChat(legacy),
+                    display == ActivitySort.chronological,
                     () => clearManual(c),
                   ),
               ],

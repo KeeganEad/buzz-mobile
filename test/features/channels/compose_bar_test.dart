@@ -1,3 +1,4 @@
+import 'package:buzz/shared/settings/name_preference.dart';
 import 'package:buzz/features/channels/message_content.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/channels/voice_note_composer_recorder.dart';
@@ -1705,9 +1706,19 @@ void main() {
           _buildComposeBar(
             uploadService: _testUploadService(nostr.Keys.generate().nsec),
             overrides: [relaySessionProvider.overrideWith(_ConnectedRelay.new)],
-            onQueueText: (_, _, _, _, _, {possiblySent}) async {
-              fail('A connected send should use the optimistic timeline.');
-            },
+            onQueueText:
+                (
+                  _,
+                  _,
+                  _,
+                  _,
+                  _, {
+                  possiblySent,
+                  bool failed = false,
+                  List<String>? dmPartners,
+                }) async {
+                  fail('A connected send should use the optimistic timeline.');
+                },
             onSend:
                 (
                   content,
@@ -1793,19 +1804,29 @@ void main() {
         onSend: (_, _, {mediaTags = const []}) async {
           fail('Plain text should use the queue.');
         },
-        onQueueText: (id, text, content, recipients, tags, {possiblySent}) {
-          expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
-          expect(content, text.trim());
-          expect(recipients, scope.isEmpty ? isEmpty : [agent]);
-          expect(savedDraft()?.outboxId, id);
-          expect(
-            savedDraft()?.mentions.map((mention) => mention.pubkey),
-            scope.isEmpty ? isEmpty : [agent],
-          );
-          expect(tags, isEmpty);
-          ids.add(id);
-          return write.future;
-        },
+        onQueueText:
+            (
+              id,
+              text,
+              content,
+              recipients,
+              tags, {
+              possiblySent,
+              bool failed = false,
+              List<String>? dmPartners,
+            }) {
+              expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
+              expect(content, text.trim());
+              expect(recipients, scope.isEmpty ? isEmpty : [agent]);
+              expect(savedDraft()?.outboxId, id);
+              expect(
+                savedDraft()?.mentions.map((mention) => mention.pubkey),
+                scope.isEmpty ? isEmpty : [agent],
+              );
+              expect(tags, isEmpty);
+              ids.add(id);
+              return write.future;
+            },
       );
       await tester.pumpWidget(composeBar());
       await _expandComposer(tester);
@@ -1898,9 +1919,19 @@ void main() {
           onSend: (_, _, {mediaTags = const []}) async {
             fail('Offline text should use the queue.');
           },
-          onQueueText: (_, _, _, recipients, tags, {possiblySent}) async {
-            queued.add((recipients, tags));
-          },
+          onQueueText:
+              (
+                _,
+                _,
+                _,
+                recipients,
+                tags, {
+                possiblySent,
+                bool failed = false,
+                List<String>? dmPartners,
+              }) async {
+                queued.add((recipients, tags));
+              },
         ),
       );
 
@@ -1932,9 +1963,19 @@ void main() {
           relayAgents: [_testAgent(agent)],
           channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
           onSend: (_, _, {mediaTags = const []}) async {},
-          onQueueText: (_, _, _, _, _, {possiblySent}) async {
-            fail('An image is not queued.');
-          },
+          onQueueText:
+              (
+                _,
+                _,
+                _,
+                _,
+                _, {
+                possiblySent,
+                bool failed = false,
+                List<String>? dmPartners,
+              }) async {
+                fail('An image is not queued.');
+              },
         ),
       );
 

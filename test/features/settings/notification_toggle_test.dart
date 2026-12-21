@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/settings/settings_page.dart';
+import 'package:buzz/shared/widgets/app_list.dart';
 import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -33,6 +34,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../shared/community/community_storage_test.dart';
 
+enum _ReopenFailure { beforeTap, beforeFrame, settled }
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -40,15 +43,16 @@ void main() {
       ..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'));
     await fonts.load();
   });
-  for (final outcome in [
-    'accepted',
-    'refused',
-    'unanswered',
-    'still active',
-    'scaled',
-    'unset preference',
+  for (final (outcome, timing) in [
+    ('accepted', null),
+    ('refused', null),
+    for (final timing in _ReopenFailure.values) ('unanswered', timing),
+    ('still active', null),
+    ('scaled', null),
+    ('unset preference', null),
   ]) {
-    testWidgets('off then on remains usable with $outcome cleanup', (
+    final suffix = timing == null ? '' : ' (failure ${timing.name})';
+    testWidgets('off then on remains usable with $outcome cleanup$suffix', (
       tester,
     ) async {
       final semantics = tester.ensureSemantics();
@@ -96,6 +100,17 @@ void main() {
       const nativePush = MethodChannel('buzz/push');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      // The toast waits for its iOS composition layer to be created.
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
       messenger.setMockMethodCallHandler(
         nativePush,
         (call) async => switch (call.method) {
@@ -216,6 +231,17 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final statusHeight = tester
+          .getSize(find.byKey(const ValueKey('settings-set-status')))
+          .height;
+      final notifications = find.widgetWithText(AppListRow, 'Notifications');
+      expect(
+        tester.getSize(notifications).height,
+        statusHeight,
+        reason: 'top-level settings rows share a height',
+      );
+      await tester.tap(notifications);
+      await tester.pumpAndSettle();
       final container = ProviderScope.containerOf(
         tester.element(find.byType(SettingsPage)),
       );
@@ -243,21 +269,18 @@ void main() {
         tester.getSize(find.byType(Switch)).height,
         greaterThanOrEqualTo(48),
       );
-      // Compare rendered row bounds, not just their padding parameters.
-      final notificationHeight = tester
-          .getSize(find.byKey(const ValueKey('push-notifications-enabled')))
-          .height;
-      final statusHeight = tester
-          .getSize(find.byKey(const ValueKey('settings-set-status')))
-          .height;
       expect(
-        notificationHeight,
-        statusHeight,
-        reason: 'single-line settings rows share a height',
+        tester
+            .getSize(find.byKey(const ValueKey('push-notifications-enabled')))
+            .height,
+        greaterThanOrEqualTo(48),
       );
       Future<void> reconnect() async {
         session.setStatus(SessionStatus.disconnected);
         await tester.pumpAndSettle();
+        if (outcome == 'accepted') {
+          expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
+        }
         session.setStatus(SessionStatus.connected);
         await tester.pumpAndSettle();
       }
@@ -271,7 +294,9 @@ void main() {
         await tester.pump();
         expect(find.text('Turning off…'), findsOneWidget);
         expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
-        await tester.tap(find.text('Notifications'));
+        await tester.tap(
+          find.byKey(const ValueKey('push-notifications-setting')),
+        );
         await tester.pump();
         expect(tombstones, [9]);
         await tester.pump(pushOptOutTimeout + const Duration(seconds: 1));
@@ -365,22 +390,94 @@ void main() {
       await tester.pumpAndSettle();
       showingSettings.value = true;
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Notifications'));
+      await tester.pumpAndSettle();
       expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNotNull);
       // Turning on fails to save: the switch stays off and says so, and the
       // next tap retries.
+      final afterBack = outcome == 'accepted';
+      final afterClose = outcome == 'scaled';
+      final reopen = timing != null;
+      if (afterBack || afterClose || reopen) {
+        secure.delayedWrite = Completer<void>();
+      }
       secure.failWrites = true;
-      await tester.tap(find.text('Notifications'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text('Couldn’t turn on notifications. Try again.'),
-        findsOneWidget,
+      await tester.tap(
+        find.byKey(const ValueKey('push-notifications-setting')),
       );
+      await tester.pumpAndSettle();
+      if (secure.delayedWrite != null) {
+        if (afterBack || reopen) {
+          await tester.binding.handlePopRoute();
+        } else {
+          showingSettings.value = false;
+        }
+        await tester.pumpAndSettle();
+        Future<void> failWrite() async {
+          secure.delayedWrite!.completeError(Exception('Write failed'));
+          // Drain the write callbacks without drawing the next frame.
+          await tester.idle();
+        }
+
+        if (timing == _ReopenFailure.beforeTap) await failWrite();
+        if (reopen) {
+          await tester.tap(find.text('Notifications'));
+          if (timing == _ReopenFailure.settled) await tester.pumpAndSettle();
+        }
+        if (timing != _ReopenFailure.beforeTap) await failWrite();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        secure.delayedWrite = null;
+        if (afterClose) {
+          expect(
+            find.text('Couldn’t turn on notifications. Try again.'),
+            findsNothing,
+          );
+          showingSettings.value = true;
+          await tester.pumpAndSettle();
+        } else if (afterBack) {
+          expect(find.text('Set status'), findsOneWidget);
+          expect(
+            find.text('Couldn’t turn on notifications. Try again.'),
+            findsOneWidget,
+          );
+        }
+        if (!reopen) {
+          await tester.tap(find.text('Notifications'));
+          await tester.pumpAndSettle();
+        }
+      }
+      if (!afterBack && !afterClose) {
+        expect(
+          find.text('Couldn’t turn on notifications. Try again.'),
+          findsOneWidget,
+        );
+      }
       expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
       secure.failWrites = false;
-      await tester.tap(find.text('Notifications'));
+      await tester.tap(
+        find.byKey(const ValueKey('push-notifications-setting')),
+      );
       await tester.pumpAndSettle();
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
       expect((await storage.loadAll()).single.pushNotificationsEnabled, isTrue);
+      await tester.pump(const Duration(seconds: 8));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Couldn’t turn on notifications. Try again.'),
+        findsNothing,
+      );
+      if (reopen) {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Set status'), findsOneWidget);
+        expect(
+          find.text('Couldn’t turn on notifications. Try again.'),
+          findsNothing,
+        );
+        await tester.tap(find.text('Notifications'));
+        await tester.pumpAndSettle();
+      }
       expect(
         session.leases.where((lease) => lease['active'] == true).length,
         2,
@@ -516,6 +613,7 @@ final _descriptor = BuzzPushLeaseDescriptor(
 /// disk.
 class _FailableSecureStorage extends FakeSecureStorage {
   bool failWrites = false;
+  Completer<void>? delayedWrite;
 
   @override
   Future<void> write({
@@ -528,6 +626,7 @@ class _FailableSecureStorage extends FakeSecureStorage {
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) {
+    if (delayedWrite != null) return delayedWrite!.future;
     if (failWrites) throw Exception('No space left on device');
     return super.write(key: key, value: value);
   }

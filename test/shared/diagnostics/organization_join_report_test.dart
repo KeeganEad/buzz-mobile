@@ -40,6 +40,27 @@ void main() {
   });
   tearDown(() => hub.close());
 
+  test('direct 403 hints never split the issue', () async {
+    for (final hint in [null, ...DenialHint.values]) {
+      await hub.captureException(
+        OrganizationJoinFailure(
+          step: OrganizationJoinStep.identityLookup,
+          cause: 'account.denied.http403',
+          hint: hint,
+        ),
+        stackTrace: StackTrace.current,
+      );
+      final sent = transport.events.single;
+      expect(sent['tags']['join.cause'], 'account.denied.http403');
+      expect(sent['tags']['join.hint'], hint?.name);
+      expect(sent['fingerprint'], [
+        'join.step:identityLookup',
+        'join.cause:account.denied.http403',
+      ]);
+      transport.events.clear();
+    }
+  });
+
   // Each row is the error the join caught, what the account client recorded
   // about its last failed request, and the cause the report carries.
   final rows =

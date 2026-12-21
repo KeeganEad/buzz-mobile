@@ -86,17 +86,18 @@ part 'home_page/extension_room.dart';
 class HomePage extends HookConsumerWidget {
   const HomePage({
     required this.settingsPageBuilder,
+    this.presenceSettingsPageBuilder,
     required this.onAgents,
     required this.openBestieConversation,
     this.agentsTabBuilder,
     this.communityInvitePageBuilder,
     this.mePageBuilder,
     this.backgroundHost,
-    this.communityAppearancePageBuilder,
     super.key,
   });
 
   final WidgetBuilder settingsPageBuilder;
+  final WidgetBuilder? presenceSettingsPageBuilder;
   final ValueChanged<BuildContext> onAgents;
 
   /// Builds the Agents tab with the shared header's [leading] and [actions],
@@ -126,7 +127,6 @@ class HomePage extends HookConsumerWidget {
   /// An invisible widget that serves background work while Home is up.
   final Widget? backgroundHost;
   final WidgetBuilder? communityInvitePageBuilder;
-  final WidgetBuilder? communityAppearancePageBuilder;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -307,11 +307,8 @@ class HomePage extends HookConsumerWidget {
     void cover(VoidCallback action) => covering(action)!();
     void openSearch() =>
         cover(() => _pushSearch(context, sidebarWidth, reducedMotion));
-    void openSettings() => cover(
-      () => Navigator.of(
-        context,
-      ).push(MaterialPageRoute<void>(builder: settingsPageBuilder)),
-    );
+    void openSettings() =>
+        cover(() => Navigator.of(context).push(_settingsRoute(reducedMotion)));
     final community = ref.watch(activeCommunityProvider).unwrapPrevious().value;
     final communityName = community?.name.trim() ?? '';
     final communityIcon = community == null
@@ -518,13 +515,6 @@ class HomePage extends HookConsumerWidget {
         extensionDestinations,
         (it) => cover(() => unawaited(openExtensionDestination(context, it))),
       ),
-      // Keep Appearance reachable on layouts without the profile menu.
-      if (!showProfile && communityAppearancePageBuilder != null)
-        (
-          label: 'Appearance',
-          symbol: 'circle.lefthalf.filled',
-          onPressed: () => openPage(communityAppearancePageBuilder!),
-        ),
       if (!showProfile)
         (label: 'Settings', symbol: 'gearshape', onPressed: openSettings),
     ];
@@ -587,6 +577,9 @@ class HomePage extends HookConsumerWidget {
             ),
           );
     final activityType = useValueNotifier(InboxFilter.all, [communityId]);
+    final activitySort = useValueNotifier(ActivitySort.unreadFirst, [
+      communityId,
+    ]);
     final activitySender = useValueNotifier('Anyone', [communityId]);
     final (
       :profileButton,
@@ -600,10 +593,10 @@ class HomePage extends HookConsumerWidget {
       context: context,
       hasRail: hasRail,
       openSettings: openSettings,
-      openPage: openPage,
       cover: cover,
       activityType: activityType,
       activitySender: activitySender,
+      activitySort: activitySort,
       showSummary: showSummary,
       openSearch: openSearch,
       creationActions: creationActions,
@@ -622,6 +615,7 @@ class HomePage extends HookConsumerWidget {
       showAllActivity: () {
         activityType.value = InboxFilter.all;
         activitySender.value = 'Anyone';
+        activitySort.value = ActivitySort.unreadFirst;
         trySelectTabLater.value(MobileTab.activity);
       },
       segmentControl: tabless ? null : segmentControl(),
@@ -713,7 +707,6 @@ class HomePage extends HookConsumerWidget {
         newDmAction: newDm,
         conversationStepper: conversationStepper,
         communityInvitePageBuilder: communityInvitePageBuilder,
-        communityAppearancePageBuilder: communityAppearancePageBuilder,
         onSettingsTransitionProgress: (progress) {
           communitySurfaceProgress.value = progress;
         },
@@ -897,6 +890,7 @@ class HomePage extends HookConsumerWidget {
                             showSegments: showSummary.value,
                             typeFilter: activityType,
                             senderFilter: activitySender,
+                            sortOrder: activitySort,
                             leading: communityMenuButton(),
                             actions: [
                               inboxOptions(

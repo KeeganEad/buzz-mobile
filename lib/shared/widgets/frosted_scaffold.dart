@@ -73,8 +73,7 @@ class FrostedScaffold extends HookWidget {
   /// A fixed gradient painted behind the app bar and scrolling body.
   final Gradient? backgroundGradient;
 
-  /// Whether this settings-style page should invert the canvas and container
-  /// surface roles.
+  /// Whether to use the shared page and group colors for settings-style lists.
   final bool useUtilitySurfaceTheme;
 
   /// Reserves the native large title above fixed controls.

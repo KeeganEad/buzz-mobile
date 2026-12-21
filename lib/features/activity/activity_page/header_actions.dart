@@ -140,6 +140,8 @@ Future<T?> showInboxSheet<T>({
   required BuildContext context,
   required String title,
   required WidgetBuilder builder,
+  SheetConfirmation<T>? confirmation,
+  bool useMediumDetent = false,
 }) async {
   final presenting = defaultTargetPlatform == TargetPlatform.iOS
       ? ModalRoute.of(context)
@@ -152,6 +154,9 @@ Future<T?> showInboxSheet<T>({
     final result = await showBuzzModalBottomSheet<T>(
       context: context,
       title: title,
+      confirmation: confirmation,
+      useMediumDetent: useMediumDetent,
+      showDragHandle: useMediumDetent,
       isScrollControlled: true,
       useSafeArea: true,
       nativeIosBarrier: presenting != null,
@@ -160,7 +165,8 @@ Future<T?> showInboxSheet<T>({
         return builder(sheet);
       },
     );
-    if (release != null) await route?.completed;
+    // Start the title roll only once the sheet is out of the way.
+    if (release != null || confirmation != null) await route?.completed;
     return result;
   } finally {
     release?.call();
@@ -171,8 +177,15 @@ Future<void> showActivityFilters(
   BuildContext context,
   ValueNotifier<InboxFilter> type,
   ValueNotifier<String> sender,
+  ValueNotifier<ActivitySort> view,
 ) async {
+  const views = {
+    ActivitySort.chronological: 'Chronological',
+    ActivitySort.unreadFirst: 'Unread first',
+  };
   const icons = {
+    'Unread first': ('mail', BuzzIcons.mail),
+    'Chronological': ('history', BuzzIcons.history),
     'All': ('bell', BuzzIcons.bell),
     'Threads': ('thread-spool', null),
     'Mentions': ('at', BuzzIcons.atSign),
@@ -191,10 +204,18 @@ Future<void> showActivityFilters(
       'icon': icons[label]!.$1,
     };
     try {
+      final sheetTheme = utilitySheetThemeData(Theme.of(context));
       final result = await channel.invokeMapMethod<String, String>('present', {
-        'dark': Theme.of(context).brightness == Brightness.dark,
+        'dark': sheetTheme.brightness == Brightness.dark,
+        'pageBackgroundArgb': sheetTheme.colorScheme.surface.toARGB32(),
+        'containerBackgroundArgb': sheetTheme
+            .colorScheme
+            .surfaceContainerHighest
+            .toARGB32(),
         'type': type.value.name,
         'sender': sender.value,
+        'view': view.value.name,
+        'views': [for (final e in views.entries) row(e.key.name, e.value)],
         'types': [
           for (final e in _activityTypeOptions.entries)
             row(e.key.name, e.value),
@@ -209,7 +230,10 @@ Future<void> showActivityFilters(
           .firstOrNull;
       if (next != null && _senderOptions.containsKey(result['sender'])) {
         type.value = next;
-        sender.value = result['sender']!;
+        sender.value = result['sender'] as String;
+        view.value =
+            views.keys.where((v) => v.name == result['view']).firstOrNull ??
+            view.value;
       }
       return;
     } on MissingPluginException {
@@ -219,58 +243,172 @@ Future<void> showActivityFilters(
     }
     if (!context.mounted) return;
   }
-  await showInboxSheet<void>(
-    context: context,
-    title: 'Activity filters',
-    builder: (sheet) {
-      Widget choices<T>(
-        String title,
-        Map<T, String> options,
-        ValueNotifier<T> choice,
-      ) => SheetActionSection(
-        label: title,
-        children: [
-          for (final entry in options.entries)
-            Semantics(
-              selected: choice.value == entry.key,
-              child: ListTile(
-                key: ValueKey('activity-choice-${entry.value}'),
-                leading: switch (entry.value) {
-                  'Threads' => _threadSpool(sheet, 24),
-                  'Agents' => const AgentNavigationIcon(),
-                  _ => Icon(icons[entry.value]!.$2),
-                },
-                title: Text(entry.value),
-                trailing: choice.value == entry.key
-                    ? const Icon(BuzzIcons.check)
-                    : null,
-                onTap: () => choice.value = entry.key,
+  final coverRail =
+      isCompactDuoWindow(context) &&
+      (DuoToolbarScope.maybeStripOf(context) ??
+              FoldGeometry.of(context).strip) !=
+          null;
+  final pendingType = ValueNotifier(type.value);
+  final pendingSender = ValueNotifier(sender.value);
+  final pendingView = ValueNotifier(view.value);
+  try {
+    final apply = await showInboxSheet<bool>(
+      confirmation: (
+        label: 'Apply filters',
+        result: true,
+        changes: Listenable.merge([pendingType, pendingSender, pendingView]),
+        visible: () =>
+            pendingType.value != type.value ||
+            pendingSender.value != sender.value ||
+            pendingView.value != view.value,
+      ),
+      context: context,
+      title: 'Activity filters',
+      useMediumDetent: coverRail,
+      builder: (sheet) {
+        Widget choices<T>(
+          String title,
+          Map<T, String> options,
+          T choice,
+          ValueChanged<T> select,
+        ) => SheetActionSection(
+          label: title,
+          children: [
+            for (final entry in options.entries)
+              Semantics(
+                selected: choice == entry.key,
+                child: ListTile(
+                  key: ValueKey('activity-choice-${entry.value}'),
+                  iconColor: sheet.colors.onSurface,
+                  leading: switch (entry.value) {
+                    'Threads' => _threadSpool(sheet, 24),
+                    'Agents' => const AgentNavigationIcon(),
+                    _ => Icon(icons[entry.value]!.$2),
+                  },
+                  title: Text(entry.value),
+                  trailing: choice == entry.key
+                      ? const Icon(BuzzIcons.check)
+                      : null,
+                  onTap: () => select(entry.key),
+                ),
               ),
-            ),
-        ],
-      );
-      return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
-          Grid.gutter,
-          Grid.xxs,
-          Grid.gutter,
-          Grid.xs,
-        ),
-        child: ListenableBuilder(
-          listenable: Listenable.merge([type, sender]),
-          builder: (_, _) => Column(
+          ],
+        );
+        return SingleChildScrollView(
+          primary: coverRail ? true : null,
+          physics: coverRail ? const AlwaysScrollableScrollPhysics() : null,
+          padding: const EdgeInsets.fromLTRB(
+            Grid.gutter,
+            Grid.xxs,
+            Grid.gutter,
+            Grid.xs,
+          ),
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              choices('What to show', _activityTypeOptions, type),
-              if (type.value != InboxFilter.reminders &&
-                  type.value != InboxFilter.drafts) ...[
+              if (pendingType.value != InboxFilter.reminders &&
+                  pendingType.value != InboxFilter.drafts) ...[
+                choices(
+                  'Sort by',
+                  views,
+                  pendingView.value,
+                  (value) => pendingView.value = value,
+                ),
                 const SizedBox(height: Grid.sm),
-                choices('From', _senderOptions, sender),
+              ],
+              choices(
+                'What to show',
+                _activityTypeOptions,
+                pendingType.value,
+                (value) => pendingType.value = value,
+              ),
+              if (pendingType.value != InboxFilter.reminders &&
+                  pendingType.value != InboxFilter.drafts) ...[
+                const SizedBox(height: Grid.sm),
+                choices(
+                  'From',
+                  _senderOptions,
+                  pendingSender.value,
+                  (value) => pendingSender.value = value,
+                ),
               ],
             ],
           ),
-        ),
-      );
-    },
+        );
+      },
+    );
+    if (apply == true && context.mounted) {
+      type.value = pendingType.value;
+      sender.value = pendingSender.value;
+      view.value = pendingView.value;
+    }
+  } finally {
+    pendingType.dispose();
+    pendingSender.dispose();
+    pendingView.dispose();
+  }
+}
+
+EdgeInsets _activityScrollPadding(
+  BuildContext context, {
+  double horizontal = 0,
+  double top = Grid.xxs,
+  double bottom = Grid.xxs,
+}) => EdgeInsets.fromLTRB(
+  horizontal,
+  top,
+  horizontal,
+  MediaQuery.paddingOf(context).bottom + bottom,
+);
+
+/// Conversation-oriented Activity inbox.
+///
+/// Matches desktop's Home inbox item design and semantics (see
+/// `desktop/src/features/home/ui/InboxListPane.tsx`): full sender avatar +
+/// name, destination chip, time,
+/// message preview — while keeping mobile's list → canonical destination
+/// navigation. Row taps deep-link to the represented message (oldest unread
+/// for grouped conversations) rather than just opening the channel.
+const _activityTypeOptions = {
+  InboxFilter.all: 'All',
+  InboxFilter.thread: 'Threads',
+  InboxFilter.mention: 'Mentions',
+  InboxFilter.dm: 'DMs',
+  InboxFilter.reminders: 'Reminders',
+  InboxFilter.drafts: 'Drafts',
+};
+
+enum ActivitySort { chronological, unreadFirst }
+
+// Roll in the order the choices appear in the sheet, including sender changes.
+({String text, int order}) activityFilterTitle(
+  InboxFilter type,
+  String sender,
+) {
+  final order =
+      _activityTypeOptions.keys.toList().indexOf(type) * _senderOptions.length;
+  final label = _activityTypeOptions[type]!;
+  if (type == InboxFilter.drafts || type == InboxFilter.reminders) {
+    return (text: label, order: order);
+  }
+  final base = type == InboxFilter.all ? 'All Activity' : label;
+  return (
+    text: sender == 'Anyone' ? base : '$base · $sender',
+    order: order + _senderOptions.keys.toList().indexOf(sender),
   );
+}
+
+/// Snapshot only the openers that can move between these two filters.
+/// Participation itself is mutable, so compare membership by value.
+@immutable
+class _JoinedOpeners {
+  const _JoinedOpeners(this.ids);
+  final Set<String> ids;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _JoinedOpeners && setEquals(ids, other.ids);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(ids);
 }

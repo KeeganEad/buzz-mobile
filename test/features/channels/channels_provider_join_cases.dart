@@ -717,9 +717,9 @@ void _confirmedJoinCases() {
       });
       tearDown(() => container.dispose());
 
-      Future<void> add() {
+      Future<void> add({String policy = 'owner_only'}) {
         session.dmAddRefusals.add(
-          'forbidden: policy:owner_only — no (agent $scout)',
+          'forbidden: policy:$policy — no (agent $scout)',
         );
         return actions.addToDm(
           channelId: dmId,
@@ -757,6 +757,30 @@ void _confirmedJoinCases() {
           ),
         );
       });
+
+      for (final match in [false, true]) {
+        test(
+          'only exact trimmed names need an owner for a nobody refusal (match $match)',
+          () async {
+            container.read(userCacheProvider.notifier)
+              ..put(UserProfile(pubkey: me, displayName: 'Alex Example'))
+              ..put(
+                UserProfile(
+                  pubkey: scout,
+                  displayName: match ? ' Alex Example ' : 'alex example',
+                  ownerPubkey: morgan,
+                ),
+              );
+            await expectLater(
+              add(policy: 'nobody'),
+              throwsA(isA<DmAgentRefused>()),
+            );
+            expect(session.profileReads, [
+              if (match) [morgan],
+            ]);
+          },
+        );
+      }
 
       test('loads every agent owner in one read', () async {
         container.read(userCacheProvider.notifier)

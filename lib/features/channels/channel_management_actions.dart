@@ -446,7 +446,7 @@ class ChannelActions {
     var sources = _ref.read(identityNameSourcesProvider);
     final owner = sources.factFor(refusal.agent)?.ownerPubkey;
     String? nameOf(String? key) =>
-        key == null ? null : sources.factFor(key)?.name.trim().toLowerCase();
+        key == null ? null : sources.factFor(key)?.name.trim();
     final clashing = {nameOf(refusal.agent), ?nameOf(owner)};
     final namesakes = [
       for (final key in keys)

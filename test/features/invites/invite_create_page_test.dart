@@ -58,7 +58,7 @@ void main() {
               ),
             ],
             child: MaterialApp(
-              theme: AppTheme.light(),
+              theme: left ? AppTheme.dark() : AppTheme.light(),
               home: DuoToolbarScope(
                 active: true,
                 strip: FoldStrip(
@@ -74,6 +74,15 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        final paneDivider = find.byType(VerticalDivider);
+        final theme = Theme.of(tester.element(paneDivider));
+        final rule = theme.colorScheme.outlineVariant;
+        expect(rule, isNot(theme.scaffoldBackgroundColor));
+        expect(tester.widget<VerticalDivider>(paneDivider).color, rule);
+        expect(
+          find.byWidgetPredicate((w) => w is Divider && w.color == rule),
+          findsAtLeastNWidgets(2),
+        );
         final title = tester.getRect(
           find.byKey(const ValueKey('invite-title-pane')),
         );

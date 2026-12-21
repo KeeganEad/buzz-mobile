@@ -606,11 +606,12 @@ class DeviceVoiceNotePlayerController extends VoiceNotePlayerController {
       // Awaited first: a hosted relay may need a fresh assertion, and a newer
       // operation started meanwhile must win.
       final headers = await remote.headers();
-      if (playbackOperationGeneration != _playbackOperationGeneration) {
+      if (_disposed ||
+          playbackOperationGeneration != _playbackOperationGeneration) {
         if (!requestAbort.isCompleted) requestAbort.complete();
         return null;
       }
-      final request = http.AbortableStreamedRequest(
+      final request = http.AbortableRequest(
         'GET',
         uri,
         abortTrigger: requestAbort.future,

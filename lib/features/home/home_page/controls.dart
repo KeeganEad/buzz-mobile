@@ -1,6 +1,23 @@
 part of '../home_page.dart';
 
 extension _HomeControls on HomePage {
+  /// Settings rises from the bottom like Search, on an opaque page that keeps
+  /// the platform's Back gestures.
+  Route<void> _settingsRoute(bool reducedMotion, {bool openPresence = false}) =>
+      BottomUpPageRoute<void>(
+        // As a Material page route does, so screen readers announce the new
+        // screen.
+        builder: (context) => Semantics(
+          scopesRoute: true,
+          explicitChildNodes: true,
+          child: (openPresence
+              ? presenceSettingsPageBuilder ?? settingsPageBuilder
+              : settingsPageBuilder)(context),
+        ),
+        reducedMotion: reducedMotion,
+        platformBackGestures: true,
+      );
+
   ({
     Widget Function() profileButton,
     Widget Function(bool, ConversationPaneController?) inboxOptions,
@@ -14,10 +31,10 @@ extension _HomeControls on HomePage {
     required BuildContext context,
     required bool hasRail,
     required VoidCallback openSettings,
-    required ValueChanged<WidgetBuilder> openPage,
     required ValueChanged<VoidCallback> cover,
     required ValueNotifier<InboxFilter> activityType,
     required ValueNotifier<String> activitySender,
+    required ValueNotifier<ActivitySort> activitySort,
     required ValueNotifier<bool> showSummary,
     required VoidCallback openSearch,
     required List<({String label, String symbol, VoidCallback? onPressed})>
@@ -45,16 +62,28 @@ extension _HomeControls on HomePage {
           onPressed: openSettings,
           profileBuilder: (child) => _ProfileMenuData(
             child: child,
-            appearance: communityAppearancePageBuilder == null
-                ? null
-                : () => openPage(communityAppearancePageBuilder!),
+            openPresence: () => cover(
+              () => Navigator.of(
+                context,
+              ).push(_settingsRoute(reducedMotion, openPresence: true)),
+            ),
           ),
         ),
       ],
     );
-    void openActivityFilters() => cover(() {
-      if (changeTab(MobileTab.activity)) {
-        unawaited(showActivityFilters(context, activityType, activitySender));
+    final filtersOpen = useValueNotifier(false);
+    void openActivityFilters() => cover(() async {
+      if (!changeTab(MobileTab.activity)) return;
+      filtersOpen.value = true;
+      try {
+        await showActivityFilters(
+          context,
+          activityType,
+          activitySender,
+          activitySort,
+        );
+      } finally {
+        if (context.mounted) filtersOpen.value = false;
       }
     });
     void openOptions() => cover(() async {
@@ -209,6 +238,9 @@ extension _HomeControls on HomePage {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
           child: _ActivitySegments(
+            filtersOpen: filtersOpen,
+            type: activityType,
+            sender: activitySender,
             selectedTab: selectedTab,
             progress: page,
             onChanged: (value) {
@@ -315,8 +347,8 @@ Widget _homeRail(
 }
 
 class _ProfileMenuData extends HookConsumerWidget {
-  const _ProfileMenuData({required this.child, required this.appearance});
-  final VoidCallback? appearance;
+  const _ProfileMenuData({required this.child, required this.openPresence});
+  final VoidCallback openPresence;
   final Widget Function(NavigationProfile) child;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -369,7 +401,8 @@ class _ProfileMenuData extends HookConsumerWidget {
         'away' => context.appColors.warning,
         _ => context.buzz.statusOffline,
       }).toARGB32(),
-      appearance: appearance,
+      openPresence: openPresence,
+      appearance: null,
       avatar: useFuture(future, preserveState: false).data,
     ));
   }
