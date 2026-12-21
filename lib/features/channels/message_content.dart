@@ -59,6 +59,7 @@ import 'message_content/edited_marker.dart';
 import 'message_content/buzz_link_label.dart';
 import 'message_content/channel_token_pattern.dart';
 import 'message_mention_pill.dart';
+import '../../shared/mentions/mention_tags.dart';
 import 'mentions/mention_candidates_provider.dart';
 import 'message_gallery.dart';
 import 'message_gallery_frame.dart';
@@ -370,6 +371,9 @@ class MessageContent extends HookConsumerWidget {
       customEmojiFromTags(tags),
       ref.watch(customEmojiListProvider),
     );
+    // The keys this message notified, so the names it didn't notify draw as
+    // such. An edit carries no tags, so it can't say.
+    final notified = edited ? null : notifiedMentionKeys(tags);
     final mentionPresentationKey = [
       for (final entry
           in (resolvedMentionNames.entries.toList()
@@ -377,6 +381,7 @@ class MessageContent extends HookConsumerWidget {
         '${entry.key}\u0000${entry.value}',
       ...(resolvedAgentMentionPubkeys.toList()..sort()),
       ...(signedMentionPubkeys.toList()..sort()),
+      if (notified != null) ...['notified', ...(notified.toList()..sort())],
     ].join('\u0001');
 
     // Decided here rather than by the caller: this is where the event's own
@@ -443,6 +448,7 @@ class MessageContent extends HookConsumerWidget {
       customEmoji: customEmoji,
       emojiSize: inlineCustomEmojiSize,
       tags: tags,
+      notified: notified,
       hasMediaReply: onMediaReply != null,
       hasMediaMore: onMediaMore != null,
       onMentionTap: onMentionTap,
@@ -507,6 +513,7 @@ class MessageContent extends HookConsumerWidget {
             resolvedChannelNames,
             linkRecognizers,
             imetaByUrl,
+            notified,
           ),
           imageBuilder: (context, maskedUrl, _, _) {
             final imageUrl = unmaskInlinePatterns(maskedUrl);

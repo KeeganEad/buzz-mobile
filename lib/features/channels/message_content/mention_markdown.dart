@@ -25,6 +25,9 @@ class _MentionMd {
   final Map<String, String> mentionNames;
   final Map<String, String> mentionLabels;
   final Set<String> agentMentionPubkeys;
+
+  /// The keys the message notified; null when it can't say.
+  final Set<String>? notified;
   final void Function(String pubkey)? onMentionTap;
   late final RegExp _exp = _buildPrefixPattern(
     prefix: '@',
@@ -39,6 +42,7 @@ class _MentionMd {
     required this.mentionNames,
     required this.mentionLabels,
     required this.agentMentionPubkeys,
+    required this.notified,
     this.onMentionTap,
   });
 
@@ -79,6 +83,7 @@ class _MentionMd {
       ownBubble: ownBubble,
       semanticsLabel: fullLabel,
       isAgent: isAgent,
+      quiet: pubkey != null && notified != null && !notified!.contains(pubkey),
       textStyle: style,
     );
 
@@ -107,6 +112,7 @@ extension _MentionLinks on MessageContent {
     Map<String, String> resolvedChannelNames,
     _LinkTextRecognizers recognizers,
     Map<String, ImetaEntry> imetaByUrl,
+    Set<String>? notified,
   ) =>
       identityMentionSpan(
         link,
@@ -117,6 +123,7 @@ extension _MentionLinks on MessageContent {
         agentMentionPubkeys,
         onMentionTap,
         ownBubble: _onOutgoingBubble,
+        notified: notified,
       ) ??
       _buildLink(
         link,

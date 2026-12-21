@@ -8,6 +8,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -264,6 +265,123 @@ void main() {
         isNull,
       );
       expect(find.text('A'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a name the message tagged only as a reference draws as not notified',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final link = '[@Alice](nostr:${fullNpub(_alice)!})';
+      // Each row: the message's tags, whether it's an edit, and whether Bob's
+      // text mention and Alice's identity link draw as not notified.
+      final rows = <(String, List<List<String>>, bool, bool, bool)>[
+        (
+          'reference tag only',
+          [
+            ['h', 'room'],
+            ['mention', _personKey],
+          ],
+          false,
+          true,
+          true,
+        ),
+        (
+          'both tagged p',
+          [
+            ['h', 'room'],
+            ['p', _personKey],
+            ['mention', _personKey],
+            ['p', _alice],
+          ],
+          false,
+          false,
+          false,
+        ),
+        (
+          "a thread reply's channel copy",
+          [
+            ['h', 'room'],
+            ['mention', _personKey],
+            ['buzz:sent-from-thread', 'f' * 64],
+          ],
+          false,
+          false,
+          false,
+        ),
+        (
+          'an edit, whose tags name no one',
+          [
+            ['h', 'room'],
+            ['e', 'f' * 64],
+          ],
+          true,
+          false,
+          false,
+        ),
+      ];
+      final theme = mobileAppearanceTheme(Brightness.light, '#c0a2f1');
+      final chat = theme.extension<ChatColors>()!;
+      for (final (name, tags, edited, bobQuiet, aliceQuiet) in rows) {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              // The viewer is Bob: a name of yours the message didn't notify
+              // loses the self highlight.
+              myPubkeyProvider.overrideWithValue(_personKey),
+              userCacheProvider.overrideWith(_Alice.new),
+            ],
+            child: MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: AppMarkdownTheme(
+                  child: MessageContent(
+                    content: '@Bob Smith and $link',
+                    tags: tags,
+                    edited: edited,
+                    mentionNames: const {
+                      _personKey: 'Bob Smith',
+                      _alice: 'Alice',
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        void expectPill(String label, String key, bool quiet) {
+          final pill = find.byWidgetPredicate(
+            (w) => w is MessageMentionPill && w.pubkey == key,
+          );
+          expect(pill, findsOneWidget, reason: name);
+          final box = tester.widget<Container>(
+            find.descendant(of: pill, matching: find.byType(Container)).first,
+          );
+          final fill = (box.decoration! as BoxDecoration).color!;
+          final dashed = tester
+              .widgetList<CustomPaint>(
+                find.descendant(of: pill, matching: find.byType(CustomPaint)),
+              )
+              .any((paint) => paint.foregroundPainter != null);
+          expect(dashed, quiet, reason: '$name: $label outline');
+          expect(
+            // The pill's label joins the text around it in one node.
+            find.bySemanticsLabel(RegExp("$label wasn't notified")),
+            quiet ? findsOneWidget : findsNothing,
+            reason: name,
+          );
+          if (quiet) {
+            expect(fill, Colors.transparent, reason: name);
+          } else if (key == _personKey) {
+            expect(fill, chat.outgoing, reason: '$name: self highlight');
+          }
+        }
+
+        expectPill('Bob Smith', _personKey, bobQuiet);
+        expectPill('Alice', _alice, aliceQuiet);
+      }
+      semantics.dispose();
     },
   );
 
