@@ -50,7 +50,7 @@ class MessageMentionPill extends ConsumerWidget {
   final bool showPortrait;
 
   /// Whether the message names this identity without notifying them: drawn
-  /// as desktop draws it, a dashed outline in muted ink instead of the fill,
+  /// with a dashed outline in readable message ink and no fill,
   /// with no self highlight, and read out as not notified.
   final bool quiet;
 
@@ -85,10 +85,6 @@ class MessageMentionPill extends ConsumerWidget {
     final chat = ChatColors.of(context);
     final ink = composer
         ? context.colors.primary
-        : quiet
-        ? (coloredBubble
-              ? chat.foreground.withValues(alpha: 0.75)
-              : context.buzz.textMetadata)
         : coloredBubble || isSelf
         ? chat.foreground
         : context.colors.onSurface;
@@ -217,12 +213,14 @@ class MessageMentionPill extends ConsumerWidget {
 
 /// A one-pixel dashed outline inside the pill's rounded edge.
 class _DashedOutline extends CustomPainter {
-  const _DashedOutline(this.color, this.radius);
+  _DashedOutline(this.color, this.radius);
   final Color color;
   final double radius;
 
-  @override
-  void paint(Canvas canvas, Size size) {
+  Size? _size;
+  late Path _dashes;
+
+  Path _outline(Size size) {
     final rect = (Offset.zero & size).deflate(.5);
     final outline = Path()
       ..addRRect(
@@ -231,15 +229,26 @@ class _DashedOutline extends CustomPainter {
           Radius.circular(math.min(radius, rect.shortestSide / 2)),
         ),
       );
+    final dashes = Path();
+    for (final metric in outline.computeMetrics()) {
+      for (double start = 0; start < metric.length; start += 5) {
+        dashes.addPath(metric.extractPath(start, start + 3), Offset.zero);
+      }
+    }
+    return dashes;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (_size != size) {
+      _dashes = _outline(size);
+      _size = size;
+    }
     final paint = Paint()
       ..color = color
       ..strokeWidth = 1
       ..style = PaintingStyle.stroke;
-    for (final metric in outline.computeMetrics()) {
-      for (double start = 0; start < metric.length; start += 5) {
-        canvas.drawPath(metric.extractPath(start, start + 3), paint);
-      }
-    }
+    canvas.drawPath(_dashes, paint);
   }
 
   @override
@@ -391,11 +400,12 @@ class _IdentityLinkPill extends HookConsumerWidget {
   }
 }
 
-/// The keys a message's [tags] name. Requests, after this build, the
+/// Signed keys bind names. Only addressed keys count as recipients.
+/// Requests, after this build, the
 /// profiles of those [mentionNames] can't name yet, so their plain "@Name"
 /// text becomes a chip once the profile arrives; a row that watches those
 /// profiles rebuilds then, and nothing else does.
-Set<String> loadMentionProfiles(
+({Set<String> signed, Set<String> addressed}) loadMentionProfiles(
   WidgetRef ref,
   List<List<String>> tags,
   Map<String, String> mentionNames,
@@ -403,23 +413,18 @@ Set<String> loadMentionProfiles(
   final read = readMentionTags(tags);
   bool unnamed(String pubkey) =>
       mentionIdentityLinkName(pubkey, mentionNames[pubkey]) == null;
-  requestLinkedProfiles(ref, [
-    // A workflow's owner attribution names no one in the text.
-    for (final pubkey in read.mentions)
-      if (tagsAddress(tags, pubkey) && unnamed(pubkey)) pubkey,
-    for (final pubkey in read.references)
-      if (unnamed(pubkey)) pubkey,
-  ]);
+  // Workflow attribution binds a name but does not address the owner.
+  final addressed = {
+    for (final key in read.mentions)
+      if (tagsAddress(tags, key)) key,
+  };
+  final named = {...addressed, ...read.references};
+  requestLinkedProfiles(ref, named.where(unnamed));
   // A named key whose name only a background lookup cached still gets its
   // verified name.
   final cache = ref.read(userCacheProvider.notifier);
   final seen = [
-    for (final pubkey in {
-      // A workflow's owner attribution draws no name.
-      for (final pubkey in read.mentions)
-        if (tagsAddress(tags, pubkey)) pubkey,
-      ...read.references,
-    })
+    for (final pubkey in named)
       if (!unnamed(pubkey) && cache.needsSeenTracking(pubkey)) pubkey,
   ];
   if (seen.isNotEmpty) {
@@ -429,5 +434,5 @@ Set<String> loadMentionProfiles(
       }
     });
   }
-  return {...read.mentions, ...read.references};
+  return (signed: {...read.mentions, ...read.references}, addressed: addressed);
 }

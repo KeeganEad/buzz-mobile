@@ -101,12 +101,14 @@ class _CardMessage extends ConsumerWidget {
     required this.channelId,
     required this.style,
     this.tags = const [],
+    this.showMentionNotifications = false,
     this.own = false,
   });
   final String text, channelId;
   final TextStyle style;
   final List<List<String>> tags;
   final bool own;
+  final bool showMentionNotifications;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -142,6 +144,7 @@ class _CardMessage extends ConsumerWidget {
         child: MessageContent(
           content: text,
           tags: tags,
+          showMentionNotifications: showMentionNotifications,
           baseStyle: style,
           ownMessage: own,
           externalBubble: own,
@@ -409,6 +412,7 @@ class _ChannelRecap extends StatelessWidget {
             message.content,
             channelId: item.channel.id,
             tags: message.tags,
+            showMentionNotifications: !message.edited,
             style: messageBodyTextStyle.copyWith(color: ink),
           ),
         ),

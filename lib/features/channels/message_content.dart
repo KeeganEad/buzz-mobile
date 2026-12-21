@@ -59,7 +59,6 @@ import 'message_content/edited_marker.dart';
 import 'message_content/buzz_link_label.dart';
 import 'message_content/channel_token_pattern.dart';
 import 'message_mention_pill.dart';
-import '../../shared/mentions/mention_tags.dart';
 import 'mentions/mention_candidates_provider.dart';
 import 'message_gallery.dart';
 import 'message_gallery_frame.dart';
@@ -207,6 +206,10 @@ class MessageContent extends HookConsumerWidget {
   /// prose, else on its own line after a closing block or trailing media.
   final bool edited;
 
+  /// Only original message bodies can tell who was addressed. Home folds
+  /// edits without showing an edit marker, so this is independent of [edited].
+  final bool showMentionNotifications;
+
   /// Allows a multi-image carousel to reclaim leading space reserved by the
   /// surrounding message layout, while keeping its image count aligned with
   /// the message body.
@@ -242,6 +245,7 @@ class MessageContent extends HookConsumerWidget {
     this.maxLines,
     this.scaleEmojiOnly = false,
     this.edited = false,
+    this.showMentionNotifications = false,
     this.mediaCarouselLeadingOverflow = 0,
     this.mediaCarouselTrailingOverflow = 0,
   });
@@ -292,12 +296,12 @@ class MessageContent extends HookConsumerWidget {
                   color: context.colors.onSurface,
                 ))
             ?.copyWith(color: _onOutgoingBubble ? ownTextColor : null);
-    final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
+    final (:signed, :addressed) = loadMentionProfiles(ref, tags, mentionNames);
     final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
       ref,
       content,
       mentionNames,
-      signedMentionPubkeys,
+      signed,
     );
     final resolvedAgentMentionPubkeys = {
       ...agentMentionPubkeys.map((pubkey) => pubkey.toLowerCase()),
@@ -371,16 +375,23 @@ class MessageContent extends HookConsumerWidget {
       customEmojiFromTags(tags),
       ref.watch(customEmojiListProvider),
     );
-    // The keys this message notified, so the names it didn't notify draw as
-    // such. An edit carries no tags, so it can't say.
-    final notified = edited ? null : notifiedMentionKeys(tags);
+    // Channel copies intentionally replace recipients with references.
+    final notified =
+        showMentionNotifications &&
+            !edited &&
+            tags.isNotEmpty &&
+            !tags.any(
+              (tag) => tag.isNotEmpty && tag.first == 'buzz:sent-from-thread',
+            )
+        ? addressed
+        : null;
     final mentionPresentationKey = [
       for (final entry
           in (resolvedMentionNames.entries.toList()
             ..sort((a, b) => a.key.compareTo(b.key))))
         '${entry.key}\u0000${entry.value}',
       ...(resolvedAgentMentionPubkeys.toList()..sort()),
-      ...(signedMentionPubkeys.toList()..sort()),
+      ...(signed.toList()..sort()),
       if (notified != null) ...['notified', ...(notified.toList()..sort())],
     ].join('\u0001');
 

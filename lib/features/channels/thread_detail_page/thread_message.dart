@@ -347,6 +347,7 @@ class _ThreadMessage extends HookConsumerWidget {
                                         key: swipeContentKey,
                                         content: message.content,
                                         edited: message.edited,
+                                        showMentionNotifications: true,
                                         bubble: true,
                                         additionalTextWidth:
                                             !ownMessage && !showSenderIdentity

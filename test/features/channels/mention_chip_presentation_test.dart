@@ -339,6 +339,7 @@ void main() {
                     content: '@Bob Smith and $link',
                     tags: tags,
                     edited: edited,
+                    showMentionNotifications: true,
                     mentionNames: const {
                       _personKey: 'Bob Smith',
                       _alice: 'Alice',

@@ -373,6 +373,9 @@ void main() {
         final pill = find.byWidgetPredicate(
           (w) => w is MessageMentionPill && w.pubkey == key,
         );
+        for (final chip in tester.widgetList<MessageMentionPill>(pill)) {
+          expect(chip.quiet, isFalse);
+        }
         expect(
           find.descendant(of: pill, matching: find.byType(AvatarImage)),
           findsWidgets,
