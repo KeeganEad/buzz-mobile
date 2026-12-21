@@ -175,17 +175,7 @@ final threadRepliesProvider = FutureProvider.autoDispose
           }
         }
         final events = [...replies, ...aux];
-        final changed = {
-          for (final event in aux)
-            if (event.kind == EventKind.streamMessageEdit ||
-                event.kind == EventKind.deletion ||
-                event.kind == EventKind.nip29DeleteEvent)
-              for (final tag in event.tags)
-                if (tag.length > 1 && tag.first == 'e') tag[1],
-        };
-        if (current && changed.isNotEmpty) {
-          ref.read(soloPreviewInvalidationsProvider.notifier).add(changed);
-        }
+        if (current) invalidateSoloHistory(ref, aux);
         if (current && liveWatermark != null && ref.exists(liveProvider)) {
           ref.read(liveProvider.notifier).reconcileRefresh(liveWatermark);
         }

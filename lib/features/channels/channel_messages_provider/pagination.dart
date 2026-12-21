@@ -223,6 +223,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         final pageVersion = ++_threadQuerySerial;
         final page = await _fetchWindowPage(session, cursor);
         if (!_isCurrentInit(initVersion)) return false;
+        _invalidatePreviews(page.aux);
         _updateWindowStore((store) => appendOlderChannelWindow(store, page));
         _reconcilePageSummaries(page, pageVersion);
         _reachedOldest = !channelWindowHasMore(_windowStore);
@@ -261,6 +262,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         older.where((event) => isOlderThanChannelCursor(event, oldest)).toList()
           ..sort(compareChannelTimelineEventsChronologically);
     if (preceding.isEmpty) return false;
+    _invalidatePreviews(preceding);
     _legacyHistoryCursor = _nextCursor(preceding, oldest, 'Channel history');
     final seenIds = _historyState.value?.map((e) => e.id).toSet() ?? {};
     // A relay can repeat an event within one page, not just across pages.

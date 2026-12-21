@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/activity/solo_preview_invalidations.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/home/home_feed_snapshot_storage.dart';
@@ -33,10 +34,8 @@ const _channelLiveEventKinds = [
   EventKind.channelThreadSummary,
 ];
 
-/// Provides the message list for a specific channel. Registers a live
-/// subscription first, then syncs history via the server-assembled channel
-/// window fast path, falling back to the legacy websocket history path when the
-/// relay does not return a valid NIP-CW bounds overlay.
+/// Subscribes before loading the channel window, with legacy history as
+/// fallback when the relay supplies no valid NIP-CW bounds.
 class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     with _SummaryEditAuthority {
   final String channelId;
@@ -136,6 +135,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   );
 
   ChannelMessagesNotifier(this.channelId, {this.flatTimeline = false});
+
+  void _invalidatePreviews(Iterable<NostrEvent> events) =>
+      invalidateSoloHistory(ref, events);
 
   bool get _summaryMounted => ref.mounted;
   RelaySessionNotifier get _summarySession =>
@@ -456,6 +458,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
             ? null
             : _nextCursor(history, null, 'Channel history');
       }
+      _invalidatePreviews(wireEvents);
       _confirmLocalMessages(history.map((event) => event.id));
 
       final existing = state.value ?? const <NostrEvent>[];

@@ -349,7 +349,6 @@ class ActivityPage extends HookConsumerWidget {
             continue;
           }
           relevant.add(e.id);
-          if (invalid.contains(e.id)) covered.add(e.id);
           final target = soloIds.contains(id)
               ? targets[id]
               : soloHistory[id]?.id;
@@ -371,9 +370,12 @@ class ActivityPage extends HookConsumerWidget {
         final event = selected[id];
         final forced = soloIds.contains(id);
         if (event == null || invalid.contains(event.id)) {
-          if (forced && sender.value == 'Anyone') manual.add(channel);
-          if (event != null && targets[id] == event.id) {
-            titleTargets[id] = event;
+          if (forced && sender.value == 'Anyone') {
+            manual.add(channel);
+            if (event != null) {
+              titleTargets[id] = event;
+              covered.add(event.id);
+            }
           }
           continue;
         }

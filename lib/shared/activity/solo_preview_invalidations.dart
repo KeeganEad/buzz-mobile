@@ -2,7 +2,22 @@ import 'dart:async';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import '../relay/relay_provider.dart';
+import '../relay/relay.dart';
+
+void invalidateSoloHistory(Ref ref, Iterable<NostrEvent> events) {
+  // Match live delivery conservatively without resolving edit authority here.
+  final changed = {
+    for (final event in events)
+      if (event.kind == EventKind.streamMessageEdit ||
+          event.kind == EventKind.deletion ||
+          event.kind == EventKind.nip29DeleteEvent)
+        for (final tag in event.tags)
+          if (tag.length > 1 && tag.first == 'e') tag[1],
+  };
+  if (changed.isNotEmpty) {
+    ref.read(soloPreviewInvalidationsProvider.notifier).add(changed);
+  }
+}
 
 /// Activity does not resolve edits. Remember only IDs whose feed text may
 /// have changed, even if the notice came before Activity opened. No observer

@@ -57,6 +57,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../helpers/fake_relay.dart';
 import '../../helpers/thread_ids.dart';
 import '../../helpers/top_level_header_expectations.dart';
 
@@ -260,6 +261,139 @@ void main() {
     );
   }
 
+  for (final offline in [true, false]) {
+    testWidgets(
+      offline
+          ? 'Solo history edits retire stale previews'
+          : 'Solo edits keep both mentions reachable',
+      (tester) async {
+        final relay = FakeRelay();
+        final author = nostr.Keys('a' * 64);
+        final chat = Channel(
+          id: 'solo',
+          name: 'Trip notes',
+          channelType: 'stream',
+          visibility: 'private',
+          description: '',
+          createdBy: relay.keys.public,
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+          labels: const ['buzz.solo'],
+        );
+        final original = relay.sign(
+          kind: 9,
+          author: author,
+          content: 'Original notes',
+          createdAt: now - 3,
+          tags: [
+            ['h', chat.id],
+            ['p', relay.keys.public],
+          ],
+        );
+        final edit = relay.sign(
+          kind: EventKind.streamMessageEdit,
+          author: author,
+          content: 'Updated notes',
+          createdAt: now - 1,
+          tags: [
+            ['h', chat.id],
+            ['e', original.id],
+          ],
+        );
+        relay.seed([original, if (offline) edit]);
+        final newer = 'b' * 64;
+        FeedItem mention(String id, String text, int time) => FeedItem(
+          id: id,
+          kind: 9,
+          pubkey: author.public,
+          content: text,
+          createdAt: time,
+          channelId: chat.id,
+          channelName: chat.name,
+          tags: const [],
+          category: 'mention',
+        );
+        await tester.pumpWidget(
+          await buildTestable(
+            channels: [chat],
+            overrides: relay.overrides,
+            readContexts: {chat.id: now},
+            manualChannels: Provider<List<Channel>>(
+              (ref) =>
+                  ref
+                      .watch(readStateProvider)
+                      .locallyForcedChannelIds
+                      .contains(chat.id)
+                  ? [chat]
+                  : [],
+            ),
+            feed: HomeFeedResponse(
+              mentions: [
+                mention(original.id, original.content, now - 3),
+                if (!offline) mention(newer, 'Newer notes', now - 2),
+              ],
+              needsAction: [],
+              activity: [],
+              agentActivity: [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        );
+        if (offline) {
+          final timeline = meMessagesProvider(chat.id);
+          final sub = scope.listen(timeline, (_, _) {});
+          await tester.pumpAndSettle();
+          expect(
+            scope.read(timeline).requireValue.map((e) => e.id),
+            contains(edit.id),
+          );
+          sub.close();
+        }
+        final reads =
+            scope.read(readStateProvider.notifier) as _FakeReadStateNotifier;
+        reads.markContextUnread(chat.id, channelId: chat.id);
+        await tester.pumpAndSettle();
+        Finder row(String id) => find.byKey(ValueKey('inbox-row-$id'));
+        if (offline) {
+          expect(find.textContaining(original.content), findsNothing);
+          await tester.tap(find.widgetWithText(ListTile, chat.name));
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+                .initialMessageId,
+            original.id,
+          );
+          return;
+        }
+        expect(row(original.id), findsOneWidget);
+        scope.read(soloPreviewInvalidationsProvider.notifier).add([
+          original.id,
+        ]);
+        await tester.pumpAndSettle();
+        expect(row(original.id), findsOneWidget);
+        expect(row(newer), findsOneWidget);
+        await tester.drag(row(newer), const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+        expect(row(original.id), findsOneWidget);
+        expect(row(newer), findsOneWidget);
+        await tester.tap(row(original.id));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+              .initialMessageId,
+          original.id,
+        );
+      },
+    );
+  }
+
   for (final local in [false, true]) {
     testWidgets(
       'Solo Activity preserves ${local ? "shared reply" : "personal chat"} scope',
@@ -460,7 +594,10 @@ void main() {
         }
         reads.markContextUnread(msgContextKey('other'), channelId: chat.id);
         await tester.pumpAndSettle();
-        await tester.drag(find.text(chat.name), const Offset(-600, 0));
+        await tester.drag(
+          find.widgetWithText(ListTile, chat.name),
+          const Offset(-600, 0),
+        );
         await tester.pumpAndSettle();
         expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
       },
