@@ -5,6 +5,7 @@ import 'package:duo_kit/duo_kit.dart';
 
 import 'duo_toolbar.dart';
 
+import 'dart:async';
 import 'dart:math' show max, min;
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,7 @@ import 'package:flutter/rendering.dart'
         RenderProxyBox,
         RenderShiftedBox,
         TransformLayer;
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../theme/theme.dart';
@@ -33,6 +35,7 @@ export 'ios_navigation_bar.dart' show IosNavigationAction;
 
 part 'frosted_app_bar/centered_navigation_layout.dart';
 part 'frosted_title_room.dart';
+part 'frosted_title_semantics.dart';
 
 /// Space below the Android conversation toolbar controls.
 double conversationNavigationBottomPadding(BuildContext context) =>
@@ -186,6 +189,9 @@ class FrostedAppBar extends StatelessWidget {
   /// Whether to infer a back button from the current navigator.
   final bool automaticallyImplyLeading;
 
+  /// Play a selection click when the inferred Material Back button is pressed.
+  final bool hapticOnBack;
+
   /// Widget displayed in the center/title area.
   final Widget? title;
 
@@ -257,6 +263,9 @@ class FrostedAppBar extends StatelessWidget {
 
   /// Portraits floating above a DM title; empty for ordinary channel headers.
   final List<IosNavigationAction> nativeTitleAvatars;
+
+  /// A Flutter title that manages its own portraits above the label.
+  final bool stackedTitle;
   final double? nativeTitleMaxWidth;
   final Color? nativeTitlePresenceColor;
 
@@ -313,6 +322,7 @@ class FrostedAppBar extends StatelessWidget {
     this.nativeEphemeralLabel,
     this.nativeTitleAvatar,
     this.nativeTitleAvatars = const [],
+    this.stackedTitle = false,
     this.nativeTitleMaxWidth,
     this.nativeTitlePresenceColor,
     this.nativeTitleRefreshing = false,
@@ -336,6 +346,7 @@ class FrostedAppBar extends StatelessWidget {
     this.railOnly = false,
     this.leading,
     this.automaticallyImplyLeading = true,
+    this.hapticOnBack = false,
     this.title,
     this.centerTitle = false,
     this.titleStyle,
@@ -731,8 +742,7 @@ class FrostedAppBar extends StatelessWidget {
                             0.0,
                             1.0,
                           ),
-                          child: Semantics(
-                            header: true,
+                          child: _pageHeading(
                             child: Text(
                               nativeTitle ?? '',
                               key: const ValueKey('expanded-navigation-title'),
@@ -927,7 +937,12 @@ class FrostedAppBar extends StatelessWidget {
                       width: 48,
                       height: 48,
                       child: IconButton(
-                        onPressed: () => Navigator.of(context).pop(),
+                        onPressed: () {
+                          if (hapticOnBack) {
+                            unawaited(HapticFeedback.selectionClick());
+                          }
+                          Navigator.of(context).pop();
+                        },
                         color: defaultTargetPlatform == TargetPlatform.android
                             ? context.colors.onSurface
                             : effectiveIconColor,
@@ -940,7 +955,6 @@ class FrostedAppBar extends StatelessWidget {
                     )
             : null);
 
-    final isPortraitHeading = portraitHeader != null && !useNativeNavigation;
     final rowEndInset =
         horizontalInset +
         (portraitHeader == null
@@ -949,7 +963,8 @@ class FrostedAppBar extends StatelessWidget {
                 0.0,
                 MediaQuery.sizeOf(context).width - portraitHeader.right,
               ));
-    final titleRow = SizedBox(
+    final hasPortraits = stackedTitle || nativeTitleAvatars.isNotEmpty;
+    final row = SizedBox(
       height: barContentHeight,
       child: Padding(
         padding: EdgeInsets.only(left: horizontalInset, right: rowEndInset),
@@ -963,12 +978,10 @@ class FrostedAppBar extends StatelessWidget {
                 ? (MediaQuery.sizeOf(context).width - portraitHeader.right) / 2
                 : 0,
             leading: effectiveLeading,
-            topAlignedActions: nativeTitleAvatars.isNotEmpty,
+            topAlignedActions: hasPortraits,
             title: title == null
                 ? null
-                : Semantics(
-                    header: isPortraitHeading ? true : null,
-                    headingLevel: isPortraitHeading ? 1 : null,
+                : _pageHeading(
                     child: DefaultTextStyle.merge(
                       style: effectiveTitleStyle,
                       overflow: TextOverflow.ellipsis,
@@ -985,7 +998,7 @@ class FrostedAppBar extends StatelessWidget {
                                           ? iosGlassChannelHeaderTitleSpacing
                                           : defaultTargetPlatform ==
                                                     TargetPlatform.android &&
-                                                nativeTitleAvatars.isNotEmpty
+                                                hasPortraits
                                           ? 16
                                           : 0
                                     : horizontalInset < Grid.gutter
@@ -1022,6 +1035,10 @@ class FrostedAppBar extends StatelessWidget {
           ),
         ),
       ),
+    );
+    final titleRow = _titleRowSemantics(
+      row,
+      title == null && collapsingTitle == null ? nativeTitle : null,
     );
     final contentBody = bottomHeight > 0
         ? SizedBox(
@@ -1064,8 +1081,7 @@ class FrostedAppBar extends StatelessWidget {
       child: content,
     );
 
-    if (defaultTargetPlatform == TargetPlatform.android &&
-        nativeTitleAvatars.isNotEmpty) {
+    if (defaultTargetPlatform == TargetPlatform.android && hasPortraits) {
       return Positioned(
         top: 0,
         left: 0,

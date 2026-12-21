@@ -1,3 +1,5 @@
+import '../../shared/widgets/magnetic_stack.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
@@ -6,6 +8,8 @@ import 'dart:math' show max;
 
 import '../../shared/widgets/ios_message_create_button.dart';
 import '../../shared/widgets/inbox_read_swipe.dart';
+import '../../shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import '../../shared/widgets/ios_navigation_metrics.dart';
@@ -29,6 +33,7 @@ import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/theme/expressive.dart' show ConversationHeaderSurface;
 import '../../shared/utils/string_utils.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/widgets/avatar_image.dart';
@@ -746,6 +751,19 @@ class ActivityPage extends HookConsumerWidget {
       }
     }
 
+    final magnetic = useMagneticStack();
+    // Preserve the departing row's position until the gap closes, even
+    // though its read mark is already saved. Never delay the mark itself.
+    final exiting = useListenableSelector(magnetic, () => magnetic.exiting);
+    final segmented = expressiveToolbar && segmentControl != null;
+    final whiteRows = segmented && context.theme.brightness == Brightness.light;
+    final pageTheme = whiteRows
+        ? utilitySurfaceThemeData(context.theme)
+        : context.theme;
+    final pageColor = pageTheme.colorScheme.surface;
+    BorderRadius? segmentRadius(bool first, bool last) =>
+        !segmented ? null : segmentCorners(first, last);
+    bool joinsManual = false;
     late final Widget bodySliver;
     if (filter.value == InboxFilter.reminders) {
       bodySliver = _RemindersList(onOpen: openReminder);
@@ -773,23 +791,32 @@ class ActivityPage extends HookConsumerWidget {
     } else {
       final sections = _activitySections(
         visibleItems,
-        isDone,
+        (item) =>
+            exiting != null &&
+                display == ActivitySort.unreadFirst &&
+                exiting.id == 'inbox-swipe-read-${item.id}'
+            ? exiting.section != 'Unread'
+            : isDone(item),
         today,
         groupUnread: display == ActivitySort.unreadFirst,
       );
+      joinsManual = manual.isNotEmpty && sections.first.heading == 'Unread';
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
-          color: context.colors.surface,
+          color: pageColor,
           borderRadius: const BorderRadius.vertical(
             top: Radius.circular(Radii.dialog),
           ),
         ),
         sliver: SliverPadding(
-          padding: _activityScrollPadding(context),
+          padding: _activityScrollPadding(
+            context,
+            top: segmented && joinsManual ? 0 : Grid.xxs,
+          ),
           sliver: SliverList.builder(
             itemCount: sections.length,
             itemBuilder: (context, index) {
-              final (:heading, :item, :read) = sections[index];
+              final (:section, :heading, :item, :read) = sections[index];
               final channel = item.item.channelId != null
                   ? channelById[item.item.channelId]
                   : null;
@@ -800,6 +827,14 @@ class ActivityPage extends HookConsumerWidget {
                       !(manual.isNotEmpty && heading == 'Unread'))
                     _ActivityHeading(heading, first: index == 0),
                   _InboxRow(
+                    stack: magnetic,
+                    position: manual.length + index,
+                    section: section,
+                    segmentRadius: segmentRadius(
+                      index == 0 ? !joinsManual : heading != null,
+                      index == sections.length - 1 ||
+                          sections[index + 1].heading != null,
+                    ),
                     today: today,
                     key: ValueKey(item.id),
                     item: item,
@@ -838,9 +873,17 @@ class ActivityPage extends HookConsumerWidget {
             SliverList.list(
               children: [
                 const _ActivityHeading('Unread', first: true),
-                for (final c in manual)
+                for (final (index, c) in manual.indexed)
                   InboxReadSwipe(
+                    stack: magnetic,
+                    position: index,
+                    section: 'Unread',
                     id: 'manual-${c.id}',
+                    segmentRadius: segmentRadius(
+                      index == 0,
+                      index == manual.length - 1 && !joinsManual,
+                    ),
+                    segmentColor: segmented ? _activityRowColor(context) : null,
                     onAction: () => clearManual(c),
                     child: ListTile(
                       title: Text(c.name),
@@ -858,7 +901,10 @@ class ActivityPage extends HookConsumerWidget {
                   ),
               ],
             ),
-          bodySliver,
+          if (whiteRows)
+            Theme(data: context.theme, child: bodySliver)
+          else
+            bodySliver,
         ],
       ),
     );
@@ -940,9 +986,9 @@ class ActivityPage extends HookConsumerWidget {
         leading: leading,
         actions: actions,
       );
-      return ActivityScrollScaffold(
+      final page = ActivityScrollScaffold(
         toolbar: toolbar,
-        backgroundColor: context.colors.surface,
+        backgroundColor: pageColor,
         body: scrollView(
           header: [
             ...activityHeaderSlivers(
@@ -954,12 +1000,32 @@ class ActivityPage extends HookConsumerWidget {
               scrollingToolbar: toolbar,
               segments: showSegments ? control : const SizedBox.shrink(),
             ),
+            // The first heading includes 4 dp. Feed rows also have 8 dp
+            // of list padding, while manual unread rows start immediately.
+            if (defaultTargetPlatform == TargetPlatform.android &&
+                showSegments &&
+                filter.value != InboxFilter.reminders &&
+                filter.value != InboxFilter.drafts &&
+                (manual.isNotEmpty || visibleItems.isNotEmpty))
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: Grid.sm - Grid.half - (manual.isEmpty ? Grid.xxs : 0),
+                ),
+              ),
             if (pinnedInbox && showSegments)
               // The list and its first heading already inset the text by 12.
               const SliverToBoxAdapter(
                 child: SizedBox(height: inboxHeadingGap - Grid.xxs - Grid.half),
               ),
           ],
+        ),
+      );
+      if (!whiteRows) return page;
+      return Theme(
+        data: pageTheme,
+        child: ConversationHeaderSurface(
+          buttonColor: context.colors.surface,
+          child: page,
         ),
       );
     }

@@ -58,7 +58,7 @@ void main() {
               ),
             ],
             child: MaterialApp(
-              theme: AppTheme.light(),
+              theme: left ? AppTheme.dark() : AppTheme.light(),
               home: DuoToolbarScope(
                 active: true,
                 strip: FoldStrip(
@@ -74,6 +74,15 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        final paneDivider = find.byType(VerticalDivider);
+        final theme = Theme.of(tester.element(paneDivider));
+        final rule = theme.colorScheme.outlineVariant;
+        expect(rule, isNot(theme.scaffoldBackgroundColor));
+        expect(tester.widget<VerticalDivider>(paneDivider).color, rule);
+        expect(
+          find.byWidgetPredicate((w) => w is Divider && w.color == rule),
+          findsAtLeastNWidgets(2),
+        );
         final title = tester.getRect(
           find.byKey(const ValueKey('invite-title-pane')),
         );
@@ -144,16 +153,23 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final actions = _FakeInviteActions();
     String? sharedUrl;
-    final hapticCalls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-          if (call.method == 'HapticFeedback.vibrate') hapticCalls.add(call);
-          return null;
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null),
-    );
+    final hapticCalls = <Object?>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const nativeHaptics = MethodChannel('buzz/haptics');
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') {
+        hapticCalls.add(call.arguments);
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(nativeHaptics, (call) async {
+      hapticCalls.add(call.method);
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      messenger.setMockMethodCallHandler(nativeHaptics, null);
+    });
 
     await tester.pumpWidget(
       ProviderScope(
@@ -183,7 +199,7 @@ void main() {
           }),
         ],
         child: MaterialApp(
-          theme: AppTheme.light().copyWith(platform: TargetPlatform.iOS),
+          theme: AppTheme.light(),
           home: const CommunityInvitePage(),
         ),
       ),
@@ -240,17 +256,33 @@ void main() {
     );
     expect(tester.widget<Icon>(find.byIcon(BuzzIcons.share2)).size, 22);
     expect(tester.widget<Icon>(find.byIcon(BuzzIcons.copy)).size, 22);
-    final settingsDivider = find.descendant(
-      of: find.byKey(const Key('community-invite-link-settings')),
-      matching: find.byType(Divider),
-    );
-    final divider = tester.widget<Divider>(settingsDivider);
-    expect(divider.indent, Grid.xs);
-    expect(divider.endIndent, Grid.xs);
-    expect(
-      tester.getRect(settingsDivider).left + divider.indent!,
-      closeTo(tester.getRect(find.text('Expires after')).left, 0.5),
-    );
+    void expectRowSeparation(String card, String first, String second) {
+      final divider = find.descendant(
+        of: find.byKey(Key('community-invite-$card')),
+        matching: find.byType(Divider),
+      );
+      final firstRow = find.byKey(Key('community-invite-$first'));
+      final secondRow = find.byKey(Key('community-invite-$second'));
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        expect(divider, findsNothing);
+        expect(
+          tester.getTopLeft(secondRow).dy - tester.getBottomLeft(firstRow).dy,
+          Grid.quarter,
+        );
+      } else {
+        final line = tester.widget<Divider>(divider);
+        expect(line.indent, Grid.xs);
+        expect(line.endIndent, Grid.xs);
+        if (first == 'expiry-setting') {
+          expect(
+            tester.getRect(divider).left + line.indent!,
+            closeTo(tester.getRect(find.text('Expires after')).left, .5),
+          );
+        }
+      }
+    }
+
+    expectRowSeparation('link-settings', 'expiry-setting', 'max-uses-setting');
 
     const pastedPubkey =
         'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
@@ -276,14 +308,7 @@ void main() {
     );
     expect(find.text('Role'), findsOneWidget);
     expect(find.byIcon(BuzzIcons.shield), findsNothing);
-    final personDivider = find.descendant(
-      of: find.byKey(const Key('community-invite-person-card')),
-      matching: find.byType(Divider),
-    );
-    expect(personDivider, findsOneWidget);
-    final personDividerWidget = tester.widget<Divider>(personDivider);
-    expect(personDividerWidget.indent, Grid.xs);
-    expect(personDividerWidget.endIndent, Grid.xs);
+    expectRowSeparation('person-card', 'resolved-$pastedPubkey', 'role');
     await tester.tap(find.byKey(const Key('community-invite-submit')));
     await tester.pumpAndSettle();
 
@@ -303,15 +328,17 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('community-invite-copy-link')));
     await tester.pumpAndSettle();
-    expect(hapticCalls.map((call) => call.arguments), [
-      'HapticFeedbackType.mediumImpact',
-      'HapticFeedbackType.lightImpact',
-      'HapticFeedbackType.lightImpact',
-      'HapticFeedbackType.mediumImpact',
-    ]);
     // Invite confirmation, Share tap, Copy tap, and Copy confirmation.
-    expect(hapticCalls, hasLength(4));
-  });
+    final success = defaultTargetPlatform == TargetPlatform.iOS
+        ? 'success'
+        : 'HapticFeedbackType.mediumImpact';
+    expect(hapticCalls, [
+      success,
+      'HapticFeedbackType.lightImpact',
+      'HapticFeedbackType.lightImpact',
+      success,
+    ]);
+  }, variant: TargetPlatformVariant.mobile());
 
   testWidgets('pasted npub remains inviteable without profile metadata', (
     tester,

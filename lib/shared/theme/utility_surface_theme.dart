@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
 
-/// Returns a theme with the page and container surface roles exchanged.
+/// Raises grouped controls above dark pages and swaps surface roles in light mode.
 ///
 /// The marker makes the transform idempotent: a sheet opened from an already
 /// transformed utility page keeps the same hierarchy instead of swapping the
@@ -10,10 +10,9 @@ import 'app_theme.dart';
 ThemeData utilitySurfaceThemeData(ThemeData theme) {
   if (theme.extension<_UtilitySurfaceThemeMarker>() != null) return theme;
 
+  if (theme.brightness == Brightness.dark) return _darkSurfaceTheme(theme);
   final colors = theme.colorScheme;
-  final pageSurface = colors.surfaceContainerHighest;
-  final containerSurface = colors.surface;
-  return _surfaceTheme(theme, pageSurface, containerSurface);
+  return _surfaceTheme(theme, colors.surfaceContainerHighest, colors.surface);
 }
 
 /// Dark sheets sit one surface step below their grouped controls.
@@ -21,6 +20,10 @@ ThemeData utilitySheetThemeData(ThemeData theme) {
   if (theme.brightness == Brightness.light) {
     return utilitySurfaceThemeData(theme);
   }
+  return _darkSurfaceTheme(theme);
+}
+
+ThemeData _darkSurfaceTheme(ThemeData theme) {
   final colors = theme.colorScheme;
   return _surfaceTheme(
     theme,
@@ -41,6 +44,15 @@ ThemeData _surfaceTheme(
 
   return theme.copyWith(
     colorScheme: colors.copyWith(
+      // A divider drawn directly on the dark page must remain visible.
+      outlineVariant:
+          theme.brightness == Brightness.dark &&
+              colors.outlineVariant == pageSurface
+          ? Color.alphaBlend(
+              colors.onSurface.withValues(alpha: .12),
+              pageSurface,
+            )
+          : colors.outlineVariant,
       surface: pageSurface,
       surfaceContainerHighest: containerSurface,
     ),

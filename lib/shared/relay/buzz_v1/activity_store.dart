@@ -249,9 +249,9 @@ class ActivityStore extends ChangeNotifier {
   late final Future<void> loaded;
 
   /// A fill a transient failure stopped part way: the rows staged so far,
-  /// the cursor of the page that failed, where the next read resumes, and
-  /// when it stopped.
-  ({_ActivityList list, String cursor, int pages, DateTime at})? _resume;
+  /// the next cursor (null when only the final refresh remains), the page
+  /// count and the original start time.
+  ({_ActivityList list, String? cursor, int pages, DateTime at})? _resume;
   ActivityState? _state;
   int _failures = 0;
   DateTime? _retryAt;
@@ -458,7 +458,15 @@ class ActivityStore extends ChangeNotifier {
     // Page one predates the interruption. Refresh its marker before the
     // resumed read settles, including removals during the pause.
     if (resume != null && !dropped()) {
-      final delta = await _request(since: list.marker);
+      final ActivityPage delta;
+      try {
+        delta = await _request(since: list.marker);
+      } on Object catch (error) {
+        if (!dropped() && _transient(error)) {
+          _resume = (list: list, cursor: null, pages: pages, at: started);
+        }
+        rethrow;
+      }
       if (delta.reset) return _fill(dropped);
       list.apply(delta);
     }

@@ -48,26 +48,36 @@ class _RemindersList extends HookConsumerWidget {
           final title = reminder.note?.trim().isNotEmpty == true
               ? reminder.note!.trim()
               : reminder.target?.preview ?? 'Reminder';
-          return _ActivityListItem(
-            child: ListTile(
-              key: ValueKey('reminder-row-${reminder.id}'),
-              leading: Icon(
-                due ? BuzzIcons.bellRing : BuzzIcons.clock,
-                size: 20,
-                color: due
-                    ? context.colors.primary
-                    : context.colors.onSurfaceVariant,
+          return segmentedRow(
+            context,
+            index,
+            reminders.length,
+            _ActivityListItem(
+              child: ListTile(
+                key: ValueKey('reminder-row-${reminder.id}'),
+                leading: Icon(
+                  due ? BuzzIcons.bellRing : BuzzIcons.clock,
+                  size: 20,
+                  color: due
+                      ? context.colors.primary
+                      : context.colors.onSurfaceVariant,
+                ),
+                title: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: reminder.notBefore != null
+                    ? Text(
+                        due
+                            ? 'Due now'
+                            : 'Due ${_inboxTimestamp(reminder.notBefore!, clockNow)}',
+                      )
+                    : null,
+                onTap: () => onOpen(reminder),
               ),
-              title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: reminder.notBefore != null
-                  ? Text(
-                      due
-                          ? 'Due now'
-                          : 'Due ${_inboxTimestamp(reminder.notBefore!, clockNow)}',
-                    )
-                  : null,
-              onTap: () => onOpen(reminder),
             ),
+            fill: _activityRowColor(context),
           );
         },
       ),
@@ -121,35 +131,41 @@ class _DraftsList extends ConsumerWidget {
                   names: names,
                 )
               : '#${channel.name}';
-          return _ActivityListItem(
-            child: ListTile(
-              key: ValueKey('draft-row-${draft.key}'),
-              leading: Icon(
-                BuzzIcons.edit,
-                size: 20,
-                color: context.colors.onSurfaceVariant,
+          return segmentedRow(
+            context,
+            index,
+            drafts.length,
+            _ActivityListItem(
+              child: ListTile(
+                key: ValueKey('draft-row-${draft.key}'),
+                leading: Icon(
+                  BuzzIcons.edit,
+                  size: 20,
+                  color: context.colors.onSurfaceVariant,
+                ),
+                title: Text(
+                  draft.text.trim().isEmpty
+                      ? (draft.attachments.length == 1
+                            ? 'Attachment'
+                            : '${draft.attachments.length} attachments')
+                      : draft.text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  draft.threadHeadId != null
+                      ? 'Thread in $destination'
+                      : destination,
+                ),
+                trailing: IconButton(
+                  icon: const Icon(BuzzIcons.trash2, size: 18),
+                  tooltip: 'Delete draft',
+                  onPressed: () => onDelete(draft),
+                ),
+                onTap: () => onOpen(draft),
               ),
-              title: Text(
-                draft.text.trim().isEmpty
-                    ? (draft.attachments.length == 1
-                          ? 'Attachment'
-                          : '${draft.attachments.length} attachments')
-                    : draft.text,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                draft.threadHeadId != null
-                    ? 'Thread in $destination'
-                    : destination,
-              ),
-              trailing: IconButton(
-                icon: const Icon(BuzzIcons.trash2, size: 18),
-                tooltip: 'Delete draft',
-                onPressed: () => onDelete(draft),
-              ),
-              onTap: () => onOpen(draft),
             ),
+            fill: _activityRowColor(context),
           );
         },
       ),

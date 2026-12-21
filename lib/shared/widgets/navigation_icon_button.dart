@@ -20,6 +20,7 @@ class NavigationIconButton extends HookWidget implements NavigationGroupable {
     required this.semanticLabel,
     required this.onPressed,
     this.overlay,
+    this.androidBackgroundColor,
     super.key,
   });
 
@@ -28,6 +29,7 @@ class NavigationIconButton extends HookWidget implements NavigationGroupable {
 
   /// The glyph on Android.
   final IconData materialIcon;
+  final Color? androidBackgroundColor;
   final String semanticLabel;
   final VoidCallback? onPressed;
 
@@ -84,7 +86,11 @@ class NavigationIconButton extends HookWidget implements NavigationGroupable {
     }
     return IconButton(
       tooltip: semanticLabel,
-      style: androidNavigationButtonStyle(context),
+      style: androidNavigationButtonStyle(context).copyWith(
+        backgroundColor: androidBackgroundColor == null
+            ? null
+            : WidgetStatePropertyAll(androidBackgroundColor),
+      ),
       icon: Icon(materialIcon),
       onPressed: onPressed,
     );

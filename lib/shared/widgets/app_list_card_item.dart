@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/expressive_list.dart';
+import 'mobile_tab_footer_backdrop.dart' show expressiveToolbar;
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
@@ -23,6 +25,20 @@ class AppListCardItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (expressiveToolbar) {
+      return segmentedRow(
+        context,
+        index,
+        itemCount,
+        ListTileTheme.merge(
+          contentPadding: const EdgeInsets.symmetric(horizontal: Grid.xs),
+          minLeadingWidth: 22,
+          horizontalTitleGap: Grid.xs,
+          child: child,
+        ),
+        inset: 0,
+      );
+    }
     const corner = Radius.circular(Radii.container);
     return Material(
       color: context.colors.surfaceContainerHighest,

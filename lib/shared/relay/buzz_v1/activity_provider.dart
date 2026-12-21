@@ -52,11 +52,11 @@ final buzzV1DiscoveryProvider = Provider<BuzzV1Discovery>(
     final client = ref.read(hostedHttpClientFactoryProvider)(canSend: canSend);
     try {
       return buzzV1Advertised(
-        await fetchNip11Document(
+        (await fetchNip11Document(
           client,
           origin.replace(path: '/'),
           followRedirects: false,
-        ),
+        )).document,
       );
     } finally {
       client.close();

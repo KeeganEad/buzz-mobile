@@ -104,6 +104,20 @@ enum BuzzPushKeychain {
     }
   }
 
+  /// The signing key the notification extension would use for this community, read
+  /// with the same query. Verified-name admission checks it derives the account.
+  static func signingKey(communityID: String, accessGroup: String?) -> String? {
+    var query = baseQuery(accessGroup: accessGroup)
+    query[kSecAttrAccount as String] = communityID
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+      let data = item as? Data
+    else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
   private static func keychainError(_ status: OSStatus, fallback: String) -> NSError {
     NSError(
       domain: NSOSStatusErrorDomain, code: Int(status),

@@ -253,8 +253,8 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Grid.gutter,
+      padding: EdgeInsets.fromLTRB(
+        Grid.gutter + (expressiveAndroid ? Grid.xs : 0),
         Grid.xs,
         Grid.gutter,
         Grid.half,

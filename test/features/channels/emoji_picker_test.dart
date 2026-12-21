@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -295,12 +296,18 @@ void main() {
       expect(find.byType(DraggableScrollableSheet), findsNothing);
     });
 
-    testWidgets('the Flutter search field is a full pill', (tester) async {
+    testWidgets('the Flutter search field uses the platform shape', (
+      tester,
+    ) async {
       await _pumpPicker(tester, prefs: await _prefs());
 
       final field = tester.widget<TextField>(
         find.byKey(const ValueKey('emoji-picker-search')),
       );
+      if (expressiveAndroid) {
+        expect(field.decoration!.border, filledFieldShape);
+        return;
+      }
       final border = field.decoration!.border! as OutlineInputBorder;
       expect(border.borderRadius, BorderRadius.circular(Radii.full));
     });

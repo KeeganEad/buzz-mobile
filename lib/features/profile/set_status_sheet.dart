@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:buzz/shared/theme/expressive.dart';
 
 import 'package:duo_kit/duo_kit.dart';
 import '../../shared/widgets/duo_toolbar.dart';
@@ -442,15 +443,20 @@ class _StatusInput extends ConsumerWidget {
     return DecoratedBox(
       key: const ValueKey('status-input-outline'),
       decoration: BoxDecoration(
-        border: Border.all(
-          color: context.colors.outlineVariant.withValues(alpha: 0.8),
-        ),
-        borderRadius: BorderRadius.circular(Radii.container),
+        color: expressiveAndroid ? fieldSurface(context) : null,
+        border: expressiveAndroid
+            ? null
+            : Border.all(
+                color: context.colors.outlineVariant.withValues(alpha: 0.8),
+              ),
+        borderRadius: expressiveAndroid
+            ? filledFieldShape.borderRadius
+            : BorderRadius.circular(Radii.container),
       ),
       child: Row(
         children: [
           SizedBox.square(
-            dimension: _emojiWellSize,
+            dimension: expressiveAndroid ? 56 : _emojiWellSize,
             child: Stack(
               clipBehavior: Clip.none,
               children: [
@@ -502,6 +508,8 @@ class _StatusInput extends ConsumerWidget {
                 hintStyle: context.textTheme.bodyLarge?.copyWith(
                   color: context.colors.onSurfaceVariant,
                 ),
+                filled: expressiveAndroid ? false : null,
+                constraints: expressiveAndroid ? const BoxConstraints() : null,
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,

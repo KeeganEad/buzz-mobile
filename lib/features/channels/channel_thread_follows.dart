@@ -2,6 +2,37 @@
 // ignore_for_file: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
 part of 'channels_provider.dart';
 
+/// Whether the viewer follows a thread, for the Follow and Unfollow labels.
+extension ChannelThreadFollowState on ChannelsNotifier {
+  /// True for an explicit follow, or, without an explicit unfollow, a thread
+  /// the viewer started or replied in: the same threads whose replies count
+  /// as the viewer's (see [shouldNotifyForEvent]).
+  ///
+  /// In an unmuted DM every reply reaches Activity whatever the follow
+  /// state, and a Solo chat takes no thread replies, so only an explicit
+  /// follow counts there; otherwise Unfollow would be offered for a choice
+  /// that changes nothing.
+  bool followsThread(String rootId, {required String? channelId}) {
+    final follows = ref.read(threadFollowsProvider);
+    if (follows.unfollowedRootIds.contains(rootId)) return false;
+    final channel = channelId == null ? null : channelById(channelId);
+    if (channel != null &&
+        (channel.isSolo ||
+            (channel.isDm &&
+                !mutedChannelIdsOf(
+                  ref.read(channelMutesProvider),
+                ).contains(channel.id)))) {
+      return follows.followedRootIds.contains(rootId);
+    }
+    return isInViewerThread(
+      rootId,
+      participatedRootIds: _participatedRootIds,
+      followedRootIds: follows.followedRootIds,
+      authoredRootIds: _authoredRootIds,
+    );
+  }
+}
+
 /// Synced thread follow choices in unread admission and re-evaluation.
 extension _ChannelThreadFollows on ChannelsNotifier {
   Set<String> _followedRootIds() =>

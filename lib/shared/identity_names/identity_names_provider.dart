@@ -1,5 +1,6 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../settings/name_preference.dart';
 import '../mentions/agent_identity_provider.dart';
 import '../profile/user_cache_provider.dart';
 import '../relay/relay.dart';
@@ -9,12 +10,13 @@ import 'identity_names.dart';
 /// Client-wide naming facts. Views choose their own comparison context with
 /// [IdentityNameSources.scope]; never resolve against this whole cache.
 final identityNameSourcesProvider = Provider<IdentityNameSources>((ref) {
+  final full = ref.watch(showFullNamesProvider);
   return IdentityNameSources(
     profiles: ref.watch(userCacheProvider),
     verifiedNames: {
       for (final MapEntry(:key, :value)
           in ref.watch(verifiedProfilesProvider).entries)
-        key: value.displayName,
+        key: full ? value.fullName ?? value.displayName : value.displayName,
     },
     agentPubkeys: ref.watch(knownAgentPubkeysProvider),
     agentDisplayNames: ref.watch(agentDirectoryDisplayNamesProvider),

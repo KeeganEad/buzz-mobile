@@ -1,4 +1,7 @@
-import 'package:flutter/gestures.dart' show Drag;
+import 'dart:async';
+import 'package:flutter/gestures.dart' show Drag, VelocityTracker;
+import '../../shared/theme/buzz_motion.dart';
+import '../../shared/theme/expressive.dart';
 import 'dart:math' as math;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'profile_artwork_theme.dart';
@@ -76,6 +79,8 @@ class ProfileSheetLayout extends HookConsumerWidget {
     final safe = sheetControls && !embedded
         ? MediaQuery.paddingOf(context)
         : EdgeInsets.zero;
+    final sheetPointer = useRef<int?>(null);
+    final velocity = useRef<VelocityTracker?>(null);
     final headerDrag = useRef<Drag?>(null);
     useEffect(
       () =>
@@ -202,7 +207,13 @@ class ProfileSheetLayout extends HookConsumerWidget {
             if (context.mounted && detents.isAttached) detents.jumpTo(1);
           });
         } else {
-          detents.animateTo(1, duration: duration, curve: Curves.easeOutCubic);
+          detents.animateTo(
+            1,
+            duration: expressiveAndroid ? BuzzMotion.expansion : duration,
+            curve: expressiveAndroid
+                ? BuzzMotion.expansionCurve
+                : Curves.easeOutCubic,
+          );
         }
       }
       return null;
@@ -238,8 +249,12 @@ class ProfileSheetLayout extends HookConsumerWidget {
       ),
     );
     final embeddedScroll = useScrollController();
+    final androidSheet =
+        useDetents && sectionTheme.platform == TargetPlatform.android;
+    final androidHeader =
+        sheetControls && sectionTheme.platform == TargetPlatform.android;
     final movesWithPortrait =
-        !agent && sectionTheme.platform == TargetPlatform.iOS;
+        !agent && usesProfileSampling(sectionTheme.platform);
     Widget scrollingBackdrop(ScrollController controller) => AnimatedBuilder(
       animation: controller,
       child: backdrop,
@@ -285,12 +300,15 @@ class ProfileSheetLayout extends HookConsumerWidget {
                   padding: contentPadding,
                   child: SingleChildScrollView(
                     controller:
-                        scroll ?? (movesWithPortrait ? embeddedScroll : null),
+                        scroll ??
+                        (movesWithPortrait || androidHeader
+                            ? embeddedScroll
+                            : null),
                     padding: EdgeInsets.fromLTRB(
                       safe.left,
                       contentTopInset,
                       safe.right,
-                      safe.bottom,
+                      androidSheet ? 0 : safe.bottom,
                     ),
                     physics: native != null
                         ? const NeverScrollableScrollPhysics()
@@ -369,7 +387,12 @@ class ProfileSheetLayout extends HookConsumerWidget {
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: fade(_ProfileNavigationHeader(child: header)),
+                  child: fade(
+                    _ProfileNavigationHeader(
+                      scroll: androidHeader ? scroll ?? embeddedScroll : null,
+                      child: header,
+                    ),
+                  ),
                 ),
               if (enlargedPhoto != null)
                 Positioned.fill(
@@ -508,7 +531,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
         ),
       );
     }
-    return LayoutBuilder(
+    final draggable = LayoutBuilder(
       builder: (context, box) {
         final height = box.maxHeight;
         final compact = (compactHeight / height).clamp(.12, 1.0);
@@ -563,6 +586,57 @@ class ProfileSheetLayout extends HookConsumerWidget {
             },
           ),
         );
+        Widget withMotion(Widget child) {
+          if (!expressiveAndroid) return child;
+          // Leave drag recognition, nested scrolling and dismissal to Flutter.
+          // Only replace the linear snap when released between the two stops.
+          void settle(PointerEvent event) {
+            if (sheetPointer.value != event.pointer) return;
+            sheetPointer.value = null;
+            final dy = velocity.value?.getVelocity().pixelsPerSecond.dy ?? 0;
+            velocity.value = null;
+            if (!detents.isAttached || photoOpen) return;
+            final size = detents.size;
+            if (size <= compact || size >= 1) return;
+            final expand = dy.abs() > 125 ? dy < 0 : size > (compact + 1) / 2;
+            final target = expand ? 1.0 : compact;
+            // The scrollable starts its ballistic activity on pointer up.
+            scheduleMicrotask(() {
+              if (!context.mounted ||
+                  !detents.isAttached ||
+                  sheetPointer.value != null) {
+                return;
+              }
+              if (duration == Duration.zero) {
+                detents.jumpTo(target);
+              } else {
+                detents.animateTo(
+                  target,
+                  duration: BuzzMotion.expansion,
+                  curve: BuzzMotion.expansionCurve,
+                );
+              }
+            });
+          }
+
+          return Listener(
+            onPointerDown: (event) {
+              if (sheetPointer.value != null) return;
+              sheetPointer.value = event.pointer;
+              velocity.value = VelocityTracker.withKind(event.kind)
+                ..addPosition(event.timeStamp, event.position);
+            },
+            onPointerMove: (event) {
+              if (sheetPointer.value == event.pointer) {
+                velocity.value?.addPosition(event.timeStamp, event.position);
+              }
+            },
+            onPointerUp: settle,
+            onPointerCancel: settle,
+            child: child,
+          );
+        }
+
         return NotificationListener<ScrollNotification>(
           onNotification: (event) {
             if (event.depth != 0 || event.metrics.axis != Axis.vertical) {
@@ -592,9 +666,22 @@ class ProfileSheetLayout extends HookConsumerWidget {
             }
             return false;
           },
-          child: sheet,
+          child: withMotion(sheet),
         );
       },
+    );
+    if (!androidSheet) return draggable;
+    return ColoredBox(
+      color: sectionTheme.scaffoldBackgroundColor,
+      child: SafeArea(
+        top: false,
+        left: false,
+        right: false,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: Grid.half),
+          child: draggable,
+        ),
+      ),
     );
   }
 }

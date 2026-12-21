@@ -2,12 +2,58 @@ import 'package:buzz/shared/theme/app_theme.dart';
 import 'package:buzz/shared/theme/buzz_tokens.dart';
 import 'package:buzz/shared/theme/grid.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
+import 'package:buzz/shared/widgets/header_menu_button.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final reduced in [false, true]) {
+    testWidgets(
+      'header menu scales the complete surface, reduced motion: $reduced',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light(),
+            home: MediaQuery(
+              data: MediaQueryData(disableAnimations: reduced),
+              child: Scaffold(
+                body: HeaderMenuButton<int>(
+                  tooltip: 'Show choices',
+                  onSelected: (_) {},
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 1, child: Text('First')),
+                    PopupMenuItem(value: 2, child: Text('Second')),
+                  ],
+                  child: const Icon(Icons.folder),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.byTooltip('Show choices'));
+        await tester.pump();
+        final panel = find.byKey(const ValueKey('header-menu-surface'));
+        final scale = find.byKey(const ValueKey('activity-popover-scale'));
+        double factor() => tester.widget<ScaleTransition>(scale).scale.value;
+        final size = tester.getSize(panel);
+        expect(factor(), reduced ? 1 : .8);
+        await tester.pump(const Duration(milliseconds: 40));
+        if (!reduced) expect(factor(), inExclusiveRange(.8, 1));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(panel), size);
+        expect(factor(), 1);
+        await tester.tapAt(const Offset(500, 400));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 40));
+        if (!reduced) expect(factor(), inExclusiveRange(.8, 1));
+        await tester.pumpAndSettle();
+        expect(panel, findsNothing);
+      },
+    );
+  }
+
   Widget menu({double scale = 1, bool selected = false}) => MaterialApp(
     theme: AppTheme.light(),
     home: MediaQuery(

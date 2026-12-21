@@ -53,11 +53,12 @@ class OrganizationAppEntry extends HookConsumerWidget {
       final session = account.account;
       account.clearAssertedPubkey(session);
       final lookup = RefusalEvidence();
-      void report(String cause, [StackTrace? stackTrace]) {
+      void report(String cause, {StackTrace? stackTrace, DenialHint? hint}) {
         reporter.reportError(
           OrganizationJoinFailure(
             step: step,
             cause: cause,
+            hint: hint,
             subject: session?.subject,
             refusals: step == OrganizationJoinStep.identityLookup
                 ? lookup.refusals
@@ -135,7 +136,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
                     : OrganizationJoinStep.communityPrepare;
                 report(
                   OrganizationJoinFailure.causeOf(error, account),
-                  stackTrace,
+                  stackTrace: stackTrace,
                 );
               },
             );
@@ -158,16 +159,19 @@ class OrganizationAppEntry extends HookConsumerWidget {
       } catch (error, stackTrace) {
         debugPrint('Organization community entry failed: $error');
         if (context.mounted) {
+          final denial =
+              step == OrganizationJoinStep.identityLookup &&
+                  (error == AccountFailure.denied ||
+                      error == AccountFailure.accountSetupRequired)
+              ? lookup.lookupDenial(
+                  session?.buzzEnabled,
+                  setupRequired: error == AccountFailure.accountSetupRequired,
+                )
+              : null;
           report(
-            step == OrganizationJoinStep.identityLookup &&
-                    (error == AccountFailure.denied ||
-                        error == AccountFailure.accountSetupRequired)
-                ? lookup.lookupDenial(
-                    session?.buzzEnabled,
-                    setupRequired: error == AccountFailure.accountSetupRequired,
-                  )
-                : OrganizationJoinFailure.causeOf(error, account),
-            stackTrace,
+            denial?.cause ?? OrganizationJoinFailure.causeOf(error, account),
+            hint: denial?.hint,
+            stackTrace: stackTrace,
           );
           joinFailed.value = _JoinFailure.failed;
         }

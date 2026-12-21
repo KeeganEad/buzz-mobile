@@ -25,11 +25,14 @@ extension BuzzPushNotificationResolverTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
     let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
-    func wake() -> String? {
-      resolve(makeResolver(communitiesData: snapshot, cacheOverride:
+    func wake(_ data: Data = snapshot) -> String? {
+      resolve(makeResolver(communitiesData: data, cacheOverride:
         BuzzNotificationCache(directory: root, now: { now }, isCurrent: { _ in true }),
         now: now))?.body
     }
+    // A fullwidth digit occupies three UTF-8 bytes, keeping the ID at 32 bytes.
+    account.eligibilityInstallationId = String(repeating: "0", count: 29) + "\u{FF11}"
+    XCTAssertNil(wake(try snapshotData([account])))
     XCTAssertEqual(wake(), "Allowed")
     ids = []
     XCTAssertNil(wake())

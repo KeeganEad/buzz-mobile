@@ -18,12 +18,34 @@ class Nip11StatusException extends http.ClientException {
 /// How long a NIP-11 read may take, headers and body together.
 const nip11Deadline = Duration(seconds: 10);
 
+/// A decoded NIP-11 document and the transport's final response URL, if known.
+class Nip11Document {
+  const Nip11Document(this.document, {this.responseUrl});
+
+  final Object? document;
+  final Uri? responseUrl;
+
+  /// Whether this document was received from [relay]'s own HTTPS origin.
+  /// The original request URL is not evidence that a redirect stayed there.
+  bool isFromHttpsOrigin(Uri relay) {
+    final finalUrl = responseUrl;
+    return finalUrl != null &&
+        finalUrl.scheme == 'https' &&
+        finalUrl.host.isNotEmpty &&
+        finalUrl.userInfo.isEmpty &&
+        relay.scheme == 'https' &&
+        relay.host.isNotEmpty &&
+        relay.userInfo.isEmpty &&
+        finalUrl.origin == relay.origin;
+  }
+}
+
 /// Reads and decodes the NIP-11 document at [uri] with a size cap. One
 /// wall-clock deadline covers headers and the whole body, so a relay trickling
 /// bytes cannot keep the read in flight forever. No credential goes on the
 /// request. Throws on a non-200 status, an oversized body, the deadline or
 /// malformed JSON.
-Future<Object?> fetchNip11Document(
+Future<Nip11Document> fetchNip11Document(
   http.Client client,
   Uri uri, {
   Future<void>? cancel,
@@ -40,7 +62,7 @@ Future<Object?> fetchNip11Document(
     ..followRedirects = followRedirects
     ..headers['Accept'] = 'application/nostr+json';
   StreamIterator<List<int>>? body;
-  Future<List<int>> read() async {
+  Future<({List<int> bytes, Uri? responseUrl})> read() async {
     final response = await client.send(request);
     final iterator = body = StreamIterator(response.stream);
     if (response.statusCode != 200) {
@@ -53,12 +75,19 @@ Future<Object?> fetchNip11Document(
       }
       bytes.addAll(iterator.current);
     }
-    return bytes;
+    final responseUrl = switch (response) {
+      http.BaseResponseWithUrl(:final url) => url,
+      _ => null,
+    };
+    return (bytes: bytes, responseUrl: responseUrl);
   }
 
   try {
-    final bytes = await read().timeout(deadline);
-    return jsonDecode(utf8.decode(bytes));
+    final result = await read().timeout(deadline);
+    return Nip11Document(
+      jsonDecode(utf8.decode(result.bytes)),
+      responseUrl: result.responseUrl,
+    );
   } on TimeoutException {
     noteHttpDeadline(request);
     rethrow;

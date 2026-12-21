@@ -620,13 +620,34 @@ void main() {
     expect(find.text('Retry'), findsOneWidget);
   });
 
-  testWidgets('activity popovers use fixed-layout scale and opacity motion', (
+  final phones = TargetPlatformVariant({
+    TargetPlatform.iOS,
+    TargetPlatform.android,
+  });
+  testWidgets('activity popovers use the platform menu and motion', (
     tester,
   ) async {
     await tester.pumpWidget(await buildTestable());
     await tester.pumpAndSettle();
 
     final filterTrigger = find.byKey(const ValueKey('activity-sender-menu'));
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      final menu = tester.widget<IosMessageCreateButton>(filterTrigger);
+      expect(menu.label, 'Anyone');
+      expect(menu.actions.map((action) => action.label), [
+        'Anyone',
+        'People',
+        'Agents',
+      ]);
+      expect(menu.selectedIndex, 0);
+      menu.actions.last.onPressed!();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<IosMessageCreateButton>(filterTrigger).label,
+        'Agents',
+      );
+      return;
+    }
     expect(
       tester.getSize(filterTrigger).height,
       greaterThanOrEqualTo(Grid.xl),
@@ -671,9 +692,9 @@ void main() {
 
     final material = tester.widget<Material>(surface);
     final shape = material.shape! as RoundedRectangleBorder;
-    expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-    expect(shape.side.color, tester.element(surface).buzz.borderStandard);
-    expect(material.elevation, appPopoverElevation);
+    expect(shape.borderRadius, BorderRadius.circular(24));
+    expect(shape.side, BorderSide.none);
+    expect(material.elevation, 3);
     expect(
       material.shadowColor,
       appPopoverShadowColor(tester.element(surface)),
@@ -717,7 +738,7 @@ void main() {
       find.descendant(of: surface, matching: find.text('Anyone')),
     );
     await tester.pumpAndSettle();
-  });
+  }, variant: phones);
 
   testWidgets('rows lead with sender, contextual label, and preview', (
     tester,
@@ -1549,6 +1570,8 @@ void main() {
     await tester.pumpWidget(
       await buildTestable(
         sortOrder: view,
+        tab: true,
+        segments: const SizedBox(height: 48),
         // ch1 fully read; ch2 (thread) unread.
         readContexts: {'ch1': now},
       ),
@@ -1583,13 +1606,93 @@ void main() {
     final time = find.byKey(const ValueKey('activity-timestamp-a1'));
     expect(tester.getCenter(dot).dy, closeTo(tester.getCenter(time).dy, .1));
     expect(tester.getRect(dot).left, greaterThan(tester.getRect(time).right));
-    await tester.drag(
-      find.byKey(const ValueKey('inbox-row-a1')),
-      const Offset(-500, 0),
-    );
+    final nextRow = find.byKey(const ValueKey('inbox-row-a1'));
+    final top = tester.getTopLeft(nextRow).dy;
+    final agentRow = find.byKey(const ValueKey('inbox-row-ag1'));
+    await tester.drag(agentRow, const Offset(-150, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(_unreadRow('ag1'), findsOneWidget);
+    // Grab the next row during the return spring and hold it until the
+    // first release would have finished. Its cleanup must not end this drag.
+    final second = await tester.startGesture(tester.getCenter(nextRow));
+    await second.moveBy(const Offset(-150, 0));
     await tester.pumpAndSettle();
+    expect(dot, findsOneWidget);
+    await second.up();
+    await tester.pumpAndSettle();
+    expect(_unreadRow('ag1'), findsOneWidget);
     expect(dot, findsNothing);
     expect(time, findsOneWidget);
+
+    // Let a full return spring run. The next row must never jump.
+    await tester.drag(agentRow, const Offset(-150, 0));
+    for (var frame = 0; frame < 40; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getTopLeft(nextRow).dy, closeTo(top, .1));
+    }
+    await tester.pumpAndSettle();
+    expect(_unreadRow('ag1'), findsNothing);
+
+    // Reopening the older row would put it above the newer row in
+    // Unread first. Keep the newer row mounted under the second finger.
+    view.value = ActivitySort.unreadFirst;
+    await tester.pumpAndSettle();
+    await tester.drag(nextRow, const Offset(-150, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    final acrossSections = await tester.startGesture(
+      tester.getCenter(agentRow),
+    );
+    await acrossSections.moveBy(const Offset(-150, 0));
+    await tester.pumpAndSettle();
+    await acrossSections.up();
+    await tester.pumpAndSettle();
+    expect(_unreadRow('a1'), findsOneWidget);
+    expect(_unreadRow('ag1'), findsOneWidget);
+    expect(
+      tester.getTopLeft(agentRow).dy,
+      lessThan(tester.getTopLeft(nextRow).dy),
+    );
+
+    // Touch the second unread row late in the collapse. Cross drag slop
+    // on either side of the time the first gap would otherwise close.
+    for (final (delay, cancel) in [
+      (Duration.zero, false),
+      (const Duration(milliseconds: 300), false),
+      (const Duration(milliseconds: 300), true),
+    ]) {
+      final start = tester.getTopLeft(nextRow).dy;
+      final height = tester.getSize(agentRow).height;
+      await tester.drag(agentRow, const Offset(-150, 0));
+      for (var frame = 0; frame < 60; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (start - tester.getTopLeft(nextRow).dy > height * .8) break;
+      }
+      final heldY = tester.getTopLeft(nextRow).dy;
+      expect(start - heldY, inExclusiveRange(height * .8, height));
+      final lower = await tester.startGesture(tester.getCenter(nextRow));
+      await tester.pump(delay);
+      expect(tester.getTopLeft(nextRow).dy, closeTo(heldY, .1));
+      if (cancel) {
+        await lower.cancel();
+      } else {
+        await lower.moveBy(const Offset(-150, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(nextRow).dy, closeTo(heldY, .1));
+        await lower.up();
+      }
+      await tester.pumpAndSettle();
+      expect(_unreadRow('ag1'), findsNothing);
+      expect(_unreadRow('a1'), cancel ? findsOneWidget : findsNothing);
+
+      for (final row in [agentRow, if (!cancel) nextRow]) {
+        await tester.drag(row, const Offset(-150, 0));
+        await tester.pumpAndSettle();
+      }
+      expect(_unreadRow('ag1'), findsOneWidget);
+      expect(_unreadRow('a1'), findsOneWidget);
+    }
   });
 
   testWidgets(
@@ -2366,15 +2469,80 @@ void main() {
     expect(find.text('Remind me'), findsNothing);
   });
 
+  testWidgets('Android All Activity reveals a read action inside the segment', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      await buildTestable(
+        tab: true,
+        segments: const SizedBox(key: Key('android-activity-tabs'), height: 48),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+              .getTopLeft(find.byKey(const ValueKey('activity-section-Unread')))
+              .dy -
+          tester
+              .getBottomLeft(find.byKey(const Key('android-activity-tabs')))
+              .dy,
+      24,
+    );
+    final row = find.byKey(const ValueKey('inbox-row-m1'));
+    final swipe = find.ancestor(of: row, matching: find.byType(InboxReadSwipe));
+    final widget = tester.widget<InboxReadSwipe>(swipe);
+    expect(widget.segmentRadius, isNotNull);
+    expect(widget.segmentColor, Colors.white);
+    final badge = tester.widget<Container>(
+      find.byKey(const ValueKey('activity-badge-m1')),
+    );
+    expect(
+      (badge.decoration! as ShapeDecoration).color,
+      const Color(0xfff5f5f6),
+    );
+    final avatar = tester.widget<CircleAvatar>(
+      find.descendant(of: row, matching: find.byType(CircleAvatar)).first,
+    );
+    expect(avatar.backgroundColor, const Color(0xfff1f1f2));
+    final destination = tester.widget<Container>(
+      find.byKey(const ValueKey('activity-destination-m1')),
+    );
+    expect(
+      (destination.decoration! as BoxDecoration).color,
+      const Color(0xfff5f5f6),
+    );
+    final origin = tester.getCenter(row);
+    final drag = await tester.startGesture(origin);
+    await drag.moveBy(const Offset(-120, 0));
+    await tester.pump();
+    expect(find.text('Mark read'), findsWidgets);
+    final background = tester.widget<Container>(
+      find.byKey(const ValueKey('inbox-swipe-background-m1')),
+    );
+    expect(background.color, isNull);
+    expect(background.decoration, isNull);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(row).dx, origin.dx);
+    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('iOS Reduce Motion keeps partial swipe feedback at full size', (
     tester,
   ) async {
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(reduceMotion: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(await buildTestable());
+    await tester.pumpWidget(
+      await buildTestable(tab: true, segments: const SizedBox(height: 48)),
+    );
     await tester.pumpAndSettle();
-    final drag = await tester.startGesture(tester.getCenter(_unreadRow('m1')));
+    final row = _unreadRow('m1');
+    expect(
+      find.descendant(of: row, matching: find.byType(Dismissible)),
+      findsOneWidget,
+    );
+    final drag = await tester.startGesture(tester.getCenter(row));
     await drag.moveBy(const Offset(-50, 0));
     await drag.moveBy(const Offset(-120, 0));
     await tester.pump();

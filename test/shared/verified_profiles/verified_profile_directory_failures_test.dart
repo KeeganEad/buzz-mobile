@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
@@ -71,7 +72,10 @@ void main() {
         relaySessionProvider.overrideWith(() => session),
         verifiedProfileDiscoveryFetchProvider.overrideWith(
           (ref) =>
-              () async => discoveryDocument(authority),
+              () async => Nip11Document(
+                discoveryDocument(authority),
+                responseUrl: Uri.parse('https://relay.test/'),
+              ),
         ),
         verifiedProfileProofCheckerProvider.overrideWithValue((events) async {
           proofCalls++;
@@ -251,6 +255,168 @@ void main() {
     session.state = const SessionState(status: SessionStatus.connected);
     async.elapse(const Duration(milliseconds: 100));
   }
+
+  List<VerifiedProfileConfirmation> confirmations() => container
+      .read(verifiedProfilesProvider.notifier)
+      .confirmedExport(container.read(relayConfigProvider))!
+      .confirmations;
+
+  test(
+    'retry exports a signed withdrawal but never reconfirms an omitted sender',
+    () {
+      fakeAsync((async) {
+        setUpContainer();
+        session.history = [
+          signedProjection(profileTags(subjectA), createdAt: 2000),
+          signedProjection(
+            profileTags(subjectB, name: 'Bob', username: 'bob'),
+            createdAt: 2001,
+          ),
+        ];
+        expect(
+          start(async, [subjectA, subjectB]).values.every((p) => p.checked),
+          isTrue,
+        );
+        final oldTime = confirmations()
+            .firstWhere((c) => c.pubkey == subjectB)
+            .confirmedAt;
+        async.elapse(const Duration(seconds: 2));
+        session.status!(RelaySubscriptionStatus.retrying);
+        async.flushMicrotasks();
+        expect(checked(subjectB), isFalse);
+
+        final withdrawal = signedProjection(
+          retractionTags(subjectA),
+          createdAt: 2100,
+        );
+        session.emit!(withdrawal);
+        async.flushMicrotasks();
+        expect(
+          container.read(verifiedProfilesProvider),
+          isNot(contains(subjectA)),
+        );
+        final exportedDuringRetry = confirmations().any(
+          (c) => c.head?.id == withdrawal.id,
+        );
+        final proofCount = provenEvents;
+
+        session.status!(RelaySubscriptionStatus.ready);
+        async.flushMicrotasks();
+        expect(checked(subjectB), isTrue);
+        expect(provenEvents, proofCount);
+        final omitted = confirmations()
+            .where((c) => c.pubkey == subjectB)
+            .firstOrNull;
+        expect(
+          (
+            exportedDuringRetry,
+            omitted == null || omitted.confirmedAt == oldTime,
+          ),
+          (true, true),
+          reason:
+              'publish the signed withdrawal immediately, without renewing an omitted sender',
+        );
+      });
+    },
+  );
+
+  test('a response with an unverified candidate is not proof of absence', () {
+    fakeAsync((async) {
+      setUpContainer();
+      final candidate = signedProjection(profileTags(subjectA));
+      session.history = [
+        NostrEvent(
+          id: candidate.id,
+          pubkey: candidate.pubkey,
+          createdAt: candidate.createdAt,
+          kind: candidate.kind,
+          tags: candidate.tags,
+          content: candidate.content,
+          sig: '0' * 128,
+        ),
+      ];
+      expect(hasVerifiedEventProof(session.history.single), isFalse);
+      start(async, [subjectA, subjectB]);
+      expect(confirmations().where((c) => c.head == null), isEmpty);
+    });
+  });
+
+  test('a rejected oversized candidate is not a clean empty response', () {
+    fakeAsync((async) {
+      setUpContainer();
+      session.history = [
+        signedProjection(profileTags(subjectA), content: 'x' * 5000),
+      ];
+      start(async, [subjectA, subjectB]);
+      expect(
+        provenEvents,
+        0,
+        reason: 'candidate rejected before signature proof',
+      );
+      expect(confirmations().where((c) => c.head == null), isEmpty);
+    });
+  });
+
+  test(
+    'a fresh response with only an older active head cannot override a known withdrawal',
+    () {
+      fakeAsync((async) {
+        setUpContainer();
+        final withdrawn = signedProjection(
+          retractionTags(subjectA),
+          createdAt: 3000,
+        );
+        session.history = [withdrawn];
+        expect(start(async), isEmpty);
+        final initial = confirmations().single;
+        expect(initial.head?.id, withdrawn.id);
+        async.elapse(const Duration(seconds: 2));
+        session.history = [
+          signedProjection(profileTags(subjectA), createdAt: 2000),
+        ];
+        reconnect(async);
+        expect(container.read(verifiedProfilesProvider), isEmpty);
+        final after = confirmations();
+        expect(
+          after.every(
+            (c) =>
+                c.head?.id == withdrawn.id &&
+                c.confirmedAt == initial.confirmedAt,
+          ),
+          isTrue,
+          reason:
+              'emit no new fact: neither the older active head nor a newly dated withdrawal',
+        );
+      });
+    },
+  );
+
+  test('a snapshot split by a receipt change does not confirm subjects', () {
+    fakeAsync((async) {
+      setUpContainer();
+      session.autoEose = false;
+      final notifier = container.read(verifiedProfilesProvider.notifier);
+      notifier.bindExportSession('community-1\nsession-1');
+      start(async, [subjectA, subjectB]);
+      final event = signedProjection(profileTags(subjectA));
+      session.emit!(event);
+      async.flushMicrotasks();
+      expect(provenEvents, 0, reason: 'EOSE has not arrived');
+
+      notifier.bindExportSession('community-1\nsession-2');
+      session.status!(RelaySubscriptionStatus.ready);
+      async.flushMicrotasks();
+      expect(container.read(verifiedProfilesProvider)[subjectA]?.checked, true);
+      async.elapse(const Duration(minutes: 5, seconds: 1));
+      expect(session.subscriptions, 1, reason: 'no extra profile read');
+      expect(
+        confirmations(),
+        isEmpty,
+        reason:
+            'a later discovery must not launder a snapshot split by sign-in',
+      );
+    });
+  });
 
   test('a retry before the first EOSE does not prove absence', () {
     fakeAsync((async) {

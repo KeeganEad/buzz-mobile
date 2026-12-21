@@ -352,7 +352,8 @@ void main() {
     await harness.signIn();
     final failure = harness.reports.single;
     expect(failure.subject, 'member');
-    expect(failure.cause, 'account.denied.http403.buzzNotListed');
+    expect(failure.cause, 'account.denied.http403');
+    expect(failure.hint, DenialHint.buzzNotListed);
   }, skip: skip);
   for (final expired in [true, false]) {
     testWidgets(
@@ -401,10 +402,8 @@ void main() {
     final harness = _Harness(tester, tenant);
     await harness.open();
     await harness.signIn();
-    expect(
-      harness.reports.single.cause,
-      'account.denied.http403.setupRequired',
-    );
+    expect(harness.reports.single.cause, 'account.denied.http403');
+    expect(harness.reports.single.hint, DenialHint.setupRequired);
   }, skip: skip);
   testWidgets(
     'denials followed by a successful retry stay with the same account',
@@ -427,8 +426,14 @@ void main() {
       expect(harness.reports.map((e) => e.cause), [
         'account.denied.http401.validSession',
         'account.denied.http401.sessionCheck403',
-        'account.denied.http403.buzzListed',
-        'account.denied.http403.clockSkewSuspected',
+        'account.denied.http403',
+        'account.denied.http403',
+      ]);
+      expect(harness.reports.map((e) => e.hint), [
+        null,
+        null,
+        DenialHint.buzzListed,
+        DenialHint.clockSkewSuspected,
       ]);
       expect(
         harness.reports.map(

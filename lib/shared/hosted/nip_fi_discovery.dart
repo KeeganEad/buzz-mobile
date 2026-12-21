@@ -13,12 +13,12 @@ Future<bool> fetchNipFiRequirement(
   Uri origin, {
   Duration deadline = nip11Deadline,
 }) async => parseNipFiRequirement(
-  await fetchNip11Document(
+  (await fetchNip11Document(
     client,
     Uri.parse(origin.origin).replace(path: '/'),
     deadline: deadline,
     followRedirects: false,
-  ),
+  )).document,
 );
 
 /// NIP-FI Discovery: `limitation.federated_identity` advertises support, as a

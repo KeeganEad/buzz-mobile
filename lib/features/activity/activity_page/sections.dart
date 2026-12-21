@@ -1,7 +1,8 @@
 part of '../activity_page.dart';
 
 /// The feed is newest first. Partition once without sorting each section.
-List<({String? heading, InboxItem item, bool read})> _activitySections(
+List<({String section, String? heading, InboxItem item, bool read})>
+_activitySections(
   List<InboxItem> items,
   bool Function(InboxItem) isDone,
   DateTime today, {
@@ -17,9 +18,11 @@ List<({String? heading, InboxItem item, bool read})> _activitySections(
       dated.add((item: item, read: read));
     }
   }
-  final result = <({String? heading, InboxItem item, bool read})>[];
+  final result =
+      <({String section, String? heading, InboxItem item, bool read})>[];
   for (final item in unread) {
     result.add((
+      section: 'Unread',
       heading: result.isEmpty ? 'Unread' : null,
       item: item,
       read: false,
@@ -67,6 +70,7 @@ List<({String? heading, InboxItem item, bool read})> _activitySections(
       return date.year == today.year ? month : '$month ${date.year}';
     });
     result.add((
+      section: label,
       heading: previous == label ? null : label,
       item: item,
       read: read,

@@ -34,6 +34,20 @@ public struct VerifiedNostrEvent: Codable, Equatable, Sendable {
     }
 
     public func hasValidIDAndSignature() -> Bool {
+        guard let parts = idCheckedParts() else { return false }
+        return NostrSchnorr.verify(
+            signature: parts.signature, message: parts.digest, publicKey: parts.pubkey)
+    }
+
+    /// Checks that `id` commits to every other field and that the key and
+    /// signature are well formed, without verifying the signature. Only for an
+    /// event whose id already passed `hasValidIDAndSignature()`: the id then
+    /// stands for that verified content.
+    func hasValidID() -> Bool {
+        idCheckedParts() != nil
+    }
+
+    private func idCheckedParts() -> (digest: [UInt8], pubkey: [UInt8], signature: [UInt8])? {
         guard let idBytes = Self.hexBytes(id), idBytes.count == 32,
               let pubkeyBytes = Self.hexBytes(pubkey), pubkeyBytes.count == 32,
               let signatureBytes = Self.hexBytes(sig), signatureBytes.count == 64,
@@ -41,10 +55,10 @@ public struct VerifiedNostrEvent: Codable, Equatable, Sendable {
                 pubkey: pubkey.lowercased(), createdAt: createdAt, kind: kind,
                 tags: tags, content: content
               )
-        else { return false }
+        else { return nil }
         let digest = Array(SHA256.hash(data: serialized))
-        guard digest == idBytes else { return false }
-        return NostrSchnorr.verify(signature: signatureBytes, message: digest, publicKey: pubkeyBytes)
+        guard digest == idBytes else { return nil }
+        return (digest, pubkeyBytes, signatureBytes)
     }
 
     static func canonicalSerialization(

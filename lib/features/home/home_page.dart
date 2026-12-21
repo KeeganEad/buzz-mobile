@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/header_menu_button.dart';
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/reduce_motion.dart';
 
 import 'dart:async';
@@ -55,6 +57,7 @@ import '../../shared/widgets/navigation_button_group.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/relay/relay.dart'
     show
+        myPubkeyProvider,
         mediaGetAuthServiceProvider,
         mediaHttpClientProvider,
         mediaDiskCacheProvider,
@@ -63,6 +66,8 @@ import '../profile/profile_provider.dart';
 import '../activity/activity_page.dart';
 import '../activity/inbox_item.dart' show InboxFilter;
 import '../channels/channels_page.dart';
+import '../../shared/widgets/composer_geometry.dart';
+import '../../shared/profile/user_cache_provider.dart';
 
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 
@@ -78,6 +83,7 @@ part 'home_page/activity_segments.dart';
 part 'home_page/disturbance.dart';
 part 'home_page/bar_leaves.dart';
 part 'home_page/controls.dart';
+part 'home_page/profile_button.dart';
 part 'home_page/community_shortcuts.dart';
 part 'home_page/tab_memory.dart';
 part 'home_page/held_messages_layout.dart';
@@ -86,6 +92,7 @@ part 'home_page/extension_room.dart';
 class HomePage extends HookConsumerWidget {
   const HomePage({
     required this.settingsPageBuilder,
+    this.presenceSettingsPageBuilder,
     required this.onAgents,
     required this.openBestieConversation,
     this.agentsTabBuilder,
@@ -96,6 +103,7 @@ class HomePage extends HookConsumerWidget {
   });
 
   final WidgetBuilder settingsPageBuilder;
+  final WidgetBuilder? presenceSettingsPageBuilder;
   final ValueChanged<BuildContext> onAgents;
 
   /// Builds the Agents tab with the shared header's [leading] and [actions],
@@ -228,7 +236,9 @@ class HomePage extends HookConsumerWidget {
     final phoneNavigation = strip == null && !wide;
     final supportsInboxSlides = phoneNavigation || hasRail;
     final searchTab = phoneNavigation || hasRail;
-    final showProfile = ios && phoneNavigation;
+    final showProfile =
+        phoneNavigation &&
+        (ios || defaultTargetPlatform == TargetPlatform.android);
     final searchSelected =
         selectedTab.value == MobileTab.search &&
         (searchTab || searchConversations.selectedId != null);
@@ -262,15 +272,17 @@ class HomePage extends HookConsumerWidget {
             ? activityConversations.selectedId == null
             : expandHome || conversations.selectedId == null);
     final tabBarReserve = phoneNavigation
-        ? mobileTabBarHeight + mobileTabBarBottomGap
+        ? floatingRowHeight +
+              (expressiveToolbar ? Grid.xs : mobileTabBarBottomGap)
         : 0.0;
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
     final barBottom = mobileTabBarBottom(context);
-    final barTop = barBottom + mobileTabBarHeight;
+    final barTop = barBottom + floatingRowHeight;
     // A chat under the bar treats it as a taller home indicator: its composer
     // rests above it and the keyboard slides over it. One fixed value, so
     // nothing in the chat relays out while the keyboard moves.
-    final conversationClearance = barTop + Grid.sm;
+    final conversationClearance =
+        barTop + (expressiveToolbar ? Grid.twelve : Grid.sm);
     final homeCommunityAvatar = useMemoized(GlobalKey.new);
     final feedKeys = useMemoized(_FeedHeaderKeys.new);
     final messagesLayout = useRef<(double, double, EdgeInsets)?>(null);
@@ -443,6 +455,16 @@ class HomePage extends HookConsumerWidget {
       return true;
     }
 
+    bool closeFromTab(ConversationPaneController pane, MobileTab tab) {
+      if (!pane.popCompactConversation()) return false;
+      // Switching to a different tab already provides the selection click.
+      if (tab == currentTab &&
+          defaultTargetPlatform == TargetPlatform.android) {
+        unawaited(HapticFeedback.selectionClick());
+      }
+      return true;
+    }
+
     // A tap on a tab: the tab bar, the rail, the native tab bar, the keyboard
     // shortcut and the community menu's Agents. Tapping the tab under an open
     // phone chat returns to that tab's root, as does leaving a chat opened
@@ -450,12 +472,12 @@ class HomePage extends HookConsumerWidget {
     void trySelectTab(MobileTab tab) {
       if (chatShown && (tab == currentTab || openedOnHome.value)) {
         if (!mayDisturb(_Show(conversations, null)) ||
-            !conversations.popCompactConversation()) {
+            !closeFromTab(conversations, tab)) {
           return;
         }
       } else if (activityChatShown && tab == MobileTab.activity) {
         if (mayDisturb(_Show(activityConversations, null))) {
-          activityConversations.popCompactConversation();
+          closeFromTab(activityConversations, tab);
         }
         return;
       } else if (searchSelected &&
@@ -466,7 +488,7 @@ class HomePage extends HookConsumerWidget {
           searchConversations.clear();
           reselections[tab]!.value++;
         } else {
-          searchConversations.popCompactConversation();
+          closeFromTab(searchConversations, tab);
         }
       } else if (tab == currentTab) {
         reselections[tab]!.value++;
@@ -486,10 +508,17 @@ class HomePage extends HookConsumerWidget {
     final railSlots = hasRail && wide
         ? _railControls + railDestinations.length
         : 0;
+    final inviteAction = canInvite && communityInvitePageBuilder != null
+        ? (
+            label: 'Invite',
+            symbol: 'person.badge.plus',
+            onPressed: () => openPage(communityInvitePageBuilder!),
+          )
+        : null;
     List<({String label, String symbol, VoidCallback onPressed})>
     communityActions(VoidCallback openSwitcher) => [
-      // An internal build reaches only its organization's community.
-      if (!OrganizationEnvironment.enabled)
+      // The internal Android picker lists saved organization identities only.
+      if (expressiveAndroid || !OrganizationEnvironment.enabled)
         (
           label: 'Switch community',
           symbol: 'arrow.left.arrow.right',
@@ -497,12 +526,7 @@ class HomePage extends HookConsumerWidget {
             if (mayDisturb(const _SwitchCommunity())) openSwitcher();
           },
         ),
-      if (canInvite && communityInvitePageBuilder != null)
-        (
-          label: 'Invite',
-          symbol: 'person.badge.plus',
-          onPressed: () => openPage(communityInvitePageBuilder!),
-        ),
+      if (!expressiveAndroid && inviteAction != null) inviteAction,
       (
         label: 'Agents',
         symbol: 'agent',
@@ -510,6 +534,7 @@ class HomePage extends HookConsumerWidget {
             ? openAgentsPage()
             : trySelectTabLater.value(MobileTab.agents),
       ),
+      if (expressiveAndroid && inviteAction != null) inviteAction,
       ..._extensionMenuActions(
         extensionDestinations,
         (it) => cover(() => unawaited(openExtensionDestination(context, it))),
@@ -517,64 +542,24 @@ class HomePage extends HookConsumerWidget {
       if (!showProfile)
         (label: 'Settings', symbol: 'gearshape', onPressed: openSettings),
     ];
-    final creationActions = [
-      (
-        label: 'New chat',
-        symbol: 'message.circle',
-        onPressed: covering(newChat.value),
-      ),
-      (
-        label: 'New channel',
-        symbol: 'number',
-        onPressed: covering(newChannel.value),
-      ),
-      (
-        label: 'New DM',
-        symbol: 'person.circle',
-        onPressed: covering(newDm.value),
-      ),
-      (
-        label: 'New workspace',
-        symbol: 'folder',
-        onPressed: covering(newWorkspace.value),
-      ),
-    ];
-    // The community avatar menu that leads every top-level page header.
-    Widget communityMenuButton([VoidCallback? openSwitcher]) =>
-        defaultTargetPlatform == TargetPlatform.iOS
-        ? IosMessageCreateButton(
-            actions: communityActions(
-              openSwitcher ?? () => communitySwitcher.value?.call(),
-            ),
-            dividerBefore: OrganizationEnvironment.enabled
-                ? const {}
-                : const {1},
-            avatarUrl: communityIcon,
-            avatarInitial: communityName.isEmpty
-                ? '?'
-                : communityName.characters.first.toUpperCase(),
-            accessibilityLabel: 'Community menu',
-            width: buzzNavigationActionSize,
-            height: buzzNavigationActionSize,
-            plain: false,
-          )
-        : AndroidExpandingMenuButton(
-            label: 'Community menu',
-            mayOpen: mayCover,
-            actions: communityActions(
-              openSwitcher ?? () => communitySwitcher.value?.call(),
-            ),
-            dividerBefore: OrganizationEnvironment.enabled
-                ? const {}
-                : const {1},
-            width: androidNavigationActionSize,
-            height: androidNavigationActionSize,
-            trigger: CommunityAvatar(
-              name: communityName,
-              relayUrl: community?.relayUrl,
-              size: buzzNavigationAvatarSize,
-            ),
-          );
+    final creationActions = _creationActions(
+      newChat: covering(newChat.value),
+      newChannel: covering(newChannel.value),
+      newDm: covering(newDm.value),
+      newWorkspace: covering(newWorkspace.value),
+    );
+    Widget communityMenuButton([VoidCallback? openSwitcher, Color? fill]) =>
+        _communityMenuButton(
+          context,
+          actions: communityActions(
+            openSwitcher ?? () => communitySwitcher.value?.call(),
+          ),
+          communityIcon: communityIcon,
+          communityName: communityName,
+          relayUrl: community?.relayUrl,
+          mayCover: mayCover,
+          fill: fill,
+        );
     final activityType = useValueNotifier(InboxFilter.all, [communityId]);
     final activitySort = useValueNotifier(ActivitySort.unreadFirst, [
       communityId,
@@ -764,7 +749,8 @@ class HomePage extends HookConsumerWidget {
 
     // The tab bar beside a tablet's list, which the list's content clears.
     final footer = wide && !hasRail
-        ? mobileTabBarHeight + mobileTabBarBottomGap
+        ? floatingRowHeight +
+              (expressiveToolbar ? Grid.xs : mobileTabBarBottomGap)
         : 0.0;
     // Messages gives the hidden Inbox only its list width. Keep the Duo
     // Activity workspace split so its detail never slides in from x=0.
@@ -893,7 +879,14 @@ class HomePage extends HookConsumerWidget {
                             typeFilter: activityType,
                             senderFilter: activitySender,
                             sortOrder: activitySort,
-                            leading: communityMenuButton(),
+                            leading: communityMenuButton(
+                              null,
+                              expressiveAndroid &&
+                                      context.theme.brightness ==
+                                          Brightness.light
+                                  ? context.colors.surface
+                                  : null,
+                            ),
                             actions: [
                               inboxOptions(
                                 activitySelected,
@@ -959,6 +952,7 @@ class HomePage extends HookConsumerWidget {
     Widget navigationBar(Axis axis) => MessagesNavigationBar(
       axis: axis,
       stretch: axis == Axis.horizontal,
+      fillComposerWidth: expressiveToolbar && phoneNavigation,
       selectedTab: currentTab,
       activityUnread: hasUnreadInbox,
       activityDestination: activitySegment.value,
@@ -966,22 +960,35 @@ class HomePage extends HookConsumerWidget {
       selectTab: trySelectTab,
     );
     // Center the tabs and New as a group, including any visible extensions.
-    Widget tabBarWithNew() => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
-      child: LayoutBuilder(
-        builder: (_, constraints) => _BottomTabRow(
-          tabs: navigationBar(Axis.horizontal),
-          extensions: ExtensionDestinationStrip(
-            destinations: extensionDestinations
-                .take(_barExtensionRoom(constraints.maxWidth))
-                .toList(),
-            size: mobileTabBarHeight,
-            floating: true,
-            canOpen: mayCover,
+    Widget tabBarWithNew() => LayoutBuilder(
+      builder: (_, constraints) {
+        final width = constraints.maxWidth;
+        final available = math.max(0.0, width - 2 * Grid.gutter);
+        final groupWidth = expressiveToolbar && phoneNavigation
+            ? math.max(
+                collapsedComposerWidth(width),
+                // Three touch targets, both capsule insets, the gap and Compose.
+                3 * kMinInteractiveDimension + 3 * Grid.xxs + floatingRowHeight,
+              )
+            : available;
+        return Center(
+          child: SizedBox(
+            width: groupWidth,
+            child: _BottomTabRow(
+              tabs: navigationBar(Axis.horizontal),
+              extensions: ExtensionDestinationStrip(
+                destinations: extensionDestinations
+                    .take(_barExtensionRoom(groupWidth))
+                    .toList(),
+                size: mobileTabBarHeight,
+                floating: true,
+                canOpen: mayCover,
+              ),
+              newButton: newMessageButton,
+            ),
           ),
-          newButton: newMessageButton,
-        ),
-      ),
+        );
+      },
     );
     final workspace = DuoWorkspaceScaffold(
       navigationBuilder: (context, placement) => _homeRail(
@@ -1002,7 +1009,7 @@ class HomePage extends HookConsumerWidget {
             ? Padding(
                 padding: EdgeInsets.only(bottom: barBottom),
                 child: SizedBox(
-                  height: mobileTabBarHeight,
+                  height: floatingRowHeight,
                   // The bar stays with a chat and its threads, and steps aside
                   // for a sheet, viewer or other page opened over them.
                   child: ValueListenableBuilder(

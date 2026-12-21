@@ -34,37 +34,47 @@ class _MemberSection extends StatelessWidget {
         ),
         SliverList(
           delegate: SliverChildBuilderDelegate(
-            (context, index) => Material(
-              color: context.colors.surfaceContainerHighest,
-              borderRadius: BorderRadius.vertical(
-                top: index == 0
-                    ? const Radius.circular(Radii.container)
-                    : Radius.zero,
-                bottom: index == itemCount - 1
-                    ? const Radius.circular(Radii.container)
-                    : Radius.zero,
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: ListTileTheme.merge(
-                contentPadding: const EdgeInsets.symmetric(horizontal: Grid.xs),
-                minLeadingWidth: 22,
-                horizontalTitleGap: Grid.xs,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (index > 0)
-                      Divider(
-                        height: 1,
-                        thickness: 1,
-                        indent: Grid.xs + 40 + Grid.xs,
-                        endIndent: Grid.xs,
-                        color: context.colors.onSurface.withValues(alpha: 0.07),
+            (context, index) => expressiveAndroid
+                ? AppListCardItem(
+                    index: index,
+                    itemCount: itemCount,
+                    child: itemBuilder(context, index),
+                  )
+                : Material(
+                    color: context.colors.surfaceContainerHighest,
+                    borderRadius: BorderRadius.vertical(
+                      top: index == 0
+                          ? const Radius.circular(Radii.container)
+                          : Radius.zero,
+                      bottom: index == itemCount - 1
+                          ? const Radius.circular(Radii.container)
+                          : Radius.zero,
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTileTheme.merge(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: Grid.xs,
                       ),
-                    itemBuilder(context, index),
-                  ],
-                ),
-              ),
-            ),
+                      minLeadingWidth: 22,
+                      horizontalTitleGap: Grid.xs,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (index > 0)
+                            Divider(
+                              height: 1,
+                              thickness: 1,
+                              indent: Grid.xs + 40 + Grid.xs,
+                              endIndent: Grid.xs,
+                              color: context.colors.onSurface.withValues(
+                                alpha: 0.07,
+                              ),
+                            ),
+                          itemBuilder(context, index),
+                        ],
+                      ),
+                    ),
+                  ),
             childCount: itemCount,
             semanticIndexOffset: semanticIndexOffset,
           ),

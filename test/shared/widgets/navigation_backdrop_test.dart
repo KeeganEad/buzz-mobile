@@ -1,5 +1,3 @@
-import 'dart:ui' as ui;
-
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/navigation_backdrop.dart';
@@ -11,7 +9,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
-  testWidgets('Android headers share Home blur and surface without a divider', (
+  testWidgets(
+    'Messages keeps its profile control mounted as the scroll fade turns on and off',
+    (tester) async {
+      Future<void> showHeader(bool active) => tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: NavigationBackdrop(
+            fade: true,
+            active: active,
+            child: const Icon(Icons.person),
+          ),
+        ),
+      );
+      await showHeader(false);
+      final profile = tester.element(find.byIcon(Icons.person));
+      for (final active in [true, false]) {
+        await showHeader(active);
+        expect(tester.element(find.byIcon(Icons.person)), same(profile));
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets('Android headers use a solid surface without blur or divider', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -27,18 +48,11 @@ void main() {
       ),
     );
     final backdrop = find.byType(NavigationBackdrop);
-    final blur = tester.widget<BackdropFilter>(
-      find.descendant(of: backdrop, matching: find.byType(BackdropFilter)),
-    );
-    expect(blur.enabled, isTrue);
-    expect(blur.filter, ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20));
+    expect(find.byType(BackdropFilter), findsNothing);
     final tint = tester.widget<ColoredBox>(
       find.descendant(of: backdrop, matching: find.byType(ColoredBox)),
     );
-    expect(
-      tint.color,
-      AppTheme.light().colorScheme.surface.withValues(alpha: 0.45),
-    );
+    expect(tint.color, AppTheme.light().colorScheme.surface);
     expect(find.byType(UiKitView), findsNothing);
     debugDefaultTargetPlatformOverride = null;
   });

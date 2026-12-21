@@ -4012,9 +4012,7 @@ Photos
         expect(tappedId, 'ch-id-1');
       });
 
-      testWidgets('resolved #channel defaults to in-app navigation', (
-        tester,
-      ) async {
+      ChannelsNotifier generalChannels() {
         final channels = Future.value([
           Channel(
             id: '580ca78b-9dae-46f3-8854-bd671853ba32',
@@ -4028,14 +4026,73 @@ Photos
             isMember: true,
           ),
         ]);
+        return _TestChannelsNotifier(channels);
+      }
+
+      for (final preview in [false, true]) {
+        testWidgets(
+          'relay navigation from ${preview ? 'preview' : 'message'}',
+          (tester) async {
+            const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
+            final id = 'a' * 64;
+            final root = 'b' * 64;
+            const origin = 'https://relay.example:8443';
+            const path = '/open/channel/$channel';
+            final message = '$origin/open/message?channel=$channel&id=$id';
+            const missing = '580ca78b-9dae-46f3-8854-bd671853ba33';
+            const relay = RelayConfig(baseUrl: 'wss://relay.example:8443');
+            final overrides = [
+              channelsProvider.overrideWith(generalChannels),
+              relayConfigProvider.overrideWith(() => _FixedRelayConfig(relay)),
+            ];
+            final launcher = _FakeUrlLauncher();
+            final cases = {
+              'https://other.example:8443$path': null,
+              'https://relay.example$path': null,
+              '$message&id=$root': null,
+              '$origin/open/profile/$id': null,
+              '$origin/open/channel/$missing': null,
+              '$origin/open/message?channel=$missing&id=$id': null,
+              '$origin$path': const ChannelDeepLink(channelId: channel),
+              message: MessageDeepLink(channelId: channel, messageId: id),
+              '$message&thread=$root': MessageDeepLink(
+                channelId: channel,
+                messageId: id,
+                threadRootId: root,
+              ),
+            };
+            for (final MapEntry(key: url, value: expected) in cases.entries) {
+              final bare = url == '$origin$path';
+              final content = bare ? url : '[link]($url)';
+              final widget = preview
+                  ? MessagePreview(content: content, openLinks: true)
+                  : MessageContent(content: content);
+              await tester.pumpWidget(_testable(widget, overrides: overrides));
+              final scope = ProviderScope.containerOf(
+                tester.element(find.byWidget(widget)),
+              );
+              await scope.read(channelsProvider.future);
+              await tester.tapAt(linkCenter(tester, bare ? url : 'link'));
+              await tester.pump();
+              final pending = scope.read(pendingDeepLinkProvider);
+              expect(pending, expected, reason: url);
+              if (expected != null) {
+                scope.read(pendingDeepLinkProvider.notifier).consume();
+              }
+            }
+            final external = cases.keys.where((url) => cases[url] == null);
+            expect(launcher.launched, external);
+          },
+        );
+      }
+
+      testWidgets('resolved #channel defaults to in-app navigation', (
+        tester,
+      ) async {
         await tester.pumpWidget(
           _testable(
             const MessageContent(content: 'See #general'),
-            overrides: [
-              channelsProvider.overrideWith(
-                () => _TestChannelsNotifier(channels),
-              ),
-            ],
+            overrides: [channelsProvider.overrideWith(generalChannels)],
           ),
         );
         await tester.pumpAndSettle();

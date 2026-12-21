@@ -10,6 +10,9 @@ import '../../shared/theme/profile_contrast.dart';
 import '../../shared/theme/utility_surface_theme.dart';
 import '../../shared/widgets/avatar_image.dart';
 
+bool usesProfileSampling(TargetPlatform platform) =>
+    platform == TargetPlatform.iOS || platform == TargetPlatform.android;
+
 ThemeData useProfileArtworkTheme(
   BuildContext context,
   WidgetRef ref,
@@ -18,7 +21,7 @@ ThemeData useProfileArtworkTheme(
 }) {
   final ambient = Theme.of(context);
   final enabled =
-      ambient.platform == TargetPlatform.iOS && url != null && url.isNotEmpty;
+      usesProfileSampling(ambient.platform) && url != null && url.isNotEmpty;
   final auth = enabled ? ref.watch(mediaGetAuthServiceProvider) : null;
   final client = enabled ? ref.watch(mediaHttpClientProvider) : null;
   final cache = enabled ? ref.watch(mediaDiskCacheProvider) : null;

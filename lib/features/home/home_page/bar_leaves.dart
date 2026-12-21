@@ -86,7 +86,7 @@ class _BottomTabRow extends HookWidget {
             ),
           ),
         ),
-        const SizedBox(width: Grid.xs),
+        SizedBox(width: expressiveToolbar ? Grid.xxs : Grid.xs),
         newButton((visible) => menuOpen.value = visible),
       ],
     );
@@ -172,7 +172,7 @@ class _TabBarFade extends StatelessWidget {
               tint: tint,
               opacities: defaultTargetPlatform == TargetPlatform.iOS
                   ? const [0, 0.01, 0.04, 0.10, 0.25, 1]
-                  : const [0, 0.03, 0.12, 0.34, 0.7, 1],
+                  : null,
             ),
           ),
   );

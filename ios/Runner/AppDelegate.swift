@@ -268,6 +268,12 @@ import os.log
       case "pendingSharesDirectory":
         // Where the share extension leaves items for the app to pick up.
         result(container?.appendingPathComponent("PendingShares", isDirectory: true).path)
+      case "pushWakeOutcomesDirectory":
+        // Where the notification extension leaves each push's outcome to be counted.
+        result(
+          container?.appendingPathComponent(
+            BuzzPushWakeOutcomeStore.directoryName, isDirectory: true
+          ).path)
       default:
         result(FlutterMethodNotImplemented)
       }
