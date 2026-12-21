@@ -50,7 +50,7 @@ extension on RelaySessionNotifier {
           response.headers['content-type'],
           maxInflatedBytes: maxBytes,
         );
-        _activateRateLimitGateFromHttpError(text);
+        _activateRateLimitGateFromHttpError(response.statusCode, text);
         throw query
             ? RelayQueryException(response.statusCode, text)
             : RelayException(response.statusCode, text);
@@ -128,7 +128,7 @@ extension on RelaySessionNotifier {
     return events;
   }
 
-  void _activateRateLimitGateFromHttpError(String body) {
+  void _activateRateLimitGateFromHttpError(int status, String body) {
     final dynamic decoded;
     try {
       decoded = jsonDecode(body);
@@ -141,6 +141,9 @@ extension on RelaySessionNotifier {
         classifyRelayClosed(message) != RelayClosedClass.rateLimited) {
       return;
     }
-    _rateLimitGate.activate(parseRateLimitRetrySeconds(message));
+    // A 429 exhausts the HTTP quota. Shared admission failures (503) still
+    // apply to both transports.
+    final gate = status == 429 ? _httpQuotaGate : _rateLimitGate;
+    gate.activate(parseRateLimitRetrySeconds(message));
   }
 }

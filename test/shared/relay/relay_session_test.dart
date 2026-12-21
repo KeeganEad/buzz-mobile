@@ -325,7 +325,7 @@ void main() {
     },
   );
 
-  test('queryRelay arms the rate-limit gate from a 429 retry hint', () async {
+  test('HTTP 429 pauses previews but allows a WebSocket send', () async {
     final gateTimers = <_ManualTimer>[];
     final gate = RelayRateLimitGate(
       now: () => DateTime(2026),
@@ -337,7 +337,7 @@ void main() {
     );
     const body = '{"error":"rate-limited: quota exceeded; retry in 4s"}';
     final harness = _queryHarness(
-      gate: gate,
+      httpQuotaGate: gate,
       client: http_testing.MockClient((_) async => http.Response(body, 429)),
     );
     addTearDown(harness.container.dispose);
@@ -351,8 +351,17 @@ void main() {
       ),
     );
 
+    expect(harness.session.canReadLinkPreviews, isFalse);
+    final socket = _RecordingRelaySocket();
+    harness.session.debugAttachSocketForTest(socket);
+    final sent = harness.session.publish(_event(id: 'event-a'));
+    expect(socket.messages.single.first, 'EVENT');
+    harness.session.debugHandleMessage(['OK', 'event-a', true, '']);
+    expect((await sent).id, 'event-a');
+
     expect(gateTimers.single.duration, const Duration(seconds: 4));
-    expect(gate.isActive, isTrue);
+    gateTimers.single.fire();
+    expect(harness.session.canReadLinkPreviews, isTrue);
   });
 
   test('queryRelay uses the default gate for a 503 without a hint', () async {
@@ -614,7 +623,7 @@ void main() {
         );
         const body = '{"error":"rate-limited: quota exceeded; retry in 7s"}';
         final harness = _queryHarness(
-          gate: gate,
+          httpQuotaGate: gate,
           client: http_testing.MockClient(
             (_) async => http.Response.bytes(
               gzip.encode(utf8.encode(body)),
@@ -2750,6 +2759,7 @@ class _QueryHarness {
 }
 
 _QueryHarness _queryHarness({
+  RelayRateLimitGate? httpQuotaGate,
   RelayRateLimitGate? gate,
   required http.Client client,
   RelayQueryDecoder? queryDecoder,
@@ -2758,6 +2768,7 @@ _QueryHarness _queryHarness({
 }) {
   final session = RelaySessionNotifier(
     httpClient: client,
+    httpQuotaGate: httpQuotaGate,
     rateLimitGate: gate,
     queryDecoder: queryDecoder ?? decodeRelayQueryResponse,
   );

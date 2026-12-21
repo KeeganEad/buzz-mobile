@@ -53,6 +53,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     DateTime Function()? now,
     Duration Function()? elapsed,
     RelayRateLimitGate? rateLimitGate,
+    RelayRateLimitGate? httpQuotaGate,
     RelayTimerFactory retryTimerFactory = Timer.new,
     Future<void> Function(Duration) replayDelay = Future.delayed,
     RelayTimerFactory reconnectTimerFactory = Timer.new,
@@ -68,6 +69,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
        _now = now ?? DateTime.now,
        _elapsed = elapsed ?? _monotonic,
        _rateLimitGate = rateLimitGate ?? RelayRateLimitGate(),
+       _httpQuotaGate = httpQuotaGate ?? RelayRateLimitGate(),
        _retryTimerFactory = retryTimerFactory,
        _replayDelay = replayDelay,
        _reconnectTimerFactory = reconnectTimerFactory,
@@ -82,6 +84,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   final AppLifecycleState? Function() _lifecycleState;
   final Duration Function() _elapsed;
   final RelayRateLimitGate _rateLimitGate;
+  // HTTP quota only suppresses optional lookups. Explicit queries stay eager.
+  final RelayRateLimitGate _httpQuotaGate;
   final RelayTimerFactory _retryTimerFactory;
   final Future<void> Function(Duration) _replayDelay;
   final RelayTimerFactory _reconnectTimerFactory;
@@ -92,8 +96,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   static const _baseReconnectDelayMs = relayReconnectBaseDelayMs;
   static const _maxReconnectDelayMs = relayReconnectMaxDelayMs;
   static const _eventBatchMs = 16;
-  static const _replayBatchSize = 8;
-  static const _replayInterBatchDelay = Duration(milliseconds: 50);
   static const _maxRecentDeliveryKeys = 5000;
   static const _backgroundGraceDuration = Duration(seconds: 5);
 
@@ -194,7 +196,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
   /// Optional link previews can wait until foreground delivery is idle.
   bool get canReadLinkPreviews =>
-      !_rateLimitGate.isActive && _pendingEvents.isEmpty && !backgrounded;
+      !_rateLimitGate.isActive &&
+      !_httpQuotaGate.isActive &&
+      _pendingEvents.isEmpty &&
+      !backgrounded;
 
   /// Execute a one-shot query via the relay's HTTP bridge (`POST /query`).
   Future<List<NostrEvent>> queryRelay(
@@ -320,7 +325,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
         response.bodyBytes,
         response.headers['content-type'],
       );
-      _activateRateLimitGateFromHttpError(body);
+      _activateRateLimitGateFromHttpError(response.statusCode, body);
       throw RelayQueryException(response.statusCode, body);
     }
     // Decoding runs off the UI isolate, so the session can retire meanwhile.
@@ -774,75 +779,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     }
   }
 
-  /// Replay all live subscriptions after a reconnect, with a time skew to
-  /// catch events that occurred during the disconnect.
-  Future<void> _replayLiveSubscriptions(int generation) async {
-    if (_rateLimitGate.isActive) await _rateLimitGate.wait();
-    if (!_isActiveConnection(generation)) return;
-    _sendHeldHistory();
-
-    final entries = _liveSubscriptions.entries.toList();
-    final visibleChannelId = _visibleChannelsByOwner.isEmpty
-        ? null
-        : _visibleChannelsByOwner.values.last;
-    if (visibleChannelId != null) {
-      entries.sort((left, right) {
-        final leftVisible =
-            left.value.filter.tags['#h']?.contains(visibleChannelId) ?? false;
-        final rightVisible =
-            right.value.filter.tags['#h']?.contains(visibleChannelId) ?? false;
-        if (leftVisible == rightVisible) return 0;
-        return leftVisible ? -1 : 1;
-      });
-    }
-
-    await _sendReplayBatches(entries, generation);
-  }
-
-  Future<void> _replayPendingClosedRetries(int generation) async {
-    if (!_isActiveConnection(generation)) return;
-    final entries = _pendingClosedRetries.entries
-        .where((entry) => entry.value.generation == generation)
-        .map(
-          (entry) => MapEntry<String, _LiveSubscription>(
-            entry.key,
-            entry.value.subscription,
-          ),
-        )
-        .toList();
-    await _sendReplayBatches(entries, generation, pendingClosedRetries: true);
-  }
-
-  Future<void> _sendReplayBatches(
-    List<MapEntry<String, _LiveSubscription>> entries,
-    int generation, {
-    bool pendingClosedRetries = false,
-  }) async {
-    for (var i = 0; i < entries.length; i += _replayBatchSize) {
-      if (_rateLimitGate.isActive) await _rateLimitGate.wait();
-      if (!_isActiveConnection(generation)) return;
-      final batch = entries.sublist(
-        i,
-        min(i + _replayBatchSize, entries.length),
-      );
-      for (final entry in batch) {
-        if (_liveSubscriptions[entry.key] != entry.value) continue;
-        if (pendingClosedRetries) {
-          final pendingRetry = _pendingClosedRetries[entry.key];
-          if (pendingRetry?.subscription != entry.value ||
-              pendingRetry?.generation != generation) {
-            continue;
-          }
-          _pendingClosedRetries.remove(entry.key);
-        }
-        _sendLiveReq(entry.key, entry.value);
-      }
-      if (i + _replayBatchSize < entries.length) {
-        await _replayDelay(_replayInterBatchDelay);
-      }
-    }
-  }
-
   bool _isActiveConnection(int generation) =>
       !_disposed && generation == _connectionGeneration;
 
@@ -1212,6 +1148,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     _backgroundedAt = null;
     _cancelAllClosedRetries();
     _rateLimitGate.reset();
+    _httpQuotaGate.reset();
     _visibleChannelsByOwner.clear();
     _socketConnected = false;
     _cancelAllHistory(null);
