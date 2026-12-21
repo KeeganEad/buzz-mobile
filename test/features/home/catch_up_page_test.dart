@@ -1434,6 +1434,40 @@ void main() {
     );
   });
 
+  testWidgets('an edited card keeps a named person as a plain chip', (
+    tester,
+  ) async {
+    // An edit's tags drop the original recipients, so Home can't tell who
+    // was notified and leaves the "wasn't notified" cue to message views.
+    await _openHome(
+      tester,
+      viewer: author,
+      inbox: buildInboxItems([
+        FeedItem(
+          id: 'mention',
+          kind: 9,
+          pubkey: author,
+          content: 'Edited ask for @Honey',
+          createdAt: 99,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['mention', author],
+          ],
+          category: 'mention',
+        ),
+      ]),
+    );
+    final pill = tester.widget<MessageMentionPill>(
+      find.descendant(
+        of: find.byKey(const ValueKey('mention')),
+        matching: find.byType(MessageMentionPill),
+      ),
+    );
+    expect(pill.pubkey, author);
+    expect(pill.quiet, isFalse);
+  });
+
   testWidgets(
     'Summary scrolls its toolbar and segments out and back together',
     (tester) async {

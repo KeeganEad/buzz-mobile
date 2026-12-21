@@ -86,9 +86,12 @@ class MessageMentionPill extends ConsumerWidget {
     final ink = composer
         ? context.colors.primary
         : quiet
-        ? (coloredBubble
-              ? chat.foreground.withValues(alpha: 0.75)
-              : context.buzz.textMetadata)
+        ? quietMentionInk(
+            coloredBubble ? chat.foreground : context.colors.onSurface,
+            coloredBubble
+                ? chat.outgoing
+                : receivedMessageSurface(context.colors.brightness),
+          )
         : coloredBubble || isSelf
         ? chat.foreground
         : context.colors.onSurface;
@@ -215,14 +218,42 @@ class MessageMentionPill extends ConsumerWidget {
   }
 }
 
+/// The muted ink of a name the message didn't notify: [foreground] faded
+/// toward [surface] only as far as small text keeps 4.5:1 on it.
+@visibleForTesting
+Color quietMentionInk(Color foreground, Color surface) {
+  double contrast(Color a) {
+    final x = a.computeLuminance() + .05;
+    final y = surface.computeLuminance() + .05;
+    return x > y ? x / y : y / x;
+  }
+
+  for (var percent = 60; percent < 100; percent += 2) {
+    final ink = Color.alphaBlend(
+      foreground.withValues(alpha: percent / 100),
+      surface,
+    );
+    if (contrast(ink) >= 4.5) return ink;
+  }
+  return foreground;
+}
+
 /// A one-pixel dashed outline inside the pill's rounded edge.
 class _DashedOutline extends CustomPainter {
   const _DashedOutline(this.color, this.radius);
   final Color color;
   final double radius;
 
-  @override
-  void paint(Canvas canvas, Size size) {
+  /// Dash paths by pill size and corner radius, so a repaint (an animated
+  /// emoji in the same row repaints every frame) draws one cached path
+  /// instead of measuring and extracting every dash again. Bounded: pills
+  /// come in few sizes, and the cache starts over once it is full.
+  static final _dashes = <(Size, double), Path>{};
+  static const _maxDashPaths = 256;
+
+  static Path _dashesFor(Size size, double radius) {
+    final cached = _dashes[(size, radius)];
+    if (cached != null) return cached;
     final rect = (Offset.zero & size).deflate(.5);
     final outline = Path()
       ..addRRect(
@@ -231,15 +262,25 @@ class _DashedOutline extends CustomPainter {
           Radius.circular(math.min(radius, rect.shortestSide / 2)),
         ),
       );
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1
-      ..style = PaintingStyle.stroke;
+    final dashes = Path();
     for (final metric in outline.computeMetrics()) {
       for (double start = 0; start < metric.length; start += 5) {
-        canvas.drawPath(metric.extractPath(start, start + 3), paint);
+        dashes.addPath(metric.extractPath(start, start + 3), Offset.zero);
       }
     }
+    if (_dashes.length >= _maxDashPaths) _dashes.clear();
+    return _dashes[(size, radius)] = dashes;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(
+      _dashesFor(size, radius),
+      Paint()
+        ..color = color
+        ..strokeWidth = 1
+        ..style = PaintingStyle.stroke,
+    );
   }
 
   @override
@@ -391,22 +432,27 @@ class _IdentityLinkPill extends HookConsumerWidget {
   }
 }
 
-/// The keys a message's [tags] name. Requests, after this build, the
+/// The keys a message's [tags] name ([named]) and, among them, the keys its
+/// `p` tags address ([addressed]). Requests, after this build, the
 /// profiles of those [mentionNames] can't name yet, so their plain "@Name"
 /// text becomes a chip once the profile arrives; a row that watches those
 /// profiles rebuilds then, and nothing else does.
-Set<String> loadMentionProfiles(
+({Set<String> named, Set<String> addressed}) loadMentionProfiles(
   WidgetRef ref,
   List<List<String>> tags,
   Map<String, String> mentionNames,
 ) {
   final read = readMentionTags(tags);
+  // A workflow's owner attribution names no one in the text.
+  final addressed = {
+    for (final pubkey in read.mentions)
+      if (tagsAddress(tags, pubkey)) pubkey,
+  };
   bool unnamed(String pubkey) =>
       mentionIdentityLinkName(pubkey, mentionNames[pubkey]) == null;
   requestLinkedProfiles(ref, [
-    // A workflow's owner attribution names no one in the text.
-    for (final pubkey in read.mentions)
-      if (tagsAddress(tags, pubkey) && unnamed(pubkey)) pubkey,
+    for (final pubkey in addressed)
+      if (unnamed(pubkey)) pubkey,
     for (final pubkey in read.references)
       if (unnamed(pubkey)) pubkey,
   ]);
@@ -414,12 +460,7 @@ Set<String> loadMentionProfiles(
   // verified name.
   final cache = ref.read(userCacheProvider.notifier);
   final seen = [
-    for (final pubkey in {
-      // A workflow's owner attribution draws no name.
-      for (final pubkey in read.mentions)
-        if (tagsAddress(tags, pubkey)) pubkey,
-      ...read.references,
-    })
+    for (final pubkey in {...addressed, ...read.references})
       if (!unnamed(pubkey) && cache.needsSeenTracking(pubkey)) pubkey,
   ];
   if (seen.isNotEmpty) {
@@ -429,5 +470,5 @@ Set<String> loadMentionProfiles(
       }
     });
   }
-  return {...read.mentions, ...read.references};
+  return (named: {...read.mentions, ...read.references}, addressed: addressed);
 }

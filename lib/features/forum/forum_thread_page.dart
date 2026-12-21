@@ -473,6 +473,7 @@ class _OriginalPost extends ConsumerWidget {
               mentionLabels: mentionLabels,
               agentMentionPubkeys: agentMentionPubkeys,
               tags: post.tags,
+              marksUnnotified: true,
               baseStyle: messageBodyTextStyle.copyWith(
                 color: context.colors.onSurface,
               ),
@@ -630,6 +631,7 @@ class _ReplyRow extends ConsumerWidget {
                 mentionLabels: mentionLabels,
                 agentMentionPubkeys: agentMentionPubkeys,
                 tags: reply.tags,
+                marksUnnotified: true,
                 baseStyle: messageBodyTextStyle.copyWith(
                   color: context.colors.onSurface,
                 ),

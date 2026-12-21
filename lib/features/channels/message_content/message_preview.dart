@@ -46,7 +46,7 @@ class MessagePreview extends HookConsumerWidget {
     final style =
         baseStyle ??
         context.textTheme.bodyMedium?.copyWith(color: context.colors.onSurface);
-    final mentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
+    final mentionPubkeys = loadMentionProfiles(ref, tags, mentionNames).named;
     final channelNames = ref.watch(channelIdsByNameProvider);
     final palette = ref.watch(customEmojiListProvider);
     final pieces = useMemoized(

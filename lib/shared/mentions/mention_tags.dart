@@ -117,18 +117,8 @@ Set<String> mentionedPubkeysFromTags(Iterable<List<String>> tags) {
   return {...read.mentions, ...read.references};
 }
 
-/// The keys a message's own [tags] notified, so the names it shows but didn't
-/// notify can say so. Null when the tags can't tell: no tags means the text
-/// isn't a message's, and a thread reply's channel copy
-/// (`buzz:sent-from-thread`) names everyone as a reference so no one is
-/// notified twice. An edit carries no tags, so its caller passes none.
-Set<String>? notifiedMentionKeys(List<List<String>> tags) {
-  if (tags.isEmpty ||
-      tags.any((tag) => tag.isNotEmpty && tag[0] == 'buzz:sent-from-thread')) {
-    return null;
-  }
-  return {
-    for (final key in readMentionTags(tags).mentions)
-      if (tagsAddress(tags, key)) key,
-  };
-}
+/// Whether [tags] mark a thread reply's channel copy
+/// (`buzz:sent-from-thread`). The copy names everyone as a reference so no
+/// one is notified twice, so its tags can't say whom the reply notified.
+bool isThreadChannelCopy(Iterable<List<String>> tags) =>
+    tags.any((tag) => tag.isNotEmpty && tag[0] == 'buzz:sent-from-thread');

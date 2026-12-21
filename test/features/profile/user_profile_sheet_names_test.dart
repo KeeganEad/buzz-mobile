@@ -377,6 +377,11 @@ void main() {
           find.descendant(of: pill, matching: find.byType(AvatarImage)),
           findsWidgets,
         );
+        // A status's emoji tags are not a recipient list.
+        expect(
+          tester.widgetList<MessageMentionPill>(pill).map((w) => w.quiet),
+          everyElement(isFalse),
+        );
       }
     },
   );

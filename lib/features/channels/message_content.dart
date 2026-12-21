@@ -216,6 +216,12 @@ class MessageContent extends HookConsumerWidget {
   /// gutter while keeping its first image and count aligned with the body.
   final double mediaCarouselTrailingOverflow;
 
+  /// Draws the names this message shows but its `p` tags don't address as
+  /// not notified. Only an original message's own body opts in: an edit's
+  /// tags, a status's emoji tags and a preview's tags don't say whom the
+  /// message notified.
+  final bool marksUnnotified;
+
   const MessageContent({
     super.key,
     required this.content,
@@ -244,6 +250,7 @@ class MessageContent extends HookConsumerWidget {
     this.edited = false,
     this.mediaCarouselLeadingOverflow = 0,
     this.mediaCarouselTrailingOverflow = 0,
+    this.marksUnnotified = false,
   });
 
   @override
@@ -292,7 +299,8 @@ class MessageContent extends HookConsumerWidget {
                   color: context.colors.onSurface,
                 ))
             ?.copyWith(color: _onOutgoingBubble ? ownTextColor : null);
-    final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
+    final loadedMentions = loadMentionProfiles(ref, tags, mentionNames);
+    final signedMentionPubkeys = loadedMentions.named;
     final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
       ref,
       content,
@@ -372,8 +380,11 @@ class MessageContent extends HookConsumerWidget {
       ref.watch(customEmojiListProvider),
     );
     // The keys this message notified, so the names it didn't notify draw as
-    // such. An edit carries no tags, so it can't say.
-    final notified = edited ? null : notifiedMentionKeys(tags);
+    // such. An edit carries no tags, and a thread reply's channel copy names
+    // everyone as a reference, so neither can say.
+    final notified = marksUnnotified && !edited && !isThreadChannelCopy(tags)
+        ? loadedMentions.addressed
+        : null;
     final mentionPresentationKey = [
       for (final entry
           in (resolvedMentionNames.entries.toList()
