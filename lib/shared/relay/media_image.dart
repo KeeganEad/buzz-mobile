@@ -34,13 +34,17 @@ final mediaHttpClientProvider = Provider<http.Client>((ref) {
 
 /// The provider [MediaImage] shows [url] with at full size (no decode
 /// bound), for warming it with `precacheImage`.
-MediaImageProvider mediaImageProviderFor(WidgetRef ref, String url) =>
-    MediaImageProvider(
-      url: url,
-      auth: ref.read(mediaGetAuthServiceProvider),
-      client: ref.read(mediaHttpClientProvider),
-      diskCache: ref.read(mediaDiskCacheProvider),
-    );
+MediaImageProvider mediaImageProviderFor(
+  WidgetRef ref,
+  String url, {
+  bool fullResolution = false,
+}) => MediaImageProvider(
+  url: url,
+  fullResolution: fullResolution,
+  auth: ref.read(mediaGetAuthServiceProvider),
+  client: ref.read(mediaHttpClientProvider),
+  diskCache: ref.read(mediaDiskCacheProvider),
+);
 
 /// The providers to try, best first, for [url] drawn at most
 /// [MediaImage.thumbnailMaxPhysicalSize] physical pixels outside a
@@ -160,7 +164,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// Keyed like [_inFlight] minus auth: a direct load's failure must not stop
   /// a fallback to the same URL from recording a missing thumbnail.
-  static final Map<(String, bool), DateTime> _cooldownUntil = {};
+  static final _cooldownUntil =
+      <(String, bool), ({DateTime until, bool disconnected})>{};
   static final Map<_FetchKey, _SharedFetch> _inFlight = {};
 
   /// Variant URLs the relay returned 404 for, so later loads of the same
@@ -207,10 +212,26 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// A new zoom gesture can retry a disconnected transfer immediately.
   /// Leave server errors and Retry-After alone.
-  static void retryDisconnectedPhoto(String url, Object? error) {
-    if (error is http.ClientException || error is SocketException) {
+  static void retryDisconnectedPhoto(String url) {
+    if (_cooldownUntil[(url, false)]?.disconnected == true) {
       _cooldownUntil.remove((url, false));
     }
+  }
+
+  bool get refreshingVariant => MediaVariant.photos.any(
+    (size) =>
+        _refreshing.containsKey((diskCache, relayVariantUrl(url, auth, size))),
+  );
+
+  static void _coolDown(
+    (String, bool) key, {
+    Duration duration = _defaultCooldown,
+    Object? error,
+  }) {
+    _cooldownUntil[key] = (
+      until: debugNow().add(duration),
+      disconnected: error is http.ClientException || error is SocketException,
+    );
   }
 
   /// Cooldowns follow the URL actually requested, so loads of the same
@@ -435,6 +456,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
     final response = await _fetch(source, fetch.aborted);
     fetch.source = source;
+    fetch.contentType = response.headers['content-type'];
     final cache = diskCache;
     if (cache != null) {
       fetch.onDecoded = () => unawaited(_save(cache, source, response));
@@ -602,6 +624,28 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
+  /// Export does not require a Flutter decode. On a miss keep the action's
+  /// own download path, including files above the display size limit.
+  Future<(Uint8List, String?)?> originalForExport() async {
+    final fetch = _inFlight[_originalFetchKey];
+    if (fetch != null) {
+      fetch.join();
+      try {
+        return (await fetch.bytes, fetch.contentType);
+      } on ResponseTooLargeException {
+        return null;
+      } finally {
+        fetch.leave();
+      }
+    }
+    final cache = diskCache;
+    if (cache == null) return null;
+    final saving = await _saving[(cache, _originalFetchKey)];
+    if (saving != null) return (saving, null);
+    final hit = await cache.read(url);
+    return hit == null || hit.isStale ? null : (hit.bytes, null);
+  }
+
   /// [url]'s encoded bytes for a native surface that decodes them itself,
   /// such as the iOS emoji picker. Joins the same shared download as image
   /// loads of [url], so it reads [diskCache] first and saves downloaded bytes
@@ -628,24 +672,30 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     unawaited(
       cancel.then((_) {
         cancelled = true;
-        leave();
+        if (!fetch._done) leave();
       }),
     );
-    final Uint8List bytes;
+    // Stay joinable until validation hands the bytes to the pending save.
     try {
-      bytes = await fetch.bytes;
+      final bytes = await fetch.bytes;
+      if (cancelled) throw StateError('Media bytes load cancelled');
+      try {
+        await _checkDecodes(bytes, fetch.source);
+      } on Object {
+        fetch.settle(decoded: false);
+        rethrow;
+      }
+      fetch.settle(decoded: true);
+      // A cache can open without a writable directory. Keep one original
+      // joinable for pinch and export until the viewer leaves this photo.
+      if (fullResolution && !cancelled) {
+        fetch.join();
+        unawaited(cancel.then((_) => fetch.leave()));
+      }
+      return bytes;
     } finally {
       leave();
     }
-    if (cancelled) throw StateError('Media bytes load cancelled');
-    try {
-      await _checkDecodes(bytes, fetch.source);
-    } on Object {
-      fetch.settle(decoded: false);
-      rethrow;
-    }
-    fetch.settle(decoded: true);
-    return bytes;
   }
 
   /// Throws, and puts [source] on cooldown, when [bytes] do not decode. A
@@ -665,7 +715,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       }
     } on Object {
       // A body that never decodes is a failed fetch: back off.
-      _cooldownUntil[_cooldownKey(source)] = debugNow().add(_defaultCooldown);
+      _coolDown(_cooldownKey(source));
       rethrow;
     }
   }
@@ -683,7 +733,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// put on cooldown.
   Future<BoundedResponse> _fetch(String source, Future<void> abort) async {
     final cooldownKey = _cooldownKey(source);
-    final until = _cooldownUntil[cooldownKey];
+    final until = _cooldownUntil[cooldownKey]?.until;
     if (until != null) {
       if (debugNow().isBefore(until)) {
         throw MediaImageCooldownException(url: url, until: until);
@@ -723,14 +773,14 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       throw NetworkImageLoadException(statusCode: 404, uri: uri);
     }
     if (response.statusCode != 200) {
-      _cooldownUntil[cooldownKey] = debugNow().add(_cooldownFor(response));
+      _coolDown(cooldownKey, duration: _cooldownFor(response));
       throw NetworkImageLoadException(
         statusCode: response.statusCode,
         uri: uri,
       );
     }
     if (response.bytes.isEmpty) {
-      _cooldownUntil[cooldownKey] = debugNow().add(_defaultCooldown);
+      _coolDown(cooldownKey);
       throw NetworkImageLoadException(statusCode: 200, uri: uri);
     }
     return response;
@@ -755,7 +805,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final wasAbandoned = error is FetchCancelledException;
       // Nobody wanted the image any more; the URL itself did not fail.
       if (!wasAbandoned) {
-        _cooldownUntil[cooldownKey] = debugNow().add(_defaultCooldown);
+        _coolDown(cooldownKey, error: error);
       }
       rethrow;
     }

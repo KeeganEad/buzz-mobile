@@ -371,13 +371,17 @@ void main() {
         throw const SocketException('offline');
       });
 
-      final bytes = await MediaImageProvider(
+      final provider = MediaImageProvider(
         url: original,
         auth: _auth(),
         client: client,
         diskCache: cache,
         variant: MediaVariant.medium,
-      ).loadEncodedBytes(cancel: Completer<void>().future);
+      );
+      expect((await provider.originalForExport())?.$1, _pngBytes);
+      final bytes = await provider.loadEncodedBytes(
+        cancel: Completer<void>().future,
+      );
 
       expect(bytes, _pngBytes);
       expect(requested, isEmpty);
@@ -1332,7 +1336,8 @@ void main() {
       expect(await attempt(), isA<NetworkImageLoadException>());
       expect(fetches, 1);
 
-      // Within cooldown: suppressed, no network call.
+      // A pinch must still honor server backoff.
+      MediaImageProvider.retryDisconnectedPhoto(_mediaUrl);
       expect(await attempt(), isA<MediaImageCooldownException>());
       expect(fetches, 1);
 

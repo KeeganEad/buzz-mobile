@@ -113,6 +113,7 @@ class _MessageImageStack extends HookConsumerWidget {
                     url: item.isVideo ? item.posterUrl! : item.url,
                     auth: auth,
                     client: ref.watch(mediaHttpClientProvider),
+                    diskCache: ref.watch(mediaDiskCacheProvider),
                     variant: variants[i],
                   ),
                 ),

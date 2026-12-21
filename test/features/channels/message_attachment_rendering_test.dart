@@ -56,10 +56,14 @@ Future<void> _waitForImages(WidgetTester tester) async {
   fail('Media did not produce a decoded image frame');
 }
 
-class _DelayedCache implements MediaDiskCache {
+class _DelayedCache extends MediaDiskCache {
+  _DelayedCache() : super.open(null);
+  String? warm;
   final saved = Completer<void>();
   @override
-  Future<MediaDiskCacheHit?> read(String url) async => null;
+  Future<MediaDiskCacheHit?> read(String url) async => url == warm
+      ? (bytes: base64Decode(mediaCodecFixtures['png']!), isStale: false)
+      : null;
 
   @override
   Future<void> write(
@@ -68,9 +72,6 @@ class _DelayedCache implements MediaDiskCache {
     required bool immutable,
     String extension = 'file',
   }) => saved.future;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void _dataSaver(WidgetTester tester, bool Function() on) {
@@ -307,12 +308,74 @@ void main() {
       );
       expect(find.text('Failed to load image'), findsNothing);
 
+      Navigator.of(tester.element(viewerImage)).pop();
+      await tester.pumpAndSettle();
       originalFails = false;
+      await tester.tap(
+        find.byKey(ValueKey('message-media-image-preview:$url')),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(viewerImage, const Offset(-40, 0));
+      await tester.pumpAndSettle();
       await pinch();
       await waitFor(showsOriginal, 'the original on pinch');
       expect(requests.where((request) => request == url), hasLength(2));
     },
   );
+
+  for (final phase in ['validation', 'save', 'a visit without disk cache']) {
+    testWidgets('zoom and export share the original during $phase', (
+      tester,
+    ) async {
+      final bytes = base64Decode(mediaCodecFixtures['png']!);
+      final cache = phase == 'a visit without disk cache'
+          ? MediaDiskCache.open(null)
+          : _DelayedCache();
+      var gets = 0;
+      final photo = MediaImageProvider(
+        url: '$_base/media/${'ac' * 32}.png',
+        fullResolution: true,
+        auth: MediaGetAuthService(
+          baseUrl: _base,
+          nsec: nostr.Keys.generate().nsec,
+        ),
+        client: MockClient((_) async {
+          gets++;
+          return http.Response.bytes(bytes, 200);
+        }),
+        diskCache: cache,
+      );
+      final cancel = Completer<void>();
+      var validated = false;
+      final warm = photo
+          .loadEncodedBytes(cancel: cancel.future)
+          .then((_) => validated = true);
+      // Drain the HTTP response. Native codec work needs real time.
+      await tester.pump();
+      if (phase != 'validation') {
+        for (var i = 0; !validated && i < 100; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+      }
+      expect(validated, phase != 'validation');
+      if (phase == 'save') {
+        cancel.complete();
+        await tester.pump();
+      }
+      expect((await photo.originalForExport())?.$1, bytes);
+      await tester.pumpWidget(Image(image: photo));
+      await _waitForImages(tester);
+      await warm;
+      expect(gets, 1);
+      if (cache is _DelayedCache) cache.saved.complete();
+      if (!cancel.isCompleted) cancel.complete();
+      await tester.pump();
+      expect(await photo.originalForExport(), isNull);
+    });
+  }
 
   testWidgets('a slow preview serving original bytes supplies zoom while '
       'the disk save is pending', (tester) async {
@@ -358,8 +421,16 @@ void main() {
     final viewer = find.byKey(
       const ValueKey('message-media-image-viewer-image:0'),
     );
-    expect(tester.widget<MediaImage>(viewer).decodeWidth, isNull);
+    expect(tester.widget<MediaImage>(viewer).decodeWidth, isNotNull);
     expect(requests, hasLength(1));
+    final photo = mediaImageProviderFor(
+      tester.element(viewer) as WidgetRef,
+      url,
+    );
+    expect(
+      (await photo.originalForExport())?.$1,
+      base64Decode(mediaCodecFixtures['png']!),
+    );
     cache.saved.complete();
   });
 
@@ -371,14 +442,19 @@ void main() {
       for (final hash in ['a1', 'b2', 'c3', 'd4'])
         '$_base/media/${hash * 32}.png',
     ];
+    final cache = _DelayedCache()
+      ..warm = urls[2].replaceFirst('.png', '.medium.webp');
+    final large = Completer<void>();
     final requests = <String>[];
     final client = MockClient((request) async {
       requests.add(request.url.toString());
+      if (request.url.path.endsWith('.large.webp')) await large.future;
       return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
     });
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          mediaDiskCacheProvider.overrideWithValue(cache),
           mediaHttpClientProvider.overrideWithValue(client),
           mediaGetAuthServiceProvider.overrideWithValue(
             MediaGetAuthService(baseUrl: _base, nsec: null),
@@ -393,7 +469,7 @@ void main() {
                 MediaViewerImage(
                   url: url,
                   heroTag: url,
-                  previewDecodeWidth: 300,
+                  previewDecodeWidth: url == urls[2] ? 500 : 300,
                   aspectRatio: 4 / 3,
                 ),
             ],
@@ -401,22 +477,28 @@ void main() {
         ),
       ),
     );
+    Future<void> jump(int index) async {
+      await tester.tap(find.byKey(ValueKey('page-indicator-dot-$index')));
+      await tester.pumpAndSettle();
+      await _waitForImages(tester);
+      await tester.pumpAndSettle();
+    }
+
     Iterable<String> originals() => requests.where(urls.contains);
     await _waitForImages(tester);
     await tester.pumpAndSettle();
     expect(originals(), [urls.first]);
-    await tester.tap(find.byKey(const ValueKey('page-indicator-dot-3')));
-    await tester.pumpAndSettle();
-    await _waitForImages(tester);
-    await tester.pumpAndSettle();
+    await jump(3);
     expect(originals(), [urls.first, urls.last]);
 
+    await jump(2);
+    expect(requests, contains(urls[2].replaceFirst('.png', '.large.webp')));
+    expect(originals(), [urls.first, urls.last]);
+    large.complete();
+    cache.saved.complete();
     saver = true;
     PaintingBinding.instance.imageCache.clear();
-    await tester.tap(find.byKey(const ValueKey('page-indicator-dot-0')));
-    await tester.pumpAndSettle();
-    await _waitForImages(tester);
-    await tester.pumpAndSettle();
+    await jump(0);
     expect(originals(), [urls.first, urls.last]);
   });
 

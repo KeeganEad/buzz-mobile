@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:mime/mime.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -415,12 +416,23 @@ class _DownloadedImage {
 }
 
 Future<_DownloadedImage> _downloadImage(WidgetRef ref, String imageUrl) async {
-  final response = await ref
-      .read(mediaHttpClientProvider)
-      .get(
-        Uri.parse(imageUrl),
-        headers: ref.read(mediaGetAuthServiceProvider).headersFor(imageUrl),
-      );
+  final provider = mediaImageProviderFor(ref, imageUrl);
+  if (await provider.originalForExport() case (final bytes, final type)) {
+    final mime =
+        type ??
+        (bytes.length >= 12 &&
+                String.fromCharCodes(bytes, 4, 12).startsWith('ftypavi')
+            ? 'image/avif'
+            : lookupMimeType('', headerBytes: bytes));
+    return _DownloadedImage(
+      bytes: bytes,
+      filename: downloadedImageFilename(imageUrl, mime),
+    );
+  }
+  final response = await provider.client.get(
+    Uri.parse(imageUrl),
+    headers: provider.auth.headersFor(imageUrl),
+  );
   if (response.statusCode < 200 || response.statusCode >= 300) {
     throw HttpException(
       'Image download failed (${response.statusCode})',

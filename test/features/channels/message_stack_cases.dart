@@ -429,6 +429,7 @@ void stackJourneyTests() {
       const first = 'https://example.com/stack-one.png';
       const second = 'https://example.com/stack-two.png';
       const third = 'https://example.com/stack-three.png';
+      final cache = MediaDiskCache.open(null);
       for (final own in [false, true]) {
         final swipeDirection = own ? 1.0 : -1.0;
         await tester.pumpWidget(
@@ -439,6 +440,7 @@ void stackJourneyTests() {
               ownMessage: own,
               content: '![one]($first)\n![two]($second)\n![three]($third)',
             ),
+            overrides: [mediaDiskCacheProvider.overrideWithValue(cache)],
           ),
         );
         await tester.pumpAndSettle();
@@ -646,6 +648,10 @@ void stackJourneyTests() {
         expect(cardImage.decodeWidth, lessThanOrEqualTo(210));
         expect(preview.previewDecodeWidth, cardImage.decodeWidth);
         final resized = preview.preloadProvider! as ResizeImage;
+        expect(
+          (resized.imageProvider as MediaImageProvider).diskCache,
+          same(cache),
+        );
         expect(resized.width, (cardImage.decodeWidth! * 3).ceil());
         // Page in the full-screen gallery, close, then reopen the same photo.
         await tester.drag(find.byType(PageView), const Offset(-350, 0));
@@ -709,6 +715,8 @@ void stackJourneyTests() {
           findsNothing,
         );
       }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await cache.dispose();
       // Larger collections keep their rear cards quiet rather than multiplying
       // the fan angle with every additional photo.
       for (final own in [false, true]) {

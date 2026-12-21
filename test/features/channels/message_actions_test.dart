@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_storage.dart';
 import 'package:buzz/shared/widgets/sheet_action_section.dart';
@@ -1137,20 +1138,35 @@ void main() {
           return null;
         });
 
-        await _pumpImageSheet(
-          tester,
-          message: _message(),
-          mediaClient: MockClient(
-            (_) async => http.Response.bytes(
-              [1, 2, 3],
-              200,
-              headers: {'content-type': 'image/png'},
-            ),
-          ),
+        var gets = 0;
+        final release = Completer<void>();
+        final client = MockClient((_) async {
+          gets++;
+          await release.future;
+          return http.Response.bytes(
+            [1, 2, 3],
+            200,
+            headers: {'content-type': 'image/png'},
+          );
+        });
+        await _pumpImageSheet(tester, message: _message(), mediaClient: client);
+        final container = ProviderScope.containerOf(
+          tester.element(find.text('Save image')),
         );
+        final preload = MediaImageProvider(
+          url: 'https://example.com/photo.png',
+          auth: container.read(mediaGetAuthServiceProvider),
+          client: client,
+          fullResolution: true,
+        ).loadEncodedBytes(cancel: Completer<void>().future);
+        final decode = expectLater(preload, throwsA(anything));
+        await tester.pump();
         await tester.tap(find.text('Save image'));
         await tester.pumpAndSettle();
+        release.complete();
+        await tester.pumpAndSettle();
 
+        expect(gets, 1);
         expect(find.text('Saved to Photos'), findsOneWidget);
         expect(saves.single, {
           'bytes': Uint8List.fromList([1, 2, 3]),
@@ -1173,6 +1189,7 @@ void main() {
 
         expect(find.text('Could not save image'), findsOneWidget);
         expect(saves, hasLength(2));
+        await tester.runAsync(() => decode);
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }

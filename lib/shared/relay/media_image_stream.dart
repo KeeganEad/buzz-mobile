@@ -194,7 +194,7 @@ class _SharedFetch {
   }) {
     bytes = load(this).whenComplete(() {
       _done = true;
-      onFinished(this);
+      if (_waiting == 0) onFinished(this);
     });
     // Waiting loads handle errors; an abandoned download has none left.
     bytes.ignore();
@@ -216,6 +216,7 @@ class _SharedFetch {
   /// The URL that supplied the bytes, from disk or the network: [url], or
   /// one of its variants.
   late String source;
+  String? contentType;
 
   /// Run by the first load that decodes a frame: saves downloaded bytes,
   /// or refreshes stale saved ones.
@@ -237,8 +238,8 @@ class _SharedFetch {
   /// Called once per joined load, when it is abandoned or has its result.
   void leave() {
     _waiting--;
-    if (_waiting == 0 && !_done && !_abort.isCompleted) {
-      _abort.complete();
+    if (_waiting == 0 && !_abort.isCompleted) {
+      if (!_done) _abort.complete();
       onFinished(this);
     }
   }
