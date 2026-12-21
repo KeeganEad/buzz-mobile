@@ -128,6 +128,23 @@ Future<void> _sendTextOnlyDraft({
     return null;
   }
 
+  Future<void> reportFailure(Object error) async {
+    final notSaved = restoreClearedDraft()
+        ? null
+        : await keepRefusedSend(error);
+    if (messenger == null || !messenger.mounted) return;
+    messenger.showFeedbackSnackBar(
+      SnackBar(
+        content: Text(
+          savedElsewhere == null
+              ? _sendFailureMessage(notSaved ?? error)
+              : 'Not sent. Saved to Not sent in $savedElsewhere.',
+        ),
+      ),
+      kind: ToastKind.error,
+    );
+  }
+
   try {
     await addMentionedNonMembers();
     if (onQueueText != null && !context.mounted) return;
@@ -213,21 +230,9 @@ Future<void> _sendTextOnlyDraft({
     restoreClearedDraft();
     _reportSendCancelledByCommunitySwitch(messenger);
   } catch (error) {
-    // The caller runs unawaited, so surface publish failures and restore the
-    // sent draft unless the user has already started a new one.
-    final notSaved = restoreClearedDraft()
-        ? null
-        : await keepRefusedSend(error);
-    messenger?.showFeedbackSnackBar(
-      SnackBar(
-        content: Text(
-          savedElsewhere == null
-              ? _sendFailureMessage(notSaved ?? error)
-              : 'Not sent. Saved to Not sent in $savedElsewhere.',
-        ),
-      ),
-      kind: ToastKind.error,
-    );
+    // Restore or start saving now. Only the failure report needs to wait
+    // for disk, so the caller can release Send for the next draft.
+    unawaited(reportFailure(error));
   }
 }
 

@@ -133,6 +133,8 @@ class _Chat {
     pubkey: relay.pubkey,
   );
 
+  Future<void> Function()? beforeDiskAccess;
+
   Future<void> start(Directory directory, {bool open = true}) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -186,7 +188,16 @@ class _Chat {
             return saved.firstOrNull;
           }),
           textOutboxScopeProvider.overrideWith((ref) => ref.watch(heldScope)),
-          textOutboxDirectoryProvider.overrideWith((_) async => directory),
+          textOutboxStoreProvider.overrideWith((ref) {
+            final store = TextOutboxStore(
+              directory: () async {
+                await beforeDiskAccess?.call();
+                return directory;
+              },
+            );
+            ref.onDispose(store.close);
+            return store;
+          }),
         ],
         child: Consumer(
           builder: (context, ref, _) {
@@ -475,6 +486,10 @@ void main() {
     // still names the community and signer, so the refusal is saved at once,
     // once, for the same account, under the usual report, as the row shows
     // up once the scope is back.
+    final writing = Completer<void>();
+    final disk = Completer<void>();
+    final ack = chat.relay.holdOk();
+    final echo = chat.relay.holdEcho();
     await chat.sendRefused(
       'sixth',
       'restricted: not allowed here',
@@ -482,6 +497,31 @@ void main() {
         await chat.typeNext('newer');
         chat.setScope(null);
         await tester.pump();
+        chat.beforeDiskAccess = () {
+          chat.beforeDiskAccess = null;
+          writing.complete();
+          return disk.future;
+        };
+      },
+      afterAnswer: () async {
+        await chat.waitFor(() => writing.isCompleted, 'the refused write');
+        expect(find.byType(SnackBar), findsNothing);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(chat.published(), contains('newer'));
+        await chat.typeNext('third draft');
+        disk.complete();
+        await chat.waitFor(
+          () => chat.shown(find.byType(SnackBar)),
+          'the refusal save to finish',
+        );
+        // Completing the old save must not unlock the in-flight second send.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(chat.published(), isNot(contains('third draft')));
+        expect(chat.draft(), 'third draft');
+        ack.complete();
+        echo.complete();
       },
       report: find.text('Not sent: restricted: not allowed here'),
     );
@@ -492,7 +532,7 @@ void main() {
       await chat.savedTexts(chat.original),
       unorderedEquals(['fourth', 'fifth', 'sixth']),
     );
-    expect(chat.draft(), 'newer');
+    expect(chat.draft(), 'third draft');
     expect(chat.published().where((c) => c == 'sixth'), hasLength(1));
 
     // Another community is shown when it is refused. The message stays with
