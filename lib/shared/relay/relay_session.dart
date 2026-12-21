@@ -84,7 +84,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   final AppLifecycleState? Function() _lifecycleState;
   final Duration Function() _elapsed;
   final RelayRateLimitGate _rateLimitGate;
-  // HTTP quota only suppresses optional lookups. Explicit queries stay eager.
   final RelayRateLimitGate _httpQuotaGate;
   final RelayTimerFactory _retryTimerFactory;
   final Future<void> Function(Duration) _replayDelay;
@@ -193,6 +192,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
     return const SessionState(status: SessionStatus.disconnected);
   }
+
+  /// Automatic reads can share this wait. Explicit queries stay eager.
+  Future<void>? get httpQuotaReset =>
+      _httpQuotaGate.isActive ? _httpQuotaGate.wait() : null;
 
   /// Optional link previews can wait until foreground delivery is idle.
   bool get canReadLinkPreviews =>

@@ -65,6 +65,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
   Timer? _liveRefreshTimer;
+  bool _waitingForQuota = false;
   Future<void>? _refreshInFlight;
   int? _refreshGeneration;
   bool _refreshQueued = false;
@@ -425,12 +426,20 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   void _scheduleLiveRefresh(int generation) {
-    if (generation != _subscriptionGeneration) return;
+    if (generation != _subscriptionGeneration || _waitingForQuota) return;
     _liveRefreshTimer?.cancel();
-    _liveRefreshTimer = Timer(
-      const Duration(milliseconds: 50),
-      () => unawaited(_queueRefresh(generation)),
-    );
+    _liveRefreshTimer = Timer(const Duration(milliseconds: 50), () async {
+      // One waiter covers every live event until HTTP recovers. Manual
+      // refreshes can still use socket history in the meantime.
+      final reset = ref.read(relaySessionProvider.notifier).httpQuotaReset;
+      if (reset != null) {
+        _waitingForQuota = true;
+        await reset;
+        if (generation != _subscriptionGeneration) return;
+        _waitingForQuota = false;
+      }
+      await _queueRefresh(generation);
+    });
   }
 
   Future<void> _queueRefresh(int generation) {
@@ -475,6 +484,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   void _clearLiveSubscriptions() {
     _liveRefreshTimer?.cancel();
     _liveRefreshTimer = null;
+    _waitingForQuota = false;
     _refreshInFlight = null;
     _refreshGeneration = null;
     _refreshQueued = false;
@@ -889,14 +899,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       failed: {for (var i = 0; i < filters.length; i++) i},
     );
     if (generation != _subscriptionGeneration) return retired;
-    try {
-      return (events: await session.queryRelay(filters), failed: <int>{});
-    } catch (error) {
-      if (generation != _subscriptionGeneration) return retired;
-      debugPrint(
-        '[ActivityNotifier] batched history query failed; '
-        'using bounded websocket fallback: $error',
-      );
+    if (session.httpQuotaReset == null) {
+      try {
+        return (events: await session.queryRelay(filters), failed: <int>{});
+      } catch (error) {
+        if (generation != _subscriptionGeneration) return retired;
+        debugPrint(
+          '[ActivityNotifier] batched history query failed; '
+          'using bounded websocket fallback: $error',
+        );
+      }
     }
 
     const fallbackConcurrency = 4;

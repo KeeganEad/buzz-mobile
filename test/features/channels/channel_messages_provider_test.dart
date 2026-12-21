@@ -5736,7 +5736,9 @@ void main() {
               ],
             ),
         ];
+        final quota = RelayRateLimitGate();
         final session = _RecordingRelaySessionNotifier(
+          httpQuotaGate: quota,
           queryResults: [
             [_event(id: threadIdRoot, createdAt: 10), _bounds()],
             if (source == 'fallback') Exception('NIP-CW unavailable'),
@@ -5763,6 +5765,7 @@ void main() {
         final notifier = container.read(
           channelMessagesProvider(_channelId).notifier,
         );
+        if (outcome == 'recovered') quota.activate(60);
         for (final reply in replies) {
           session.emit(reply);
         }
@@ -5776,6 +5779,12 @@ void main() {
         int scans() => session.queryFilters
             .where((f) => f.extensions.containsKey('depth_limit'))
             .length;
+        if (outcome == 'recovered') {
+          await Future<void>.delayed(const Duration(seconds: 3));
+          expect(scans(), 0);
+          quota.reset();
+          await _pumpEventQueue();
+        }
         expect(scans(), 1);
         if (outcome == 'disposed') container.dispose();
         await Future<void>.delayed(
@@ -8465,6 +8474,7 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
   final Queue<Completer<List<NostrEvent>>> _targetHistories = Queue();
 
   _RecordingRelaySessionNotifier({
+    super.httpQuotaGate,
     this.failSubscribe = false,
     List<Object> queryResults = const [],
     List<List<NostrEvent>> historyResults = const [],

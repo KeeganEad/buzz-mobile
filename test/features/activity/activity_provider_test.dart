@@ -29,6 +29,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 /// Records subscriptions and DM history queries for Activity projection tests.
 class _RecordingSessionNotifier extends RelaySessionNotifier {
+  _RecordingSessionNotifier({super.httpQuotaGate});
+
   final List<List<String>> dmQueries = [];
   final List<int> queryFilterCounts = [];
   final List<NostrEvent> _history = [];
@@ -1200,7 +1202,7 @@ void main() {
     );
   }
 
-  test('paging past quiet mentions refills only up to the limit', () async {
+  testWidgets('Activity refills and coalesces on 429', (tester) async {
     NostrEvent mention(String id, int at, {bool quiet = false}) => NostrEvent(
       id: id,
       pubkey: 'agent_pk',
@@ -1216,7 +1218,8 @@ void main() {
     );
     // The newest window holds one quiet mention and 49 real ones; a full
     // window of older real mentions sits behind it.
-    final session = _RecordingSessionNotifier()
+    final quota = RelayRateLimitGate();
+    final session = _RecordingSessionNotifier(httpQuotaGate: quota)
       ..seed(mention('quiet', 1000, quiet: true));
     for (var i = 0; i < 49; i++) {
       session.seed(mention('new-$i', 900 + i));
@@ -1238,12 +1241,42 @@ void main() {
 
     await container.read(channelsProvider.future);
     final feed = await container.read(activityProvider.future);
+    await tester.pump();
 
     expect(feed.mentions, hasLength(50));
     // A window refilled past `audience: agents` messages lost nothing.
     expect(feed.complete, isTrue);
     expect(feed.mentions.map((item) => item.id), contains('old-49'));
     expect(feed.mentions.map((item) => item.id), isNot(contains('old-48')));
+    final initialQueries = session.queries.length;
+    quota.activate(60);
+    session.unseed('old-49');
+    await container.read(activityProvider.notifier).refresh();
+    final refilled = container.read(activityProvider).requireValue;
+    expect(refilled.mentions.map((item) => item.id), contains('old-48'));
+    expect(session.histories.last.extensions, contains('before_id'));
+    expect(session.queries, hasLength(initialQueries));
+    final socketReads = session.histories.length;
+    for (final id in ['first', 'second']) {
+      session.emit(mention(id, 1100));
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(session.histories, hasLength(socketReads));
+    expect(session.queries, hasLength(initialQueries));
+    quota.reset();
+    await tester.pump(const Duration(milliseconds: 100));
+    final refreshes = session.queries
+        .skip(initialQueries)
+        .where((batch) => batch.first.until == null);
+    expect(refreshes, hasLength(1));
+    expect(
+      container
+          .read(activityProvider)
+          .requireValue
+          .mentions
+          .map((item) => item.id),
+      containsAll(['first', 'second']),
+    );
   });
 
   test(

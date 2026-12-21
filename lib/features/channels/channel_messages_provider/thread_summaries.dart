@@ -347,16 +347,23 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
     if (!_hasVisibleThreadRows(root)) return;
     final generation = _initVersion;
     final version = beginThreadQuery(root);
-    final snapshot = cachedThreadReplyIds(root);
-    final provisional = unconfirmedThreadReplyIds(root);
     bool current() =>
         _summaryMounted &&
         _hasListeners &&
         generation == _initVersion &&
         _threadQueryVersions[root] == version;
     try {
+      // Keep the queue slot and the retry budget until HTTP can serve the scan.
+      final session = _summarySession;
+      final reset = session.httpQuotaReset;
+      if (reset != null) {
+        await reset;
+        if (!current()) return;
+      }
+      final snapshot = cachedThreadReplyIds(root);
+      final provisional = unconfirmedThreadReplyIds(root);
       final replies = await fetchCompleteThreadReplies(
-        _summarySession,
+        session,
         ThreadRepliesArgs(channelId: channelId, rootId: root),
         isCurrent: current,
       );
