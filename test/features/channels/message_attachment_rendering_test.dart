@@ -82,6 +82,21 @@ void _dataSaver(WidgetTester tester, FutureOr<bool> Function() on) {
   addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 }
 
+Future<void> _pinch(WidgetTester tester, int index) async {
+  final center = tester.getCenter(
+    find.byKey(ValueKey('message-media-image-viewer-image:$index')),
+  );
+  final left = await tester.startGesture(center - const Offset(0, 30));
+  final right = await tester.startGesture(center + const Offset(0, 30));
+  for (var step = 1; step <= 8; step++) {
+    await left.moveTo(center - Offset(0, 30.0 + step * 20));
+    await right.moveTo(center + Offset(0, 30.0 + step * 20));
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  await left.up();
+  await right.up();
+}
+
 void main() {
   setUp(() {
     MediaImageProvider.debugResetCooldowns();
@@ -187,17 +202,24 @@ void main() {
       url,
     );
     expect(requests, hasLength(1));
+    await _pinch(tester, 0);
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+    expect(requests, [
+      url.replaceFirst('.png', '.medium.webp'),
+      url.replaceFirst('.png', '.large.webp'),
+    ]);
   });
 
   testWidgets(
-    'a pinch joins the preload and keeps the preview offline, then a Data Saver '
+    'a pinch joins the preload and keeps the preview offline, then a later '
     'pinch retries it',
     (tester) async {
       final offline = Completer<void>();
       final url = '$_base/media/${'cd' * 32}.png';
       final requests = <String>[];
       var originalFails = true;
-      _dataSaver(tester, () => !originalFails);
+      _dataSaver(tester, () => false);
       final client = MockClient((request) async {
         requests.add(request.url.toString());
         if (request.url.toString() == url && originalFails) {
@@ -234,25 +256,6 @@ void main() {
       final viewerImage = find.byKey(
         const ValueKey('message-media-image-viewer-image:0'),
       );
-      Future<void> pinch() async {
-        final center = tester.getCenter(viewerImage);
-        final left = await tester.startGesture(
-          center - const Offset(30, 0),
-          pointer: 1,
-        );
-        final right = await tester.startGesture(
-          center + const Offset(30, 0),
-          pointer: 2,
-        );
-        for (var step = 1; step <= 8; step++) {
-          await left.moveTo(center - Offset(30.0 + step * 20, 0));
-          await right.moveTo(center + Offset(30.0 + step * 20, 0));
-          await tester.pump(const Duration(milliseconds: 16));
-        }
-        await left.up();
-        await right.up();
-      }
-
       // The viewer shows the original once its decode width is gone and no
       // fallback image sits beneath it.
       bool showsOriginal() =>
@@ -300,7 +303,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      await pinch();
+      await _pinch(tester, 0);
       expect(requests.where((request) => request == url), hasLength(1));
       offline.complete();
       await waitFor(
@@ -318,7 +321,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.drag(viewerImage, const Offset(-40, 0));
       await tester.pumpAndSettle();
-      await pinch();
+      await _pinch(tester, 0);
       await waitFor(showsOriginal, 'the original on pinch');
       expect(requests.where((request) => request == url), hasLength(2));
     },
@@ -435,11 +438,198 @@ void main() {
     cache.saved.complete();
   });
 
+  testWidgets(
+    'a pinch keeps a late preview visible and shows progress during preload',
+    (tester) async {
+      _dataSaver(tester, () => false);
+      final url = '$_base/media/${'ef' * 32}.png';
+      final bytes = base64Decode(mediaCodecFixtures['png']!);
+      final original = StreamController<List<int>>();
+      final medium = Completer<List<int>>();
+      final requests = <String>[];
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request.url.toString());
+        if (request.url.toString() != url) {
+          return http.StreamedResponse(Stream.fromFuture(medium.future), 200);
+        }
+        return http.StreamedResponse(
+          original.stream,
+          200,
+          contentLength: bytes.length,
+        );
+      });
+      await tester.pumpWidget(
+        _app(
+          '![photo]($url)',
+          tags: [
+            ['imeta', 'url $url', 'm image/png', 'dim 4000x3000', 'alt Photo'],
+          ],
+          overrides: [
+            mediaHttpClientProvider.overrideWithValue(client),
+            mediaGetAuthServiceProvider.overrideWithValue(
+              MediaGetAuthService(baseUrl: _base, nsec: null),
+            ),
+          ],
+        ),
+      );
+      await tester.pump();
+      expect(requests, [url.replaceFirst('.png', '.medium.webp')]);
+
+      // Opened before the medium copy arrives.
+      await tester.tap(
+        find.byKey(ValueKey('message-media-image-preview:$url')),
+      );
+      final progress = find.bySemanticsLabel('Loading full resolution');
+      Future<void> waitFor(bool Function() done, String what) async {
+        for (var attempt = 0; attempt < 200; attempt++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          if (done()) return;
+        }
+        fail('Viewer never showed $what');
+      }
+
+      await tester.pump(const Duration(milliseconds: 500));
+      medium.complete(bytes);
+      await waitFor(() => requests.contains(url), 'automatic original request');
+      await _pinch(tester, 0);
+      await waitFor(
+        () => requests.contains(url) && progress.evaluate().isNotEmpty,
+        'the original loading',
+      );
+
+      final painted = find.descendant(
+        of: find.byKey(const ValueKey('message-media-image-viewer-gesture:0')),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is RawImage && widget.image != null,
+        ),
+      );
+      await waitFor(
+        () => painted.evaluate().isNotEmpty,
+        'the medium copy while the original loads',
+      );
+      expect(painted, findsOneWidget);
+      expect(find.bySemanticsLabel('Photo'), findsOneWidget);
+      final half = bytes.length ~/ 2;
+      original.add(bytes.sublist(0, half));
+      await waitFor(
+        () =>
+            tester
+                .widget<LinearProgressIndicator>(
+                  find.byType(LinearProgressIndicator),
+                )
+                .value ==
+            half / bytes.length,
+        'half the original downloaded',
+      );
+
+      original.add(bytes.sublist(half));
+      unawaited(original.close());
+      final viewerImage = find.byKey(
+        const ValueKey('message-media-image-viewer-image:0'),
+      );
+      await waitFor(
+        () =>
+            tester.widget<MediaImage>(viewerImage).decodeWidth == null &&
+            progress.evaluate().isEmpty,
+        'the original without a progress bar',
+      );
+      expect(requests.where((request) => request == url), hasLength(1));
+    },
+  );
+
+  testWidgets('jumping past an abandoned pinch does not restart its download', (
+    tester,
+  ) async {
+    _dataSaver(tester, () => true);
+    final urls = [
+      for (final hash in ['aa', 'bb', 'cc', 'dd'])
+        '$_base/media/${hash * 32}.png',
+    ];
+    final target = urls[1].replaceFirst('.png', '.large.webp');
+    final held = Completer<void>();
+    final zooms = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.path.endsWith('.large.webp') ||
+          urls.contains(request.url.toString())) {
+        zooms.add(request.url.toString());
+        await held.future;
+      }
+      return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          mediaHttpClientProvider.overrideWithValue(client),
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(baseUrl: _base, nsec: null),
+          ),
+        ],
+        child: MaterialApp(
+          home: MediaImageViewerPage(
+            initialIndex: 1,
+            imageUrl: urls[1],
+            heroTag: urls[1],
+            galleryItems: [
+              for (final url in urls)
+                MediaViewerImage(
+                  url: url,
+                  heroTag: url,
+                  previewDecodeWidth: 300,
+                  aspectRatio: 4 / 3,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+    await _pinch(tester, 1);
+    for (var i = 0; i < 100 && zooms.isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final provider = fullResolutionMediaImageProvider(
+      tester.element(
+            find.byKey(const ValueKey('message-media-image-viewer-image:1')),
+          )
+          as WidgetRef,
+      urls[1],
+      variant: MediaVariant.large,
+    );
+    final cache = PaintingBinding.instance.imageCache;
+    expect(cache.statusForKey(provider).pending, isTrue);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.bySemanticsLabel('Loading full resolution'), findsOneWidget);
+    expect(zooms, [target]);
+    await tester.tap(find.byKey(const ValueKey('page-indicator-dot-0')));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Loading full resolution'), findsNothing);
+    expect(cache.statusForKey(provider).pending, isFalse);
+    await tester.tap(find.byKey(const ValueKey('page-indicator-dot-3')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(
+      tester.widget<PageView>(find.byType(PageView)).controller!.page!.round(),
+      1,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<PageView>(find.byType(PageView)).controller!.page, 3);
+    expect(zooms, [target]);
+    held.complete();
+  });
+
   testWidgets('a jump across the gallery preloads only the photo it lands '
       'on', (tester) async {
     var saver = false;
     final permission = Completer<bool>();
-    var checks = 0;
+    // The provider also checks once at initialization.
+    var checks = -1;
     _dataSaver(tester, () => ++checks == 2 ? permission.future : saver);
     final first = Completer<void>();
     final urls = [

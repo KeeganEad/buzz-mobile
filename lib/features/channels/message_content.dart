@@ -1,6 +1,7 @@
 import 'message_reply_drag_target.dart';
 
 import '../../shared/hosted/browser_auth.dart';
+import '../../shared/http/data_saver.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
@@ -1010,6 +1011,7 @@ class _MessageImagePreview extends HookConsumerWidget {
                 variant: MediaVariant.covering(
                   previewDecodeWidth * MediaQuery.devicePixelRatioOf(context),
                   imeta?.aspectRatio,
+                  dataSaver: ref.watch(dataSaverProvider) ?? false,
                 ),
                 fit: layout.fit,
                 semanticLabel: semanticLabel,

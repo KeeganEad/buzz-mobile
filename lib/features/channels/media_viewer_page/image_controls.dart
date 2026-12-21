@@ -204,3 +204,99 @@ bool _hasImageTransform(Matrix4 transform) {
   }
   return false;
 }
+
+/// A hairline across the top that fills as the copy of [url] the viewer
+/// zooms into downloads, so a photo that is about to sharpen says so. It
+/// fades in, so a copy read from disk doesn't flash it, and fades out once
+/// the copy shows or fails.
+class _FullResolutionLoadingBar extends HookConsumerWidget {
+  const _FullResolutionLoadingBar({
+    super.key,
+    required this.url,
+    required this.variant,
+  });
+
+  final String url;
+
+  /// See [MediaImageProvider.variant]; null for the original.
+  final MediaVariant? variant;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final progress = useState<double?>(null);
+    final settled = useState(false);
+    useEffect(() {
+      ImageStream? stream;
+      late final ImageStreamListener listener;
+      // Progress needs no frames, so stop listening once the load ends;
+      // otherwise an animated image would keep delivering them.
+      void settle() {
+        settled.value = true;
+        stream?.removeListener(listener);
+        stream = null;
+      }
+
+      listener = ImageStreamListener(
+        (image, _) {
+          // Each listener owns the image handle it receives.
+          image.dispose();
+          settle();
+        },
+        onChunk: (event) {
+          final total = event.expectedTotalBytes;
+          progress.value = total == null || total <= 0
+              ? null
+              : event.cumulativeBytesLoaded / total;
+        },
+        onError: (_, _) => settle(),
+      );
+      // After the frame, so an original already in memory, which reports
+      // at once, doesn't change state during this build.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        final provider = fullResolutionMediaImageProvider(
+          ref,
+          url,
+          variant: variant,
+        );
+        // A jump can pass a photo whose previous zoom has been abandoned.
+        // Observing progress must never start a transfer.
+        if (!PaintingBinding.instance.imageCache
+            .statusForKey(provider)
+            .pending) {
+          settle();
+          return;
+        }
+        final resolved = stream = provider.resolve(
+          createLocalImageConfiguration(context),
+        );
+        resolved.addListener(listener);
+      });
+      return () => stream?.removeListener(listener);
+    }, [url, variant]);
+
+    return IgnorePointer(
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: settled.value ? 0 : 1),
+        duration: reduceMotionOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 250),
+        curve: Curves.easeIn,
+        builder: (context, opacity, child) => opacity == 0 && settled.value
+            ? const SizedBox.shrink()
+            : Opacity(opacity: opacity, child: child),
+        child: LinearProgressIndicator(
+          // Under reduced motion an unknown size shows a still, faint track
+          // instead of the sliding indeterminate bar.
+          value: progress.value ?? (reduceMotionOf(context) ? 0 : null),
+          minHeight: 1,
+          color: Colors.white70,
+          backgroundColor: progress.value == null && reduceMotionOf(context)
+              ? Colors.white24
+              : Colors.transparent,
+          semanticsLabel: 'Loading full resolution',
+        ),
+      ),
+    );
+  }
+}

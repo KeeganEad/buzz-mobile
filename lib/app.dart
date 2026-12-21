@@ -11,6 +11,7 @@ import 'hosted_app_gate.dart';
 import 'onboarding_app_entry.dart';
 import 'organization_app_entry.dart';
 import 'shared/share/signed_out_share_notice.dart';
+import 'shared/http/data_saver.dart';
 import 'shared/hosted/organization_environment.dart';
 import 'shared/widgets/ios_navigation_metrics.dart';
 import 'shared/widgets/orphaned_keyboard_guard.dart';
@@ -450,6 +451,8 @@ class App extends HookConsumerWidget {
       // every route, including an open chat.
       ref.listen(observerRelayProvider, (_, _) {});
       ref.listen(appLifecycleProvider, (_, _) {});
+      // Answered before the timeline asks which image sizes to load.
+      ref.listen(dataSaverProvider, (_, _) {});
       ref.listen(userStatusCacheProvider, (_, _) {});
       // Presence heartbeats run only while something holds this provider.
       ref.listen(presenceProvider, (_, _) {});

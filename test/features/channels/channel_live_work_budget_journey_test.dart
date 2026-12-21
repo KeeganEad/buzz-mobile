@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -14,6 +15,7 @@ import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/shared/http/data_saver.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
@@ -23,8 +25,11 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1122,6 +1127,82 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('arrival while read-only'), findsOneWidget);
     expect(debugLatestOwnMessageChecks, ownMessageChecks);
+  });
+
+  testWidgets('a data saver answer rebuilds only the image previews that '
+      'choose a size from it', (tester) async {
+    var dataSaver = false;
+    const channel = MethodChannel('buzz/data_saver');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => dataSaver);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final url = 'https://relay.example/media/${'ab' * 32}.png';
+    // The preview subscribes while its download is pending; no decode needed.
+    final response = Completer<http.Response>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appLifecycleProvider.overrideWith(_Resumed.new),
+          mediaHttpClientProvider.overrideWithValue(
+            MockClient((_) => response.future),
+          ),
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(baseUrl: 'https://relay.example', nsec: null),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                MessageContent(
+                  content: '![photo]($url)',
+                  tags: [
+                    ['imeta', 'url $url', 'm image/png', 'dim 4000x3000'],
+                  ],
+                ),
+                const MessageContent(content: 'plain text row'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final notifier = ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold)),
+    ).read(dataSaverProvider.notifier);
+
+    final rebuilt = <Widget>[];
+    final previousRebuildHook = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildHook);
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      rebuilt.add(element.widget);
+      previousRebuildHook?.call(element, builtOnce);
+    };
+    int builds(String type) =>
+        rebuilt.where((w) => w.runtimeType.toString() == type).length;
+
+    await tester.runAsync(notifier.refresh);
+    await tester.pump();
+    expect(
+      builds('_MessageImagePreview'),
+      0,
+      reason: 'an unchanged answer rebuilds nothing',
+    );
+
+    dataSaver = true;
+    await tester.runAsync(notifier.refresh);
+    await tester.pump();
+    expect(builds('_MessageImagePreview'), 1);
+    expect(
+      rebuilt.whereType<MessageContent>(),
+      isEmpty,
+      reason: 'a changed answer rebuilds the image preview, not its rows',
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    response.complete(http.Response('', 404));
   });
 
   testWidgets('long scroll reuses LRU-cached rows past 400 and huddle end '

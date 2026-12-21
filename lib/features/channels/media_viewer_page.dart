@@ -25,6 +25,7 @@ import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/concentric_sheet_surface.dart';
 import '../../shared/widgets/page_indicator.dart';
 import '../../shared/widgets/duo_toolbar.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import '../../shared/widgets/navigation_backdrop.dart';
@@ -281,6 +282,8 @@ class MediaImageViewerPage extends HookConsumerWidget {
     final pendingPinch = useRef(false);
     final warming = useRef<Completer<void>?>(null);
     final hasReader = useRef(false);
+    // Keep the zoom target fixed through changes to Data Saver.
+    final zoomVariant = useRef<MediaVariant?>(null);
     final requested = useState<int?>(null);
     // False while the pager moves, so photos passed on the way to another
     // don't preload.
@@ -381,7 +384,14 @@ class MediaImageViewerPage extends HookConsumerWidget {
         pendingPinch.value = true;
         return;
       }
-      MediaImageProvider.retryDisconnectedPhoto(images[index].url);
+      zoomVariant.value = (ref.read(dataSaverProvider) ?? true)
+          ? MediaVariant.large
+          : null;
+      fullResolutionMediaImageProvider(
+        ref,
+        images[index].url,
+        variant: zoomVariant.value,
+      ).retryDisconnectedPhoto();
       requested.value = index;
     }
 
@@ -409,7 +419,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
       }
       final cancel = warming.value = Completer<void>();
       unawaited(
-        isDataSaverOn().then((on) {
+        ref.read(dataSaverProvider.notifier).refresh().then((on) {
           if (on ||
               cancel.isCompleted ||
               !context.mounted ||
@@ -417,10 +427,9 @@ class MediaImageViewerPage extends HookConsumerWidget {
               !needsFullResolution(index)) {
             return;
           }
-          final photo = mediaImageProviderFor(
+          final photo = fullResolutionMediaImageProvider(
             ref,
             images[index].url,
-            fullResolution: true,
           );
           if (!photo.refreshingVariant) {
             hasReader.value = true;
@@ -722,8 +731,11 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                               context,
                                             ),
                                         image.aspectRatio,
+                                        dataSaver:
+                                            ref.watch(dataSaverProvider) ??
+                                            false,
                                       )
-                                    : null,
+                                    : zoomVariant.value,
                                 boundDecodeToLayout: false,
                                 fit: BoxFit.contain,
                                 semanticLabel: image.semanticLabel,
@@ -908,6 +920,24 @@ class MediaImageViewerPage extends HookConsumerWidget {
                         ),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            if (images[currentIndex.value].previewDecodeWidth != null &&
+                requested.value == currentIndex.value)
+              Positioned(
+                top: inRail ? 0 : MediaQuery.paddingOf(context).top,
+                left: 0,
+                right: 0,
+                child: Opacity(
+                  opacity: chromeOpacity,
+                  child: _FullResolutionLoadingBar(
+                    key: ValueKey(
+                      'message-media-image-viewer-original-progress:'
+                      '${currentIndex.value}',
+                    ),
+                    url: images[currentIndex.value].url,
+                    variant: zoomVariant.value,
                   ),
                 ),
               ),
