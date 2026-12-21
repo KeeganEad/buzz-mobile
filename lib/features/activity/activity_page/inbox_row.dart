@@ -19,6 +19,7 @@ class _InboxRow extends HookConsumerWidget {
   final String? currentPubkey;
   final bool isDone;
   final bool cachedIdentity;
+  final bool previewUnavailable;
   final bool? selected;
   final VoidCallback onTap;
   final VoidCallback onMarkRead;
@@ -32,6 +33,7 @@ class _InboxRow extends HookConsumerWidget {
     required this.currentPubkey,
     required this.isDone,
     required this.cachedIdentity,
+    this.previewUnavailable = false,
     required this.selected,
     required this.onTap,
     required this.onMarkRead,
@@ -149,7 +151,9 @@ class _InboxRow extends HookConsumerWidget {
           key: ValueKey('inbox-row-${item.id}'),
           borderRadius: splitDuo ? radius : null,
           onTap: onTap,
-          onLongPress: () => _showRowActions(context, ref),
+          onLongPress: previewUnavailable
+              ? null
+              : () => _showRowActions(context, ref),
           child: Stack(
             children: [
               if (selected == true)
@@ -565,6 +569,7 @@ class _ActivityAvatarBadge extends StatelessWidget {
       _ when item.threadRootId != null => Center(
         child: _threadSpool(context, activityBadgeIconSize),
       ),
+      'channel' || 'activity' when !isAgent => glyph(BuzzIcons.hash),
       _ => glyph(BuzzIcons.bot),
     };
     return Stack(

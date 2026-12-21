@@ -11,6 +11,24 @@ debugRunActivityChecks = (checks) => Isolate.run(checks);
 /// [Channel.lastMessageAt], it does not affect unread or sort state.
 class _ChannelActivity {
   final Map<String, ({int at, String id})> _latest = {};
+  // Retain a bounded sample of already verified posts for channel reminders.
+  // A stale or deleted head must never win just because its body remains.
+  final _previews = <String, NostrEvent>{};
+
+  NostrEvent? preview(String id) =>
+      lookup(id).known ? _previews[latestId(id)] : null;
+
+  void _remember(NostrEvent event) {
+    if (!EventKind.channelMessageEventKinds.contains(event.kind) ||
+        event.content.isEmpty ||
+        event.content.length > 8192 ||
+        event.tags.length > 128) {
+      return;
+    }
+    if (_previews.length >= 256) _previews.remove(_previews.keys.first);
+    _previews[event.id] = event;
+  }
+
   final Set<String> _known = {};
   // Channels whose last unread catch-up failed: a post may have arrived while
   // disconnected that no read has seen yet.
@@ -148,6 +166,7 @@ class _ChannelActivity {
       } else if (deletedIds.contains(head.id)) {
         deletedHeads.add(channelId);
       } else {
+        _remember(head);
         newest[channelId] = (at: _clamp(head.createdAt), id: head.id);
       }
     }
@@ -236,6 +255,7 @@ class _ChannelActivity {
     );
     if (!raises && !arrives) return false;
     if (!isAuthentic(event)) return false;
+    _remember(event);
     final head = (at: at, id: event.id);
     for (final arrivals in _arrivalsByRead.values) {
       arrivals.update(
@@ -317,6 +337,7 @@ class _ChannelActivity {
       min(createdAt, DateTime.now().millisecondsSinceEpoch ~/ 1000);
 
   void clear() {
+    _previews.clear();
     _latest.clear();
     _known.clear();
     _catchUpFailed.clear();

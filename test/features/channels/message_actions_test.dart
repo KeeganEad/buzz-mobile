@@ -15,6 +15,7 @@ import 'package:buzz/shared/emoji/recent_emoji_provider.dart';
 import 'package:flutter/services.dart';
 import 'package:buzz/shared/emoji/emoji_data_provider.dart';
 
+import 'package:buzz/shared/activity/marked_messages.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -852,6 +853,13 @@ void main() {
 
       // The force flag is message-scoped, mapped to its channel so tiles and
       // badges surface it.
+      final scope = ProviderScope.containerOf(
+        tester.element(find.text('open')),
+      );
+      expect(
+        scope.read(markedMessagesProvider)['msg-1']?.content,
+        _message().content,
+      );
       expect(notifier.markedUnread, ['msg:msg-1']);
       expect(notifier.state.forcedUnreadContexts, {'msg:msg-1': _channelId});
       expect(notifier.state.locallyForcedChannelIds, {_channelId});

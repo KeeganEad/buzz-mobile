@@ -6,14 +6,26 @@ import '../relay/relay.dart';
 
 void invalidateSoloHistory(Ref ref, Iterable<NostrEvent> events) {
   // Match live delivery conservatively without resolving edit authority here.
-  final changed = {
-    for (final event in events)
-      if (event.kind == EventKind.streamMessageEdit ||
-          event.kind == EventKind.deletion ||
-          event.kind == EventKind.nip29DeleteEvent)
-        for (final tag in event.tags)
-          if (tag.length > 1 && tag.first == 'e') tag[1],
-  };
+  var budget = 4096;
+  final changed = <String>{};
+  for (final event in events) {
+    if (--budget < 0) {
+      ref.read(soloPreviewInvalidationsProvider.notifier).invalidateAll();
+      return;
+    }
+    if (event.kind != EventKind.streamMessageEdit &&
+        event.kind != EventKind.deletion &&
+        event.kind != EventKind.nip29DeleteEvent) {
+      continue;
+    }
+    for (final tag in event.tags) {
+      if (--budget < 0) {
+        ref.read(soloPreviewInvalidationsProvider.notifier).invalidateAll();
+        return;
+      }
+      if (tag.length > 1 && tag.first == 'e') changed.add(tag[1]);
+    }
+  }
   if (changed.isNotEmpty) {
     ref.read(soloPreviewInvalidationsProvider.notifier).add(changed);
   }
@@ -45,6 +57,13 @@ class SoloPreviewInvalidations extends Notifier<int> {
 
   bool contains(String id) => _overflow || _ids.contains(id.toLowerCase());
 
+  void invalidateAll() {
+    if (_overflow) return;
+    _overflow = true;
+    _ids.clear();
+    _notify();
+  }
+
   void add(Iterable<String> targets) {
     if (_overflow) return;
     var changed = false;
@@ -58,7 +77,11 @@ class SoloPreviewInvalidations extends Notifier<int> {
         break;
       }
     }
-    if (!changed || _pending != null) return;
+    if (changed) _notify();
+  }
+
+  void _notify() {
+    if (_pending != null) return;
     final token = _pending = Object();
     scheduleMicrotask(() {
       if (!ref.mounted || _pending != token) return;

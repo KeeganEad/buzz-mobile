@@ -486,7 +486,8 @@ void main() {
       await scope.read(authProvider.future);
       void checkRows() {
         expect(scope.read(attentionBadgeProvider), 2);
-        expect(find.text('Marked unread'), findsOneWidget);
+        expect(find.text('Marked unread'), findsNothing);
+        expect(find.widgetWithText(ListTile, manualDm.name), findsOneWidget);
         expect(
           find.textContaining('Update in Walkthrough prep'),
           findsOneWidget,
@@ -552,13 +553,14 @@ void main() {
         var reload = false;
         await _openHome(
           tester,
+          viewer: root,
           historyReady: null,
           relay: _ReactionRelay(),
           useLiveRows: true,
           reads: () => _Reads(
             initial: const ReadStateState(
               isReady: true,
-              pubkey: 'reader',
+              pubkey: root,
               contexts: {},
               version: 0,
               forcedUnreadContexts: {'manual-dm': 'manual-dm'},

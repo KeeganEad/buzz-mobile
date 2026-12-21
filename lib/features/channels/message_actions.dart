@@ -14,6 +14,8 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../shared/clipboard_utils.dart';
 import '../../shared/deeplink/deep_link.dart';
+import '../../shared/activity/feed_item.dart';
+import '../../shared/activity/marked_messages.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
@@ -688,7 +690,7 @@ class _MarkReadUnreadTile extends ConsumerWidget {
           final channel = ref
               .read(channelsProvider.notifier)
               .channelById(channelId);
-          notifier.markContextUnread(
+          final marked = notifier.markContextUnread(
             msgContextKey(message.id),
             channelId: channelId,
             threadRootId: message.parentId == null
@@ -703,6 +705,38 @@ class _MarkReadUnreadTile extends ConsumerWidget {
                   highPriority: isHighPriorityEvent(message.tags, readerPubkey),
                 ),
           );
+          if (marked) {
+            ref
+                .read(markedMessagesProvider.notifier)
+                .remember(
+                  FeedItem(
+                    id: message.id,
+                    pubkey: message.pubkey,
+                    createdAt: message.createdAt,
+                    channelId: channelId,
+                    channelName: channel?.name ?? '',
+                    content: message.content,
+                    kind: channel?.isForum == true
+                        ? (message.parentId == null
+                              ? EventKind.forumPost
+                              : EventKind.forumComment)
+                        : EventKind.streamMessage,
+                    tags: [
+                      for (final tag in message.tags)
+                        if (tag.isEmpty || tag.first != 'e') tag,
+                      if (message.rootId case final root?)
+                        ['e', root, '', 'root'],
+                      if (message.parentId case final parent?)
+                        ['e', parent, '', 'reply'],
+                    ],
+                    category:
+                        readerPubkey != null &&
+                            isHighPriorityEvent(message.tags, readerPubkey)
+                        ? 'mention'
+                        : 'channel',
+                  ),
+                );
+          }
         }
       },
     );

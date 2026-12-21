@@ -132,6 +132,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   ({bool known, int? at}) activityFor(String channelId) =>
       _activity.lookup(channelId);
 
+  NostrEvent? latestActivityMessage(String id) => _activity.preview(id);
+
   /// Marks [channelId] as shown in an Active section until the result is
   /// called, so the reconnect catch-up reads its activity gap.
   void Function() watchActivity(String channelId) => _activity.watch(channelId);

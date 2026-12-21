@@ -1,5 +1,6 @@
 import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
+import 'package:buzz/shared/activity/marked_messages.dart';
 import 'package:buzz/shared/activity/solo_preview_invalidations.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
@@ -261,6 +262,184 @@ void main() {
     );
   }
 
+  for (final tags in [true, false]) {
+    test(
+      'manual preview invalidation bounds ${tags ? "tags" : "events"} before collection',
+      () async {
+        final relay = FakeRelay();
+        final scope = ProviderContainer(overrides: relay.overrides);
+        addTearDown(scope.dispose);
+        var visited = 0;
+        final event = NostrEvent(
+          id: 'edit',
+          kind: EventKind.streamMessageEdit,
+          pubkey: 'author',
+          content: '',
+          createdAt: 1,
+          sig: '',
+          tags: tags ? List.filled(5000, const ['e', 'one']) : const [],
+        );
+        Iterable<NostrEvent> history() sync* {
+          for (var i = 0; i < 5000; i++) {
+            visited++;
+            yield event;
+          }
+        }
+
+        final apply = Provider<void>(
+          (ref) => invalidateSoloHistory(ref, history()),
+        );
+        scope.read(apply);
+        expect(visited, tags ? 1 : 4097);
+        expect(
+          scope
+              .read(soloPreviewInvalidationsProvider.notifier)
+              .contains('unseen'),
+          isTrue,
+        );
+      },
+    );
+  }
+
+  for (final kind in ['mention', 'thread', 'channel', 'DM']) {
+    testWidgets(
+      'manual $kind gets the normal Activity row and read round trip',
+      (tester) async {
+        final thread = kind == 'thread';
+        final dm = kind == 'DM';
+        final chat = dm
+            ? Channel(
+                id: 'dm',
+                name: 'Alice',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'me_pk',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                isMember: true,
+              )
+            : testChannels[thread ? 1 : 0];
+        final message = FeedItem(
+          id: 'c' * 64,
+          kind: 9,
+          pubkey: testMention.pubkey,
+          content: 'Review the release notes',
+          createdAt: now - 30,
+          channelId: chat.id,
+          channelName: chat.name,
+          tags: thread ? testThreadReply.tags : const [],
+          category: kind == 'mention' ? 'mention' : 'channel',
+        );
+        final key = kind == 'channel' ? chat.id : msgContextKey(message.id);
+        final manual = Provider<List<Channel>>(
+          (ref) =>
+              ref
+                  .watch(readStateProvider)
+                  .locallyForcedChannelIds
+                  .contains(chat.id)
+              ? [chat]
+              : [],
+        );
+        await tester.pumpWidget(
+          await buildTestable(
+            channels: [chat],
+            manualChannels: manual,
+            readContexts: {chat.id: now},
+            feed: HomeFeedResponse(
+              mentions: [if (kind == 'mention') message],
+              activity: [if (kind == 'channel') message],
+              needsAction: [],
+              agentActivity: [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        );
+        if (thread || dm) {
+          scope.read(markedMessagesProvider.notifier).remember(message);
+        }
+        scope
+            .read(readStateProvider.notifier)
+            .markContextUnread(key, channelId: chat.id);
+        await tester.pumpAndSettle();
+        final row = find.byKey(ValueKey('inbox-row-${message.id}'));
+        expect(_unreadRow(message.id), findsOneWidget);
+        expect(
+          find.descendant(of: row, matching: find.byType(AvatarImage)),
+          findsOneWidget,
+        );
+        for (final field in ['author', 'badge', 'timestamp', 'destination']) {
+          expect(
+            find.byKey(ValueKey('activity-$field-${message.id}')),
+            findsOneWidget,
+          );
+        }
+        expect(find.textContaining(message.content), findsOneWidget);
+        expect(find.text('Marked unread'), findsNothing);
+        await tester.drag(row, const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Today'), findsOneWidget);
+        expect(_unreadRow(message.id), findsNothing);
+        expect(row, findsOneWidget);
+        await tester.drag(row, const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        expect(scope.read(readStateProvider).forcedUnreadContexts, {
+          key: chat.id,
+        });
+        if (thread) {
+          await tester.tap(row);
+          await tester.pumpAndSettle();
+          final page = tester.widget<ChannelDetailPage>(
+            find.byType(ChannelDetailPage),
+          );
+          expect(page.initialMessageId, message.id);
+          expect(page.initialThreadRootId, threadIdRoot1);
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'a new message mark wins over a cleared channel during partial catch-up',
+    (tester) async {
+      final chat = testChannels.first;
+      await tester.pumpWidget(
+        await buildTestable(
+          manualChannels: Provider<List<Channel>>(
+            (ref) => ref.watch(readStateProvider).isForcedUnread(chat.id)
+                ? [chat]
+                : [],
+          ),
+          readContexts: {chat.id: now},
+          forced: {chat.id: chat.id},
+          channels: [chat],
+          feed: HomeFeedResponse(
+            mentions: [testMention],
+            activity: [],
+            needsAction: [],
+            agentActivity: [],
+            complete: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+      );
+      await tester.drag(_unreadRow(testMention.id), const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(_unreadRow(testMention.id), findsNothing);
+      scope
+          .read(readStateProvider.notifier)
+          .markContextUnread(msgContextKey(testMention.id), channelId: chat.id);
+      await tester.pumpAndSettle();
+      expect(_unreadRow(testMention.id), findsOneWidget);
+    },
+  );
+
   for (final offline in [true, false]) {
     testWidgets(
       offline
@@ -360,7 +539,11 @@ void main() {
         Finder row(String id) => find.byKey(ValueKey('inbox-row-$id'));
         if (offline) {
           expect(find.textContaining(original.content), findsNothing);
-          await tester.tap(find.widgetWithText(ListTile, chat.name));
+          expect(
+            find.textContaining('Message preview unavailable'),
+            findsOneWidget,
+          );
+          await tester.tap(row(original.id));
           await tester.pumpAndSettle();
           expect(
             tester
@@ -371,12 +554,14 @@ void main() {
           return;
         }
         expect(row(original.id), findsOneWidget);
+        final before = tester.widget(row(newer));
         scope.read(soloPreviewInvalidationsProvider.notifier).add([
           original.id,
         ]);
         await tester.pumpAndSettle();
         expect(row(original.id), findsOneWidget);
         expect(row(newer), findsOneWidget);
+        expect(tester.widget(row(newer)), same(before));
         await tester.drag(row(newer), const Offset(-600, 0));
         await tester.pumpAndSettle();
         expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
@@ -577,7 +762,8 @@ void main() {
         reads.markContextUnread(key, channelId: chat.id);
         type.value = InboxFilter.all;
         await tester.pumpAndSettle();
-        expect(row, findsNothing);
+        expect(row, findsOneWidget);
+        expect(find.byKey(ValueKey('activity-badge-$id')), findsOneWidget);
         expect(find.textContaining('Packing list ready'), findsNothing);
         expect(find.text(chat.name), findsOneWidget);
         if (local) {
@@ -595,7 +781,7 @@ void main() {
         reads.markContextUnread(msgContextKey('other'), channelId: chat.id);
         await tester.pumpAndSettle();
         await tester.drag(
-          find.widgetWithText(ListTile, chat.name),
+          local ? row : find.widgetWithText(ListTile, chat.name),
           const Offset(-600, 0),
         );
         await tester.pumpAndSettle();
