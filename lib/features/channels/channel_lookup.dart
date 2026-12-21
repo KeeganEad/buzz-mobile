@@ -14,6 +14,14 @@ final channelByIdProvider = Provider.autoDispose.family<Channel?, String>(
       ref.watch(_openedAheadProvider.select((opened) => opened[channelId])),
 );
 
+extension ChannelLinkLookup on ChannelsNotifier {
+  /// A failed list can still have successful opens. During a switch only
+  /// the independently scoped remembered channels are safe to use.
+  Channel? channelForLink(String id) => _listState.asData == null
+      ? _lifecycleRef.read(_openedAheadProvider)[id]
+      : channelById(id);
+}
+
 /// Whether this channel can start or continue threads. A Solo chat's agents
 /// answer at its top level, so it keeps existing threads readable but starts
 /// none and takes no thread replies, as desktop does. A channel not loaded yet
@@ -52,5 +60,33 @@ class _OpenedAheadNotifier extends Notifier<Map<String, Channel>> {
       for (final entry in state.entries)
         if (!ids.contains(entry.key)) entry.key: entry.value,
     };
+  }
+}
+
+/// The kind:39000 read behind [ChannelsNotifier.fetchOpenChannel].
+///
+/// A WebSocket REQ may be served by a replica that lags the writer. With
+/// `strong`, the read goes through the relay's HTTP query with
+/// `consistency: strong`, which pins the writer, so a channel created moments
+/// ago is not reported missing.
+extension _ChannelMetadataRead on ChannelsNotifier {
+  Future<List<NostrEvent>> _readChannelMetadata(
+    String channelId, {
+    required bool strong,
+  }) {
+    final session = _lifecycleRef.read(relaySessionProvider.notifier);
+    if (!strong) {
+      return session.fetchHistory(NostrFilters.channelMetadata([channelId]));
+    }
+    return session.queryRelay([
+      NostrFilter(
+        kinds: const [39000],
+        tags: {
+          '#d': [channelId],
+        },
+        limit: 1,
+        extensions: const {'consistency': 'strong'},
+      ),
+    ]);
   }
 }

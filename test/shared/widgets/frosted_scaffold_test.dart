@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
@@ -14,6 +15,54 @@ Border? _appBarBorder(WidgetTester tester) {
 }
 
 void main() {
+  for (final dark in [false, true]) {
+    testWidgets(
+      'conversation sheet clips below the header without shrinking the viewport (dark $dark)',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(400, 800);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              theme: dark ? AppTheme.dark() : AppTheme.light(),
+              home: const FrostedScaffold(
+                conversationSheet: true,
+                appBar: FrostedAppBar(
+                  title: Text('New chat'),
+                  alwaysFrosted: true,
+                ),
+                body: SizedBox.expand(),
+              ),
+            ),
+          ),
+        );
+        final sheet = find.byKey(const ValueKey('conversation-sheet'));
+        final size = tester.getSize(sheet);
+        expect(size, const Size(400, 800));
+        final clip = tester.widget<ClipRRect>(sheet).clipper!.getClip(size);
+        expect(clip.top, frostedAppBarHeight(tester.element(sheet)));
+        expect(clip.tlRadiusX, 24);
+        expect(clip.blRadiusX, 0);
+        expect(
+          Theme.of(tester.element(find.text('New chat'))).colorScheme.surface,
+          dark ? BuzzTokens.dark.surfacePopover : BuzzTokens.light.surfaceApp,
+        );
+        expect(
+          tester
+              .widget<ColoredBox>(
+                find
+                    .descendant(of: sheet, matching: find.byType(ColoredBox))
+                    .first,
+              )
+              .color,
+          (dark ? AppTheme.dark() : AppTheme.light()).colorScheme.surface,
+        );
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
   testWidgets('header uses the keyboard and available height of its own page', (
     tester,
   ) async {
@@ -224,7 +273,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
+            (widget) => widget is NavigationBackdrop && widget.active,
           ),
           findsOneWidget,
         );
@@ -237,7 +286,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
+            (widget) => widget is NavigationBackdrop && widget.active,
           ),
           findsOneWidget,
         );
@@ -245,7 +294,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
+            (widget) => widget is NavigationBackdrop && widget.active,
           ),
           findsOneWidget,
         );
@@ -254,7 +303,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
+            (widget) => widget is NavigationBackdrop && widget.active,
           ),
           findsNothing,
         );
@@ -265,7 +314,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.byWidgetPredicate(
-            (widget) => widget is BackdropFilter && widget.enabled,
+            (widget) => widget is NavigationBackdrop && widget.active,
           ),
           findsNothing,
         );
@@ -362,7 +411,7 @@ void main() {
     expect(_appBarBorder(tester), isNull);
     expect(
       find.byWidgetPredicate(
-        (widget) => widget is BackdropFilter && widget.enabled,
+        (widget) => widget is NavigationBackdrop && widget.active,
       ),
       findsNothing,
     );
@@ -377,7 +426,7 @@ void main() {
     expect(border, isNull);
     expect(
       find.byWidgetPredicate(
-        (widget) => widget is BackdropFilter && widget.enabled,
+        (widget) => widget is NavigationBackdrop && widget.active,
       ),
       findsOneWidget,
     );
@@ -391,7 +440,7 @@ void main() {
     expect(_appBarBorder(tester), isNull);
     expect(
       find.byWidgetPredicate(
-        (widget) => widget is BackdropFilter && widget.enabled,
+        (widget) => widget is NavigationBackdrop && widget.active,
       ),
       findsNothing,
     );

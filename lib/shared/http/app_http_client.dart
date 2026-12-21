@@ -193,16 +193,7 @@ class SharedSessionClient extends http.BaseClient {
         return inner.cancel();
       };
 
-    return http.StreamedResponse(
-      http.ByteStream(body.stream),
-      response.statusCode,
-      contentLength: response.contentLength,
-      request: response.request,
-      headers: response.headers,
-      isRedirect: response.isRedirect,
-      persistentConnection: response.persistentConnection,
-      reasonPhrase: response.reasonPhrase,
-    );
+    return _withStream(response, body.stream);
   }
 
   static bool _isStreamedUpload(http.BaseRequest request) =>

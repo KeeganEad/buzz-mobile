@@ -1,3 +1,4 @@
+import 'package:buzz/shared/settings/name_preference.dart';
 import 'package:buzz/features/channels/message_content.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/channels/voice_note_composer_recorder.dart';
@@ -440,6 +441,7 @@ class _FakeVideoUploadService extends MediaUploadService {
     XFile pickedVideo, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     uploadedVideo = pickedVideo;
     onProgress?.call(1);
@@ -476,6 +478,7 @@ class _FakeVoiceNoteUploadService extends MediaUploadService {
     required Duration duration,
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     uploadedRecording = VoiceNoteRecording(
       file: voiceNote,
@@ -596,11 +599,17 @@ class _RecordingRelaySocket extends RelaySocket {
   /// a community switch) between two relay round trips.
   final void Function(Map<String, dynamic> event)? onEventAcknowledged;
 
+  /// What the relay answers an event: `OK <ok> <message>`. A membership
+  /// authority (NIP-MA) answers `OK true "pending: ..."` for a request.
+  final ({bool ok, String message}) Function(Map<String, dynamic> event)?
+  answer;
+
   _RecordingRelaySocket(
     this.events,
     this.handleMessage, {
     this.beforeAcknowledged,
     this.onEventAcknowledged,
+    this.answer,
   }) : super(
          wsUrl: 'ws://localhost',
          nsec: null,
@@ -618,13 +627,14 @@ class _RecordingRelaySocket extends RelaySocket {
       events.add(event);
       final id = event['id'] as String;
       final pending = beforeAcknowledged?.call(event);
+      final reply = answer?.call(event) ?? (ok: true, message: '');
       if (pending == null) {
-        super.debugHandleOkForTest(['OK', id, true, '']);
+        super.debugHandleOkForTest(['OK', id, reply.ok, reply.message]);
         onEventAcknowledged?.call(event);
       } else {
         unawaited(
           pending.then((_) {
-            super.debugHandleOkForTest(['OK', id, true, '']);
+            super.debugHandleOkForTest(['OK', id, reply.ok, reply.message]);
             onEventAcknowledged?.call(event);
           }),
         );
@@ -859,11 +869,16 @@ void main() {
     testWidgets('starts compact and grows to the full-width composer', (
       tester,
     ) async {
-      // An Android three-button navigation bar.
+      // An Android three-button navigation bar with the tab row above it.
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 924);
+      addTearDown(tester.view.reset);
       const navigationBar = 48.0;
+      tester.view.viewPadding = const FakeViewPadding(bottom: navigationBar);
+      const clearance = navigationBar + floatingRowHeight + 8 + 12;
       await tester.pumpWidget(
         _buildComposeBar(
-          viewPadding: const EdgeInsets.only(bottom: navigationBar),
+          viewPadding: const EdgeInsets.only(bottom: clearance),
           uploadService: _testUploadService(nostr.Keys.generate().nsec),
           onSend:
               (
@@ -883,7 +898,10 @@ void main() {
         matching: find.byType(MobileTabFooterBackdrop),
       );
       expect(composerBackdrop, findsOneWidget);
-      expect(tester.getSize(composerBackdrop).height, 180);
+      expect(
+        tester.getSize(composerBackdrop).height,
+        expressiveToolbar ? 290 : 180,
+      );
       final compactDecoration =
           tester
                   .widget<Container>(
@@ -891,9 +909,11 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      // Android shares the iOS composer: fixed text corners, a capsule at
-      // its resting height.
-      expect(compactDecoration.borderRadius, BorderRadius.circular(22));
+      // The resting row has fully rounded ends.
+      expect(
+        compactDecoration.borderRadius,
+        BorderRadius.circular(expressiveToolbar ? 27 : 22),
+      );
       final compactWidth = tester
           .getSize(find.byKey(const ValueKey('composer-width-transition')))
           .width;
@@ -904,7 +924,21 @@ void main() {
       final compactBottom = tester
           .getRect(find.byKey(const ValueKey('composer-surface')))
           .bottom;
-      expect(compactBottom, lessThanOrEqualTo(screenBottom - navigationBar));
+      expect(compactBottom, closeTo(screenBottom - clearance, .01));
+      if (expressiveToolbar) {
+        final floating = find.byKey(
+          const ValueKey('composer-floating-material'),
+        );
+        final material = tester.widget<Material>(floating);
+        expect(tester.getSize(floating).height, 54);
+        expect(material.elevation, 0);
+        final stroke = (compactDecoration.border! as Border).top;
+        expect(stroke.width, 1);
+        expect(stroke.color.a, closeTo(.03, .0001));
+        expect(material.color, toolbarSurface(tester.element(floating)));
+        expect(material.color, const Color(0xFFF5F5F6));
+        expect(material.borderRadius, compactDecoration.borderRadius);
+      }
 
       await _expandComposer(tester);
 
@@ -923,7 +957,11 @@ void main() {
         find.byKey(const ValueKey('composer-position-transition')),
       );
       expect(expandedPosition.transform.getTranslation().y, 0);
-      expect(expandedDecoration.borderRadius, BorderRadius.circular(22));
+      expect(
+        expandedDecoration.borderRadius,
+        BorderRadius.circular(expressiveToolbar ? 16 : 22),
+      );
+      expect(expandedDecoration.border, compactDecoration.border);
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byTooltip('Emoji'), findsOneWidget);
       // Android has no transcription backend yet.
@@ -1559,16 +1597,17 @@ void main() {
         of: find.byKey(const ValueKey('composer-footer-gradient')),
         matching: find.byType(MobileTabFooterBackdrop),
       );
+      final restingFade = expressiveToolbar ? 234.0 : 180.0;
       // The fade gives up one point per point of keyboard inset (logical)
       // until it reaches 100, in both directions and at any keyboard height.
       for (final (inset, height) in [
-        (0.0, 180.0),
-        (1.0, 179.0),
-        (30.0, 150.0),
+        (0.0, restingFade),
+        (1.0, restingFade - 1),
+        (30.0, restingFade - 30),
         (150.0, 100.0),
         (336.0, 100.0),
         (300.0, 100.0),
-        (40.0, 140.0),
+        (40.0, restingFade - 40),
         (300.0, 100.0),
       ]) {
         tester.view.viewInsets = FakeViewPadding(
@@ -1610,7 +1649,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       expect(focusNode.hasFocus, isFalse);
-      expect(tester.getSize(backdrop).height, 180);
+      expect(tester.getSize(backdrop).height, restingFade);
 
       await tester.tap(find.text('Message'));
       await tester.pumpAndSettle();
@@ -1629,8 +1668,7 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      // Android shares the iOS composer: fixed text corners, a capsule at
-      // its resting height.
+      // The resting row has fully rounded ends.
       expect(compactDecoration.borderRadius, BorderRadius.circular(22));
 
       await tester.tap(find.text('Message'));
@@ -1696,9 +1734,19 @@ void main() {
           _buildComposeBar(
             uploadService: _testUploadService(nostr.Keys.generate().nsec),
             overrides: [relaySessionProvider.overrideWith(_ConnectedRelay.new)],
-            onQueueText: (_, _, _, _, _, {possiblySent}) async {
-              fail('A connected send should use the optimistic timeline.');
-            },
+            onQueueText:
+                (
+                  _,
+                  _,
+                  _,
+                  _,
+                  _, {
+                  possiblySent,
+                  bool failed = false,
+                  List<String>? dmPartners,
+                }) async {
+                  fail('A connected send should use the optimistic timeline.');
+                },
             onSend:
                 (
                   content,
@@ -1784,19 +1832,29 @@ void main() {
         onSend: (_, _, {mediaTags = const []}) async {
           fail('Plain text should use the queue.');
         },
-        onQueueText: (id, text, content, recipients, tags, {possiblySent}) {
-          expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
-          expect(content, text.trim());
-          expect(recipients, scope.isEmpty ? isEmpty : [agent]);
-          expect(savedDraft()?.outboxId, id);
-          expect(
-            savedDraft()?.mentions.map((mention) => mention.pubkey),
-            scope.isEmpty ? isEmpty : [agent],
-          );
-          expect(tags, isEmpty);
-          ids.add(id);
-          return write.future;
-        },
+        onQueueText:
+            (
+              id,
+              text,
+              content,
+              recipients,
+              tags, {
+              possiblySent,
+              bool failed = false,
+              List<String>? dmPartners,
+            }) {
+              expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
+              expect(content, text.trim());
+              expect(recipients, scope.isEmpty ? isEmpty : [agent]);
+              expect(savedDraft()?.outboxId, id);
+              expect(
+                savedDraft()?.mentions.map((mention) => mention.pubkey),
+                scope.isEmpty ? isEmpty : [agent],
+              );
+              expect(tags, isEmpty);
+              ids.add(id);
+              return write.future;
+            },
       );
       await tester.pumpWidget(composeBar());
       await _expandComposer(tester);
@@ -1889,9 +1947,19 @@ void main() {
           onSend: (_, _, {mediaTags = const []}) async {
             fail('Offline text should use the queue.');
           },
-          onQueueText: (_, _, _, recipients, tags, {possiblySent}) async {
-            queued.add((recipients, tags));
-          },
+          onQueueText:
+              (
+                _,
+                _,
+                _,
+                recipients,
+                tags, {
+                possiblySent,
+                bool failed = false,
+                List<String>? dmPartners,
+              }) async {
+                queued.add((recipients, tags));
+              },
         ),
       );
 
@@ -1923,9 +1991,19 @@ void main() {
           relayAgents: [_testAgent(agent)],
           channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
           onSend: (_, _, {mediaTags = const []}) async {},
-          onQueueText: (_, _, _, _, _, {possiblySent}) async {
-            fail('An image is not queued.');
-          },
+          onQueueText:
+              (
+                _,
+                _,
+                _,
+                _,
+                _, {
+                possiblySent,
+                bool failed = false,
+                List<String>? dmPartners,
+              }) async {
+                fail('An image is not queued.');
+              },
         ),
       );
 
@@ -3233,8 +3311,7 @@ void main() {
       final surface = find.byKey(const ValueKey('channel-suggestions-popover'));
       final material = tester.widget<Material>(surface);
       final shape = material.shape! as RoundedRectangleBorder;
-      expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-      expect(shape.side.color, tester.element(surface).buzz.borderStandard);
+      expect(shape, appPopoverShape(tester.element(surface)));
       expect(material.elevation, appPopoverElevation);
       expect(
         material.shadowColor,
@@ -7376,6 +7453,99 @@ void main() {
       ]);
     });
 
+    testWidgets(
+      'keeps the mention of an agent whose add got an ordinary OK when '
+      'another add in the batch is stored as a request',
+      (tester) async {
+        // A target already listed at the requested role gets an ordinary OK
+        // (NIP-MA), so it is a member and must still be notified; only the
+        // add stored as a request is demoted to a display-only mention.
+        final listedAgent = 'c' * 64;
+        final requestedAgent = 'd' * 64;
+        final signer = nostr.Keys.generate();
+        final publishedEvents = <Map<String, dynamic>>[];
+        List<String>? sentMentionPubkeys;
+
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _testUploadService(signer.nsec),
+            currentPubkey: signer.public,
+            relayAgents: [
+              AgentDirectoryEntry(
+                pubkey: listedAgent,
+                displayName: 'Helper Bot',
+                respondTo: 'anyone',
+                channelIds: const ['shared-channel'],
+              ),
+              AgentDirectoryEntry(
+                pubkey: requestedAgent,
+                displayName: 'Second Bot',
+                respondTo: 'anyone',
+                channelIds: const ['shared-channel'],
+              ),
+            ],
+            channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
+            onSend:
+                (
+                  content,
+                  mentionPubkeys, {
+                  mediaTags = const <List<String>>[],
+                }) async {
+                  sentMentionPubkeys = mentionPubkeys;
+                },
+          ),
+        );
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ComposeBar)),
+        );
+        final session = container.read(relaySessionProvider.notifier);
+        session.debugAttachSocketForTest(
+          _RecordingRelaySocket(
+            publishedEvents,
+            session.debugHandleSocketMessageForTest,
+            answer: (event) {
+              final tags = (event['tags'] as List).cast<List<dynamic>>();
+              final isRequestedAdd =
+                  event['kind'] == 9000 &&
+                  tags.any((tag) => tag[0] == 'p' && tag[1] == requestedAgent);
+              return (
+                ok: true,
+                message: isRequestedAdd
+                    ? 'pending: stored for the authority'
+                    : '',
+              );
+            },
+          ),
+        );
+
+        await _expandComposer(tester);
+        await tester.enterText(find.byType(TextField), 'hello @hel');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Helper Bot'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byType(TextField),
+          'hello @Helper Bot @sec',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Second Bot'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('composer-agent-mention-chip')),
+          findsNWidgets(2),
+        );
+        await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+        await _inviteOutside(tester);
+        await tester.pumpAndSettle();
+
+        expect(
+          publishedEvents.where((event) => event['kind'] == 9000),
+          hasLength(2),
+        );
+        expect(sentMentionPubkeys, [listedAgent]);
+      },
+    );
     testWidgets('keeps edits made while a mentioned agent is being added', (
       tester,
     ) async {
@@ -8058,6 +8228,178 @@ void main() {
           isEmpty,
         );
         expect(sendCount, 0);
+      });
+      // NIP-MA: a channel with a membership authority answers an add with
+      // `OK true "pending: ..."`. Nothing was added, so nobody is notified.
+      ({bool ok, String message}) pendingFor(
+        Map<String, dynamic> event,
+        Set<String> pubkeys,
+      ) {
+        final adds = event['kind'] == 9000;
+        final target = (event['tags'] as List)
+            .cast<List>()
+            .where((tag) => tag.first == 'p')
+            .map((tag) => tag[1])
+            .firstOrNull;
+        return adds && pubkeys.contains(target)
+            ? (ok: true, message: 'pending: stored for the authority')
+            : (ok: true, message: '');
+      }
+
+      Future<void> mentionAndSend(
+        WidgetTester tester,
+        List<(String query, String name)> people,
+      ) async {
+        await _expandComposer(tester);
+        var text = 'hello';
+        for (final (query, name) in people) {
+          text = '$text @$query';
+          await tester.enterText(find.byType(TextField), text);
+          await tester.pump();
+          await tester.pump(mentionSearchDebounce * 2);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(name));
+          await tester.pumpAndSettle();
+          text = text.replaceFirst('@$query', '@$name');
+        }
+        await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+        await _inviteOutside(tester);
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('only a pending invite is demoted to a reference: someone '
+          'who joined meanwhile keeps the tag', (tester) async {
+        const ned = UserProfile(
+          pubkey:
+              'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+          displayName: 'Ned Nest',
+        );
+        final signer = nostr.Keys.generate();
+        final publishedEvents = <Map<String, dynamic>>[];
+        List<String>? sentMentionPubkeys;
+        List<List<String>>? sentTags;
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _testUploadService(signer.nsec),
+            currentPubkey: signer.public,
+            members: [member(signer.public)],
+            channels: [_makeCurrentChannel()],
+            searchPeople: (query) async => [
+              if (maryJane.displayName!.startsWith(query)) maryJane,
+              if (ned.displayName!.startsWith(query)) ned,
+            ],
+            onSend:
+                (_, recipients, {mediaTags = const <List<String>>[]}) async {
+                  sentMentionPubkeys = recipients;
+                  sentTags = mediaTags;
+                },
+          ),
+        );
+        final session = ProviderScope.containerOf(
+          tester.element(find.byType(ComposeBar)),
+        ).read(relaySessionProvider.notifier);
+        // Mary was added by someone else while the prompt was open, so her add
+        // is applied; Ned's, in the same batch, is a request.
+        session.debugAttachSocketForTest(
+          _RecordingRelaySocket(
+            publishedEvents,
+            session.debugHandleSocketMessageForTest,
+            answer: (event) => pendingFor(event, {ned.pubkey}),
+          ),
+        );
+
+        await mentionAndSend(tester, [
+          ('Mary J', 'Mary Jane'),
+          ('Ned', 'Ned Nest'),
+        ]);
+
+        expect(
+          publishedEvents.where((event) => event['kind'] == 9000),
+          hasLength(2),
+        );
+        expect(sentMentionPubkeys, contains(maryJane.pubkey));
+        expect(sentMentionPubkeys, isNot(contains(ned.pubkey)));
+        expect(sentTags, contains(orderedEquals(['mention', ned.pubkey])));
+        expect(
+          sentTags,
+          isNot(contains(orderedEquals(['mention', maryJane.pubkey]))),
+        );
+        expect(
+          find.widgetWithText(SnackBar, addRequestedMessage),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('a refused invite does not hide that another is only a '
+          'request, even from separate batches', (tester) async {
+        final agentPubkey = 'c' * 64;
+        final signer = nostr.Keys.generate();
+        final publishedEvents = <Map<String, dynamic>>[];
+        List<String>? sentMentionPubkeys;
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _testUploadService(signer.nsec),
+            currentPubkey: signer.public,
+            members: [member(signer.public)],
+            relayAgents: [_testAgent(agentPubkey)],
+            channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
+            searchPeople: (query) async => [maryJane],
+            onSend:
+                (_, recipients, {mediaTags = const <List<String>>[]}) async {
+                  sentMentionPubkeys = recipients;
+                },
+          ),
+        );
+        final session = ProviderScope.containerOf(
+          tester.element(find.byType(ComposeBar)),
+        ).read(relaySessionProvider.notifier);
+        // The agents' batch (role bot) is a request; the people's batch is
+        // refused.
+        session.debugAttachSocketForTest(
+          _RecordingRelaySocket(
+            publishedEvents,
+            session.debugHandleSocketMessageForTest,
+            answer: (event) {
+              final role = (event['tags'] as List)
+                  .cast<List>()
+                  .where((tag) => tag.first == 'role')
+                  .map((tag) => tag[1])
+                  .firstOrNull;
+              return role == 'bot'
+                  ? (ok: true, message: 'pending: stored for the authority')
+                  : (ok: false, message: 'blocked: not allowed to add');
+            },
+          ),
+        );
+
+        await mentionAndSend(tester, [
+          ('hel', 'Helper Bot'),
+          ('Mary J', 'Mary Jane'),
+        ]);
+
+        expect(
+          publishedEvents
+              .where((event) => event['kind'] == 9000)
+              .map(
+                (event) => (event['tags'] as List).cast<List>().firstWhere(
+                  (tag) => tag.first == 'role',
+                )[1],
+              ),
+          ['bot', 'member'],
+        );
+        // Neither is a member, so neither is tagged, and the message says why
+        // for both.
+        expect(sentMentionPubkeys, isNot(contains(agentPubkey)));
+        expect(sentMentionPubkeys, isNot(contains(maryJane.pubkey)));
+        final toast = tester.widget<SnackBar>(find.byType(SnackBar));
+        final text = (toast.content as Text).data!;
+        expect(text, contains('not allowed to add'));
+        expect(text, contains(addRequestedMessage));
+        expect(
+          addRequestedMessage.allMatches(text),
+          hasLength(1),
+          reason: 'the request sentence is said once',
+        );
       });
     });
 

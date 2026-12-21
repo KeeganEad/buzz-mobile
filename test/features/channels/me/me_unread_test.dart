@@ -337,7 +337,7 @@ void main() {
     testWidgets(
       'Solo retains row unread without section or tab dots after loading=$loading',
       (tester) async {
-        SharedPreferences.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
         final prefs = await SharedPreferences.getInstance();
         final channels = _Channels();
         final reads = _Reads(empty: loading, ready: !loading);

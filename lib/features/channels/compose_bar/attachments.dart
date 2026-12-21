@@ -567,22 +567,26 @@ Future<BlobDescriptor> _uploadPendingAttachment(
     attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
+    usage: MediaUploadUsage.attachment,
   ),
   DraftAttachmentKind.video => service.uploadVideo(
     attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
+    usage: MediaUploadUsage.attachment,
   ),
   DraftAttachmentKind.voiceNote => service.uploadVoiceNote(
     attachment.uploadFile,
     duration: attachment.duration ?? Duration.zero,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
+    usage: MediaUploadUsage.attachment,
   ),
   DraftAttachmentKind.file => service.uploadFile(
     attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
+    usage: MediaUploadUsage.attachment,
   ),
 };
 

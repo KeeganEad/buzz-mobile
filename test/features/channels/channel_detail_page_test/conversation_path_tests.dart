@@ -281,6 +281,9 @@ void _conversationPathTests() {
     testWidgets('the thread title stays put rather than cover a recording', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(590, 800);
+      addTearDown(tester.view.reset);
       final stack = await pumpThreadWork(tester);
       // A thread not over its channel opens the channel over itself.
       unawaited(
@@ -291,6 +294,13 @@ void _conversationPathTests() {
       await tester.pumpAndSettle();
       final routes = [...stack.routes];
       await _startRecording(tester);
+      final recorder = tester.element(recording);
+      for (final width in [610.0, 590.0]) {
+        tester.view.physicalSize = Size(width, 800);
+        await tester.pumpAndSettle();
+        expect(recording, findsOneWidget);
+        expect(tester.element(recording), same(recorder));
+      }
 
       await tester.tap(title);
       await tester.pumpAndSettle();
@@ -545,6 +555,7 @@ class _StagingUploadService extends MediaUploadService {
     XFile image, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async => const BlobDescriptor(
     url: 'https://relay.example/photo.png',
     sha256: 'photo',

@@ -200,7 +200,7 @@ void _wesRegressionTests() {
     );
     expect(find.text('Previous'), findsNothing);
     expect(find.byTooltip('React with emoji'), findsNothing);
-    final target = find.text('Update in DM');
+    final target = find.text('Earlier note 2');
     await Scrollable.ensureVisible(tester.element(target), alignment: .5);
     await tester.pumpAndSettle();
     await tester.longPress(target);
@@ -213,7 +213,8 @@ void _wesRegressionTests() {
         .onSelect('👍');
     await tester.pump();
     await tester.pumpAndSettle();
-    expect(reactions.target, 'DM');
+    expect(reactions.target, 'older-2');
+    expect(reactions.channel, 'DM');
     final state = ProviderScope.containerOf(tester.element(card));
     final visible = find.text('Earlier note 2');
     await Scrollable.ensureVisible(tester.element(visible), alignment: .5);

@@ -64,7 +64,7 @@ void main() {
   test('profiles persist across launches and revalidate once', () async {
     // First launch: nothing on disk, so the name loads from the relay.
     final first = _ProfileSession([
-      Future.value([_profile('v1', 1, 'Alice')]),
+      Future.value([_profile('v1', 1, 'Alice', zone: 'Europe/Paris')]),
     ]);
     final launch1 = cacheScope(first);
     final cache1 = launch1.read(userCacheProvider.notifier);
@@ -75,12 +75,23 @@ void main() {
     launch1.dispose();
     await pumpEventQueue();
 
+    final unchanged = cacheScope(
+      _ProfileSession([
+        Future.value([_profile('v1', 1, 'Alice', zone: 'Europe/Paris')]),
+      ]),
+    );
+    final restored = unchanged.read(userCacheProvider);
+    await unchanged.read(userCacheProvider.notifier).resolve(const [_alice]);
+    expect(unchanged.read(userCacheProvider), same(restored));
+    unchanged.dispose();
+
     // Second launch, relay unreachable: the stored name renders immediately
     // and the failed revalidation leaves it in place for another attempt.
     final offline = _ProfileSession([], fail: true);
     final launch2 = cacheScope(offline);
     final cache2 = launch2.read(userCacheProvider.notifier);
     expect(cache2.get(_alice)?.displayName, 'Alice');
+    expect(cache2.get(_alice)?.timeZone, 'Europe/Paris');
     expect(await cache2.preload(const [_alice]), isTrue);
     await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(offline.requests, 1);
@@ -106,6 +117,7 @@ void main() {
     // the restored profile; it confirms with the relay itself.
     final resolved = await cache3.resolve(const [_alice]);
     expect(resolved[_alice]?.displayName, 'Alice Renamed');
+    expect(resolved[_alice]?.timeZone, isNull);
     expect(online.requests, 2);
     held.complete(const []);
     await Future<void>.delayed(const Duration(milliseconds: 80));
@@ -292,6 +304,159 @@ void main() {
     expect(named.profile.displayName, 'Helper');
     expect(named.profile.ownerPubkey, owner);
     expect(named.profile.ownerEvidence, isNull);
+  });
+
+  test(
+    'a restored name whose newer record is malformed is checked again',
+    () async {
+      final first = _ProfileSession([
+        Future.value([_profile('v1', 1, 'Alice')]),
+      ]);
+      final launch1 = cacheScope(first);
+      await launch1.read(userCacheProvider.notifier).preload(const [_alice]);
+      launch1.dispose();
+      await pumpEventQueue();
+
+      NostrEvent malformed(String id) => NostrEvent(
+        id: id,
+        pubkey: _alice,
+        createdAt: 2,
+        kind: 0,
+        tags: const [],
+        content: '{"name":7}',
+        sig: 'sig',
+      );
+      final peer = NostrEvent(
+        id: 'peer',
+        pubkey: 'b0b',
+        createdAt: 1,
+        kind: 0,
+        tags: const [],
+        content: jsonEncode({'name': 'Bob'}),
+        sig: 'sig',
+      );
+
+      // An admitted set: the peer is stored, and the restored name is still
+      // due a check.
+      final launch2 = cacheScope(_ProfileSession([]));
+      final admitted = launch2.read(userCacheProvider.notifier);
+      expect(admitted.needsLinkedLookup(_alice), isTrue);
+      expect(await admitted.admit([malformed('m1'), peer]), isTrue);
+      expect(admitted.state['b0b']?.displayName, 'Bob');
+      expect(admitted.state[_alice]?.displayName, 'Alice');
+      expect(admitted.needsLinkedLookup(_alice), isTrue);
+      launch2.dispose();
+
+      // A background lookup's reply: the same. The peer's newer name shows
+      // the reply was merged, which the restored Bob alone can't.
+      final renamed = NostrEvent(
+        id: 'peer2',
+        pubkey: 'b0b',
+        createdAt: 2,
+        kind: 0,
+        tags: const [],
+        content: jsonEncode({'name': 'Bobby'}),
+        sig: 'sig',
+      );
+      final session = _ProfileSession([
+        Future.value([malformed('m2'), renamed]),
+      ]);
+      final launch3 = cacheScope(session);
+      final looked = launch3.read(userCacheProvider.notifier);
+      expect(looked.state['b0b']?.displayName, 'Bob');
+      looked.requestInBackground(const [_alice, 'b0b']);
+      for (var i = 0; i < 200; i++) {
+        if (looked.state['b0b']?.displayName == 'Bobby') break;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      await pumpEventQueue();
+      expect(session.requests, 1);
+      expect(looked.state['b0b']?.displayName, 'Bobby');
+      // The batch is settled: the peer is answered and no longer pending.
+      expect(looked.needsLinkedLookup('b0b'), isFalse);
+      expect(looked.state[_alice]?.displayName, 'Alice');
+      expect(looked.needsLinkedLookup(_alice), isTrue);
+    },
+  );
+
+  test('a name only a background read stored, and nobody saw, is not saved '
+      'for the next launch', () async {
+    final unseen = 'c' * 64;
+    final seen = 'd' * 64;
+    NostrEvent named(String pubkey, String name) => NostrEvent(
+      id: 'p-$pubkey',
+      pubkey: pubkey,
+      createdAt: 1,
+      kind: 0,
+      tags: const [],
+      content: jsonEncode({'name': name}),
+      sig: 'sig',
+    );
+    final first = _ProfileSession([
+      Future.value([_profile('v1', 1, 'Alice')]),
+    ]);
+    final launch1 = cacheScope(first);
+    final cache1 = launch1.read(userCacheProvider.notifier);
+    await cache1.preload(const [_alice]);
+    expect(
+      await cache1.admit([named(unseen, 'Unseen'), named(seen, 'Seen')]),
+      isTrue,
+    );
+    expect(cache1.needsSeenTracking(unseen), isTrue);
+    cache1.trackSeen([seen]);
+    launch1.dispose();
+    await pumpEventQueue();
+
+    // The next launch looks the unseen key up, and tracks its verified
+    // name, on first view, as main does.
+    final launch2 = cacheScope(_ProfileSession([]));
+    final cache2 = launch2.read(userCacheProvider);
+    expect(cache2[_alice]?.displayName, 'Alice');
+    expect(cache2[seen]?.displayName, 'Seen');
+    expect(cache2.containsKey(unseen), isFalse);
+  });
+
+  test('a background name seen after a snapshot write is saved by the next '
+      'one', () async {
+    final key = 'c' * 64;
+    final storage = ProfileSnapshotStorage(prefs);
+    final me = pubkeyFromNsec(_nsec)!;
+    final launch1 = cacheScope(
+      _ProfileSession([
+        Future.value([_profile('v1', 1, 'Alice')]),
+      ]),
+    );
+    final cache1 = launch1.read(userCacheProvider.notifier);
+    await cache1.preload(const [_alice]);
+    expect(
+      await cache1.admit([
+        NostrEvent(
+          id: 'p-c',
+          pubkey: key,
+          createdAt: 1,
+          kind: 0,
+          tags: const [],
+          content: jsonEncode({'name': 'Later'}),
+          sig: 'sig',
+        ),
+      ]),
+      isTrue,
+    );
+    // The pending write runs while nobody has seen the name, so it is left
+    // out.
+    for (var i = 0; i < 100 && storage.read(me, _relay).isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(storage.read(me, _relay).map((p) => p.profile.pubkey), [_alice]);
+
+    // Seeing it schedules another write, which leaving the scope flushes.
+    cache1.trackSeen([key]);
+    launch1.dispose();
+    await pumpEventQueue();
+    expect(
+      storage.read(me, _relay).map((p) => p.profile.pubkey),
+      unorderedEquals([_alice, key]),
+    );
   });
 
   test('a kind:0 that declares is_agent without an owner keeps the flag '
@@ -509,15 +674,16 @@ NostrEvent _signedProfile({
   );
 }
 
-NostrEvent _profile(String id, int createdAt, String name) => NostrEvent(
-  id: id,
-  pubkey: _alice,
-  createdAt: createdAt,
-  kind: 0,
-  tags: const [],
-  content: jsonEncode({'name': name}),
-  sig: 'sig',
-);
+NostrEvent _profile(String id, int createdAt, String name, {String? zone}) =>
+    NostrEvent(
+      id: id,
+      pubkey: _alice,
+      createdAt: createdAt,
+      kind: 0,
+      tags: const [],
+      content: jsonEncode({'name': name, 'tz': ?zone}),
+      sig: 'sig',
+    );
 
 ({UserProfile profile, int createdAt, String eventId}) _parsed(
   String pubkey,

@@ -257,23 +257,28 @@ class ChannelSheetContent extends HookWidget {
                           onTap: select(row),
                         )
                       else
-                        AppListRow(
-                          icon: _sheetIcon(row['symbol']),
-                          title: row['label'] as String,
-                          trailing:
-                              (row['symbol'] == 'folder' ||
-                                  row['symbol'] == 'workspaceFolder')
-                              ? const _ChannelDetailsChevron()
-                              : row['symbol'] == 'loading'
-                              ? BuzzLoadingIndicator(
-                                  size: 20,
-                                  semanticLabel: row['label'] as String,
-                                )
-                              : null,
-                          titleColor: row['destructive'] == true
-                              ? context.colors.error
-                              : null,
-                          onTap: select(row),
+                        Semantics(
+                          button: row['button'] == true ? true : null,
+                          child: AppListRow(
+                            icon: _sheetIcon(row['symbol']),
+                            title: row['label'] as String,
+                            subtitle: row['subtitle'] as String?,
+                            trailing:
+                                (row['symbol'] == 'person' ||
+                                    row['symbol'] == 'folder' ||
+                                    row['symbol'] == 'workspaceFolder')
+                                ? const _ChannelDetailsChevron()
+                                : row['symbol'] == 'loading'
+                                ? BuzzLoadingIndicator(
+                                    size: 20,
+                                    semanticLabel: row['label'] as String,
+                                  )
+                                : null,
+                            titleColor: row['destructive'] == true
+                                ? context.colors.error
+                                : null,
+                            onTap: select(row),
+                          ),
                         ),
                   ],
                 ),
@@ -286,6 +291,7 @@ class ChannelSheetContent extends HookWidget {
 
 IconData _sheetIcon(Object? symbol) => switch (symbol) {
   'pin' => BuzzIcons.pinned,
+  'checkmark.shield' => BuzzIcons.shieldCheck,
   'pin.slash' => BuzzIcons.pinnedOff,
   'checkmark' => BuzzIcons.checkCheck,
   'envelope' => BuzzIcons.mail,
@@ -303,6 +309,7 @@ IconData _sheetIcon(Object? symbol) => switch (symbol) {
   'trash' => BuzzIcons.trash2,
   'pencil' => BuzzIcons.pencil,
   'plus' => BuzzIcons.plus,
+  'person' => BuzzIcons.user,
   'person.2' => BuzzIcons.users,
   'loading' => BuzzIcons.loaderCircle,
   'warning' => BuzzIcons.triangleAlert,

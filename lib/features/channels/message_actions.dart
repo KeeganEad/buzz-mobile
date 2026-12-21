@@ -27,6 +27,7 @@ import '../../shared/widgets/modal_scroll_handoff.dart';
 import '../../shared/reminders/remind_me_later_sheet.dart';
 import '../../shared/reminders/reminder_service.dart';
 import 'channel_management_provider.dart';
+import 'channel_mutes/channel_mutes_provider.dart';
 import 'me/me_page.dart';
 import 'channels_provider.dart';
 import 'compose_bar.dart';
@@ -146,6 +147,7 @@ Future<void> showMessageActions({
                 children: [
                   _QuickReactionRow(
                     message: message,
+                    channelId: channelId,
                     reactions: reactions ?? message.reactions,
                     onToggleReaction: onToggleReaction,
                     sheetContext: sheetContext,
@@ -716,11 +718,20 @@ class _FollowThreadTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final follows = ref.watch(threadFollowsProvider);
+    // Rebuilds when a follow choice changes, or this channel's mute does: a
+    // mute decides whether an unfollow in a DM quiets anything.
+    ref.watch(threadFollowsProvider);
+    ref.watch(
+      channelMutesProvider.select(
+        (mutes) => mutes.store.channels[channelId]?.muted == true,
+      ),
+    );
     // Follow acts on the effective thread root: the root for replies, the
     // message itself for potential thread heads (matches desktop).
     final rootId = message.rootId ?? message.id;
-    final following = follows.isFollowing(rootId);
+    final following = ref
+        .read(channelsProvider.notifier)
+        .followsThread(rootId, channelId: channelId);
 
     return ListTile(
       leading: AppListRowIcon(

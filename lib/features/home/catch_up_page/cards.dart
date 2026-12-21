@@ -17,80 +17,128 @@ class _ExpandableHomeCard extends HookWidget {
     final expanded = useState(false);
     final overflows = useState(false);
     final limit = MediaQuery.sizeOf(context).height / 3;
-    final buttonSpace = expanded.value ? 48.0 : 0.0;
-    return AnimatedSize(
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: Stack(
-        alignment: Alignment.bottomCenter,
-        children: [
-          NotificationListener<ScrollMetricsNotification>(
-            onNotification: (event) {
-              if (event.depth == 0 && !expanded.value) {
-                final clipped = event.metrics.maxScrollExtent > 0;
-                if (clipped != overflows.value) overflows.value = clipped;
-              }
-              return false;
-            },
-            child: Padding(
-              padding: EdgeInsets.only(bottom: buttonSpace),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: expanded.value ? double.infinity : limit,
-                ),
-                child: SingleChildScrollView(
-                  primary: false,
-                  physics: const NeverScrollableScrollPhysics(),
-                  child: child,
-                ),
+    final spring = useSpringController();
+    final progress = useAnimation(spring);
+    final extent = useRef(0.0);
+    final magnetic = expressiveAndroid;
+    final reduced = magnetic
+        ? reduceMotionOf(context)
+        : MediaQuery.disableAnimationsOf(context);
+    final label = Text(expanded.value ? 'Show less' : 'See more');
+    final buttonSpace = magnetic
+        ? 48.0 * math.max(0.0, progress)
+        : expanded.value
+        ? 48.0
+        : 0.0;
+    // Only constrain the reveal while moving. At rest an open card must
+    // reflow freely when its pane narrows or more content arrives.
+    final moving = magnetic && spring.isAnimating;
+    final height = moving && overflows.value
+        ? limit + math.max(0.0, extent.value - limit) * progress
+        : expanded.value
+        ? double.infinity
+        : limit;
+    final content = Stack(
+      alignment: Alignment.bottomCenter,
+      children: [
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (event) {
+            if (event.depth == 0 && !moving) {
+              extent.value =
+                  event.metrics.viewportDimension +
+                  event.metrics.maxScrollExtent;
+              if (expanded.value) return false;
+              final clipped = event.metrics.maxScrollExtent > 0;
+              if (clipped != overflows.value) overflows.value = clipped;
+            }
+            return false;
+          },
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom:
+                  buttonSpace +
+                  (moving && progress > 1
+                      ? math.max(0.0, height - extent.value)
+                      : 0),
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: math.max(0.0, height)),
+              child: SingleChildScrollView(
+                primary: false,
+                physics: const NeverScrollableScrollPhysics(),
+                child: child,
               ),
             ),
           ),
-          if (overflows.value)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: -8,
-              height: expanded.value ? 56 : math.min(96.0, limit + buttonSpace),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: expanded.value
-                      ? null
-                      : LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [color.withValues(alpha: 0), color, color],
-                          stops: const [0, .65, 1],
-                        ),
+        ),
+        if (overflows.value)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: -8,
+            height: expanded.value ? 56 : math.min(96.0, limit + buttonSpace),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: expanded.value
+                    ? null
+                    : LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [color.withValues(alpha: 0), color, color],
+                        stops: const [0, .65, 1],
+                      ),
+              ),
+              child: TextButton(
+                onPressed: () {
+                  expanded.value = !expanded.value;
+                  if (magnetic) {
+                    animateExpansion(
+                      spring,
+                      expanded: expanded.value,
+                      reducedMotion: reduced,
+                    );
+                  }
+                  if (!expanded.value) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (context.mounted) {
+                        Scrollable.ensureVisible(
+                          context,
+                          alignmentPolicy:
+                              ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+                        );
+                      }
+                    });
+                  }
+                },
+                style: TextButton.styleFrom(
+                  alignment: Alignment.bottomCenter,
+                  padding: const EdgeInsets.only(bottom: 16),
                 ),
-                child: TextButton(
-                  onPressed: () {
-                    expanded.value = !expanded.value;
-                    if (!expanded.value) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (context.mounted) {
-                          Scrollable.ensureVisible(
-                            context,
-                            alignmentPolicy: ScrollPositionAlignmentPolicy
-                                .keepVisibleAtStart,
-                          );
-                        }
-                      });
-                    }
-                  },
-                  style: TextButton.styleFrom(
-                    alignment: Alignment.bottomCenter,
-                    padding: const EdgeInsets.only(bottom: 16),
-                  ),
-                  child: Text(expanded.value ? 'Show less' : 'See more'),
-                ),
+                child: !magnetic
+                    ? label
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          label,
+                          const SizedBox(width: 4),
+                          Transform.rotate(
+                            key: const ValueKey('home-expand-arrow'),
+                            angle: math.pi * progress,
+                            child: const Icon(BuzzIcons.chevronDown, size: 16),
+                          ),
+                        ],
+                      ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
+    );
+    if (magnetic) return content;
+    return AnimatedSize(
+      duration: reduced ? Duration.zero : const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: content,
     );
   }
 }
@@ -328,6 +376,7 @@ class _ReactionBubble extends HookConsumerWidget {
                   onToggle: (emoji) => toggleReaction(
                     context,
                     container,
+                    channelId,
                     TimelineMessage(
                       id: message.id,
                       pubkey: message.pubkey,

@@ -1,12 +1,14 @@
 import '../../shared/widgets/tabler_star_icon.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
+import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +54,7 @@ import 'channels_provider.dart';
 import 'channels_page/messages_activity.dart';
 import 'manage_channel_sheet.dart';
 import 'members_sheet.dart';
+import 'membership_authority_store.dart';
 import 'unread_badge/observed_unread_event.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/read_state/read_state_provider.dart';
@@ -685,6 +688,9 @@ Future<void> _confirmAndRun(
   final ownerRoute = ModalRoute.of(sheetContext);
   final pageContext = Navigator.of(sheetContext, rootNavigator: true).context;
   final messenger = ScaffoldMessenger.maybeOf(sheetContext);
+  // A pending notice follows the action's round trip, after this sheet may be
+  // gone. The root overlay outlives it, and shows above every sheet.
+  final overlay = Overlay.of(sheetContext, rootOverlay: true);
   final confirmed = await showBuzzDialog<bool>(
     context: pageContext,
     builder: (dialogContext) => AlertDialog(
@@ -717,6 +723,12 @@ Future<void> _confirmAndRun(
     if (ownerNavigator.mounted && ownerRoute?.isCurrent == true) {
       ownerNavigator.pop(true);
     }
+  } on MembershipRequestPending catch (request) {
+    // Nothing changed yet: keep the conversation open. The sheet can still
+    // cover the page's snackbar, so say it above every route.
+    detachedResult?.complete(null);
+    if (!overlay.mounted) return;
+    showBuzzToastOn(overlay, request.message, kind: ToastKind.generic);
   } catch (error) {
     detachedResult?.complete(null);
     if (messenger == null || !messenger.mounted) return;

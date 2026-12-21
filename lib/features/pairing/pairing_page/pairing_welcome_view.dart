@@ -239,7 +239,9 @@ class _PairingWelcomeView extends HookWidget {
                               cursorColor: context._onboardingInk,
                               decoration: InputDecoration(
                                 filled: true,
-                                fillColor: context._onboardingInputSurface,
+                                fillColor: expressiveAndroid
+                                    ? null
+                                    : context._onboardingInputSurface,
                                 hintText: 'nostrpair://... or buzz://...',
                                 hintStyle: context.textTheme.bodyMedium
                                     ?.copyWith(
@@ -251,11 +253,13 @@ class _PairingWelcomeView extends HookWidget {
                                 ),
                                 enabledBorder: context._inputBorder,
                                 disabledBorder: context._inputBorder,
-                                focusedBorder: context._inputBorder.copyWith(
-                                  borderSide: BorderSide(
-                                    color: context._onboardingInk,
-                                  ),
-                                ),
+                                focusedBorder: expressiveAndroid
+                                    ? filledFieldShape
+                                    : context._inputBorder.copyWith(
+                                        borderSide: BorderSide(
+                                          color: context._onboardingInk,
+                                        ),
+                                      ),
                                 isDense: true,
                               ),
                               autocorrect: false,
@@ -336,6 +340,7 @@ class _PairingWelcomeView extends HookWidget {
     }
 
     final canRevealOptions =
+        onSignIn == null &&
         connectionLanding &&
         !showConnectionOptions &&
         !existingUser &&

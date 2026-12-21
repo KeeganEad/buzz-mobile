@@ -150,6 +150,7 @@ class _RecordingReactionActions implements ChannelActions {
   Future<void> addReaction(
     String eventId,
     String emoji, {
+    required String channelId,
     required String targetAuthor,
   }) async => added.add(eventId);
   @override
@@ -169,6 +170,7 @@ class _FailingReactionActions implements ChannelActions {
   Future<void> addReaction(
     String eventId,
     String emoji, {
+    required String channelId,
     required String targetAuthor,
   }) async => throw error;
   @override
@@ -252,6 +254,7 @@ void main() {
             toggle = () => toggleReaction(
               context,
               ProviderScope.containerOf(context, listen: false),
+              'channel',
               message,
               _fire,
             );
@@ -332,6 +335,7 @@ void main() {
               onPressed: () => toggleReaction(
                 context,
                 ProviderScope.containerOf(context, listen: false),
+                'channel',
                 message,
                 _fire,
               ),
@@ -395,6 +399,7 @@ void main() {
             onPressed: () => toggleReaction(
               context,
               ProviderScope.containerOf(context, listen: false),
+              'channel',
               TimelineMessage(
                 id: 'message',
                 pubkey: _alice,

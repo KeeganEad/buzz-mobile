@@ -14,6 +14,7 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/features/pairing/pairing_socket.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/hosted/organization_environment.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/security/sensitive_action_authorizer.dart';
 
@@ -862,8 +863,10 @@ void main() {
       late String recoveryCode;
       late _FakeSensitiveActionAuthorizer authorizer;
       late DateTime now;
+      late int socketsCreated;
 
       setUp(() async {
+        socketsCreated = 0;
         final source = nostr.Keys(sourceSecret);
         recoveryCode =
             'nostrpair://${source.public}'
@@ -879,6 +882,7 @@ void main() {
                 required onMessage,
                 required onDisconnected,
               }) {
+                socketsCreated++;
                 socket = ControllablePairingSocket(
                   ephemeralPrivkey: ephemeralPrivkey,
                   onMessage: onMessage,
@@ -897,6 +901,19 @@ void main() {
         );
         container.read(pairingProvider);
         notifier = container.read(pairingProvider.notifier);
+      });
+
+      test('malformed recovery query fails before opening a socket', () async {
+        await notifier.pair('$recoveryCode&extra=%FF');
+        final state = container.read(pairingProvider);
+        expect(socketsCreated, 0);
+        expect(state.status, PairingStatus.error);
+        expect(
+          state.errorMessage,
+          OrganizationEnvironment.enabled
+              ? equals('Scan a desktop recovery code.')
+              : startsWith('Invalid pairing code:'),
+        );
       });
 
       test('recovery authorization honors biometric protection', () async {

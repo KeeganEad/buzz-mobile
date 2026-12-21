@@ -1,3 +1,5 @@
+import 'expressive_list.dart';
+import '../theme/theme.dart';
 import 'dart:async';
 import 'dart:ui' as ui;
 import 'dart:typed_data';
@@ -52,7 +54,16 @@ class AvatarImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final animatedAvatar = parseAnimatedAvatarUrl(imageUrl);
-    final color = animatedAvatar == null ? backgroundColor : Colors.transparent;
+    final neutral =
+        backgroundColor == null ||
+        backgroundColor == context.controlSurface ||
+        backgroundColor == context.colors.surfaceContainerHighest ||
+        backgroundColor == context.colors.primaryContainer;
+    final color = animatedAvatar != null
+        ? Colors.transparent
+        : neutral
+        ? SegmentAvatarSurface.of(context) ?? backgroundColor
+        : backgroundColor;
     final content = SizedBox.square(
       dimension: radius * 2,
       child: AvatarImageContent(

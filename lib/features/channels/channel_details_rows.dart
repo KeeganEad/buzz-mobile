@@ -202,3 +202,36 @@ class _ChannelDetailsChevron extends StatelessWidget {
     color: context.colors.onSurfaceVariant,
   );
 }
+
+/// NIP-MA: names the key that decides this channel's member changes and opens
+/// its profile. The native sheet keys its action by [pubkey], so a tap made
+/// before a handoff can never open the next manager.
+class _MembershipAuthorityRow extends StatelessWidget {
+  const _MembershipAuthorityRow({
+    super.key,
+    required this.pubkey,
+    required this.label,
+    required this.onMemberTap,
+  });
+
+  final String pubkey;
+  final String? label;
+  final FutureOr<void> Function(BuildContext context, String pubkey)
+  onMemberTap;
+
+  String get title => 'Members managed by $label';
+  static const subtitle =
+      'Joining, leaving and member changes are requests it decides.';
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    // Opens the authority's profile, so it reads as a button.
+    button: true,
+    child: AppListRow(
+      icon: BuzzIcons.shieldCheck,
+      title: title,
+      subtitle: subtitle,
+      onTap: () => onMemberTap(context, pubkey),
+    ),
+  );
+}

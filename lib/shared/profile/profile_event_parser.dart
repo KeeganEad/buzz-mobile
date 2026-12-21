@@ -19,7 +19,16 @@ Future<List<ParsedProfileEvent>> parseProfileEventBatch(
   List<NostrEvent> events,
 ) => Isolate.run(() => _parseBatch(events));
 
-List<ParsedProfileEvent> _parseBatch(List<NostrEvent> events) {
+/// [parseProfileEventBatch] that leaves out a profile it can't parse
+/// instead of failing the batch, in the same single isolate call.
+Future<List<ParsedProfileEvent>> parseProfileEventBatchSkippingMalformed(
+  List<NostrEvent> events,
+) => Isolate.run(() => _parseBatch(events, skipMalformed: true));
+
+List<ParsedProfileEvent> _parseBatch(
+  List<NostrEvent> events, {
+  bool skipMalformed = false,
+}) {
   final latest = <String, NostrEvent>{};
   for (final event in events) {
     if (event.kind != 0) continue;
@@ -32,7 +41,16 @@ List<ParsedProfileEvent> _parseBatch(List<NostrEvent> events) {
       latest[pubkey] = event;
     }
   }
-  return [for (final event in latest.values) parseProfileEvent(event)];
+  if (!skipMalformed) {
+    return [for (final event in latest.values) parseProfileEvent(event)];
+  }
+  final parsed = <ParsedProfileEvent>[];
+  for (final event in latest.values) {
+    try {
+      parsed.add(parseProfileEvent(event));
+    } catch (_) {}
+  }
+  return parsed;
 }
 
 /// Parses a single live profile, including its verified owner attribution.
@@ -41,9 +59,11 @@ ParsedProfileEvent parseProfileEvent(NostrEvent event) {
   return (
     profile: UserProfile(
       pubkey: data.pubkey.toLowerCase(),
+      name: data.name,
       displayName: data.displayName,
       avatarUrl: data.avatarUrl,
       about: data.about,
+      timeZone: data.timeZone,
       nip05Handle: data.nip05,
       ownerPubkey: verifiedOaOwnerPubkey(event.tags, event.pubkey),
       ownerEvidence: carriesOwnerAttestation(event) ? event : null,

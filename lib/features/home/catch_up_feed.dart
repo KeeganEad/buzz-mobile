@@ -731,9 +731,21 @@ final catchUpFeedProvider = Provider.autoDispose<List<CatchUpEntry>>((ref) {
   return result;
 });
 
-int _compareHomeCards(CatchUpEntry a, CatchUpEntry b) => a.section == b.section
-    ? b.at.compareTo(a.at)
-    : a.section.compareTo(b.section);
+int _compareHomeCards(CatchUpEntry a, CatchUpEntry b) {
+  if (a.section != b.section) return a.section.compareTo(b.section);
+  // Relay timestamps have second precision. Keep ties in relay history
+  // order even if the saved feed and live queries enumerate them differently.
+  final time = b.at.compareTo(a.at);
+  return time != 0 ? time : _tieId(a).compareTo(_tieId(b));
+}
+
+String _tieId(CatchUpEntry entry) {
+  var id = entry.messageId;
+  for (final mark in entry.marks.entries) {
+    if (mark.value == entry.at && mark.key.compareTo(id) < 0) id = mark.key;
+  }
+  return id;
+}
 
 /// Unread mentions and thread replies addressed to this account.
 final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {

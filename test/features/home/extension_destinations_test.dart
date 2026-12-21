@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
+import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:buzz/shared/extensions/app_extension_host.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
@@ -51,7 +52,7 @@ void main() {
     expect(
       tester.getTopLeft(newButton).dx -
           tester.getTopRight(find.byType(MessagesNavigationBar)).dx,
-      Grid.xs,
+      expressiveToolbar ? Grid.xxs : Grid.xs,
     );
     await tester.pumpWidget(const SizedBox.shrink());
 
@@ -64,7 +65,10 @@ void main() {
     final tabs = tester.getRect(find.byType(MessagesNavigationBar));
     final button = tester.getRect(find.byType(ExtensionDestinationButton));
     expect(button.left - tabs.right, Grid.xs);
-    expect(tester.getTopLeft(newButton).dx - button.right, Grid.xs);
+    expect(
+      tester.getTopLeft(newButton).dx - button.right,
+      expressiveToolbar ? Grid.xxs : Grid.xs,
+    );
 
     // Signed out of every community, the host refuses to read for anyone.
     // The page's header already clears the status bar, so the extension's
@@ -146,15 +150,25 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.padding = const FakeViewPadding(top: 24, bottom: 24);
     addTearDown(tester.view.reset);
-    for (final width in [335.0, 336.0, 360.0, 375.0, 390.0, 412.0]) {
+    for (final width in [
+      335.0,
+      336.0,
+      360.0,
+      367.0,
+      368.0,
+      375.0,
+      376.0,
+      390.0,
+      412.0,
+    ]) {
       tester.view.physicalSize = Size(width, 800);
       await tester.pumpWidget(await extensionHome(const [_CounterExtension()]));
       await tester.pumpAndSettle();
-      // Beside a button, the tabs of a bar narrower than about 336 points
-      // would shrink below a touch target, so Counter has none there.
+      // Android aligns the group to the composer with 36 dp side insets.
+      final minimumWidth = expressiveToolbar ? 368 : 336;
       expect(
         find.byType(ExtensionDestinationButton),
-        width < 336 ? findsNothing : findsOneWidget,
+        width < minimumWidth ? findsNothing : findsOneWidget,
         reason: '$width',
       );
       _expectFullTabs(tester);

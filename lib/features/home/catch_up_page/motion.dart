@@ -23,7 +23,7 @@ class _UpdateHeadline extends HookWidget {
       initialValue: 1,
     );
     final seen = useRef(false);
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final reduced = reduceMotionOf(context);
     final route = ModalRoute.of(context);
     final transition = route?.animation;
     final current = route?.isCurrent ?? true;
@@ -271,7 +271,7 @@ class _LoadingTransition extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return child;
+    if (reduceMotionOf(context)) return child;
     return AnimatedSwitcher(
       duration: _feedRevealDuration,
       switchInCurve: Curves.easeInOutCubic,
@@ -300,17 +300,30 @@ class _LoadingTransition extends StatelessWidget {
 const _feedRevealDuration = Duration(milliseconds: 420);
 
 class _IntroSize extends StatelessWidget {
-  const _IntroSize({required this.animate, required this.child});
+  const _IntroSize({
+    required this.animate,
+    required this.size,
+    required this.child,
+  });
 
   final bool animate;
+  final Animation<double> size;
   final Widget child;
 
   @override
   Widget build(BuildContext context) => animate
-      ? AnimatedSize(
+      ? SizeTransition(
           alignment: Alignment.topCenter,
-          duration: _feedRevealDuration,
-          child: child,
+          sizeFactor: size,
+          child: FadeTransition(
+            // Fade the text before the shrinking clip reaches its last line.
+            opacity: size.drive(CurveTween(curve: const Interval(.85, 1))),
+            child: AnimatedSize(
+              alignment: Alignment.topCenter,
+              duration: _feedRevealDuration,
+              child: child,
+            ),
+          ),
         )
       : child;
 }

@@ -81,6 +81,86 @@ void main() {
     });
   }
 
+  // NIP-MA: a channel with a membership authority stores these as requests
+  // and answers `OK true "pending: ..."`. Nothing that follows an applied
+  // change may run: no saved-message purge, no removal, no join read-back.
+  final requests =
+      <(String, int, Future<void> Function(ChannelActions), String)>[
+        ('a leave', 9022, (a) => a.leaveChannel(_channelId), 'Leave requested'),
+        ('a join', 9021, (a) => a.joinChannel(_channelId), 'Join requested'),
+        (
+          'an add',
+          9000,
+          (a) => a.addMembers(channelId: _channelId, pubkeys: ['a' * 64]),
+          'Add requested',
+        ),
+        (
+          'a role change',
+          9000,
+          (a) => a.changeMemberRole(
+            channelId: _channelId,
+            pubkey: 'a' * 64,
+            role: 'admin',
+          ),
+          'Role change requested',
+        ),
+        (
+          'a removal',
+          9001,
+          (a) => a.removeMember(channelId: _channelId, pubkey: 'a' * 64),
+          'Removal requested',
+        ),
+      ];
+  for (final (name, kind, act, message) in requests) {
+    test('$name stored as a request changes nothing locally', () async {
+      final relay = FakeRelay()..storeAsRequests((event) => event.kind == kind);
+      final scope = (communityId: 'cache-test-community', pubkey: relay.pubkey);
+      const page = (channelId: _channelId, rootId: '');
+      final root = await Directory.systemTemp.createTemp('buzz-request');
+      addTearDown(() => root.delete(recursive: true));
+      final container = ProviderContainer(
+        overrides: [
+          ...relay.overrides,
+          channelsProvider.overrideWith(_ChannelsAfterLeave.new),
+          savedMessageRootProvider.overrideWith((ref) async => root),
+          savedMessageScopeProvider.overrideWithValue(scope),
+        ],
+      );
+      addTearDown(container.dispose);
+      final store = container.read(savedMessageStoreProvider);
+      final saved = relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'Saved history',
+        createdAt: 1700000000,
+        tags: [
+          ['h', _channelId],
+        ],
+      );
+      await store.save(store.capture(scope, page), [saved], relayAuthor: null);
+      final connected = Completer<void>();
+      container.listen(relaySessionProvider, (_, state) {
+        if (state.status == SessionStatus.connected && !connected.isCompleted) {
+          connected.complete();
+        }
+      }, fireImmediately: true);
+      await connected.future;
+
+      await expectLater(
+        act(container.read(channelActionsProvider)),
+        throwsA(
+          isA<MembershipRequestPending>().having(
+            (e) => e.message,
+            'message',
+            startsWith(message),
+          ),
+        ),
+      );
+      expect(relay.published.single.kind, kind);
+      expect(await store.read(store.capture(scope, page)), [saved]);
+      expect(relay.queries, isEmpty, reason: 'no join read-back');
+    });
+  }
+
   test('leave completes without waiting for the saved-page purge', () async {
     final relay = FakeRelay();
     final scope = (communityId: 'cache-test-community', pubkey: relay.pubkey);
@@ -439,6 +519,51 @@ void main() {
     expect(details.ttlSeconds, isNull);
   });
 
+  // NIP-MA: the 39000 names the key that signs the member list. Only a
+  // 64-character lowercase hex key counts; it survives the detail merge and
+  // the saved channel list.
+  for (final (value, expected) in <(String?, String?)>[
+    ('a' * 64, 'a' * 64),
+    (null, null),
+    ('A' * 64, null),
+    ('a' * 63, null),
+    ('npub1${'a' * 58}', null),
+  ]) {
+    test('membership_authority $value reads as $expected', () {
+      final details = channelDetailsFromEvent(
+        NostrEvent(
+          id: 'meta-1',
+          pubkey: 'relay',
+          createdAt: 1700000000,
+          kind: 39000,
+          tags: [
+            const ['d', 'c8c629ae-d35c-44fa-bc39-f6c1816756cc'],
+            const ['name', 'managed'],
+            const ['t', 'stream'],
+            const ['public'],
+            if (value != null) ['membership_authority', value],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+      );
+      expect(details.membershipAuthority, expected);
+      final merged = Channel(
+        id: details.id,
+        name: '',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'creator',
+        createdAt: DateTime(2026),
+        memberCount: 0,
+      ).mergeDetails(details);
+      expect(merged.membershipAuthority, expected);
+      expect(Channel.fromJson(merged.toJson()).membershipAuthority, expected);
+      expect(ChannelDetails.fromChannel(merged).membershipAuthority, expected);
+    });
+  }
+
   test('propagates ttl_deadline tag', () {
     final details = channelDetailsFromEvent(
       NostrEvent(
@@ -676,9 +801,15 @@ void main() {
 
     await container
         .read(actionsProvider)
-        .addReaction('target-event', '👍', targetAuthor: author);
+        .addReaction(
+          'target-event',
+          '👍',
+          channelId: 'channel-1',
+          targetAuthor: author,
+        );
 
     expect(session.publishedEvents.single.tags, [
+      ['h', 'channel-1'],
       ['e', 'target-event'],
       ['p', author],
     ]);
@@ -882,6 +1013,23 @@ void main() {
 
       expect(humanCount, 1);
       expect(session.historyQueryCount, 1);
+    });
+
+    test('with no member list the head count is unknown, not zero, so '
+        'leaving never ends the Huddle for anyone still in it', () async {
+      final session = _ConnectionAwareRelaySession()..noRoster = true;
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      container.read(relaySessionProvider);
+      session.connect();
+
+      await expectLater(
+        container.read(huddleHumanCountProvider)(_channelId),
+        throwsStateError,
+      );
     });
   });
 
@@ -1293,6 +1441,9 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
 class _ConnectionAwareRelaySession extends RelaySessionNotifier {
   int historyQueryCount = 0;
 
+  /// Whether the relay has no member list for the channel.
+  bool noRoster = false;
+
   @override
   SessionState build() =>
       const SessionState(status: SessionStatus.disconnected);
@@ -1307,6 +1458,7 @@ class _ConnectionAwareRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     historyQueryCount++;
+    if (noRoster) return const [];
     return [
       NostrEvent(
         id: 'members',

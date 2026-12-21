@@ -1,9 +1,11 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
 import 'concentric_sheet_surface.dart';
 import 'outer_shadow.dart';
+import 'mobile_tab_footer_backdrop.dart';
 
 /// Native iOS glass with an opaque Material capsule on other platforms.
 class NavigationButtonSurface extends StatelessWidget {
@@ -31,16 +33,54 @@ class NavigationButtonSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     if (NavigationGlassGroup.maybeOf(context)) return child;
     if (defaultTargetPlatform != TargetPlatform.iOS) {
+      if (floating && defaultTargetPlatform == TargetPlatform.android) {
+        if (expressiveToolbar) {
+          final side = context.navigationControlStroke;
+          return Material(
+            color: toolbarSurface(context),
+            surfaceTintColor: Colors.transparent,
+            shape: capsule
+                ? StadiumBorder(side: side)
+                : CircleBorder(side: side),
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          );
+        }
+        final dark = context.theme.brightness == Brightness.dark;
+        return OuterShadow(
+          shape: const StadiumBorder(),
+          shadows: [
+            BoxShadow(
+              color: context.colors.shadow.withValues(alpha: .10),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
+            ),
+          ],
+          child: Material(
+            color: backgroundColor ?? context.colors.surface,
+            shape: StadiumBorder(
+              side: BorderSide(
+                color: context.colors.outlineVariant.withValues(
+                  alpha: dark ? .20 : .38,
+                ),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          ),
+        );
+      }
       final tokens = context.buzz;
       final shape = StadiumBorder(
         side: floating
             ? BorderSide(color: tokens.rimLit)
-            : context.navigationControlStroke,
+            : headerButtonStroke(context, fill: backgroundColor),
       );
       if (!floating) {
         return Material(
           // Desktop's quiet app gray, shared with the header controls.
-          color: backgroundColor ?? tokens.surfaceApp,
+          color:
+              backgroundColor ?? lightHeaderFill(context) ?? tokens.surfaceApp,
           shape: shape,
           clipBehavior: Clip.antiAlias,
           child: child,

@@ -369,11 +369,16 @@ void main() {
 
       final playback = player.toggle();
       final request = await client.sent.future;
-      expect(request, isA<http.AbortableStreamedRequest>());
+      // The iOS client waits for the end of the empty GET body before sending.
+      expect(request.method, 'GET');
+      expect(
+        await request.finalize().toBytes().timeout(const Duration(seconds: 2)),
+        isEmpty,
+      );
       expect(request.headers['Authorization'], 'Nostr signed-event-0');
       expect(authGeneration, 1);
 
-      final abortable = request as http.AbortableStreamedRequest;
+      final abortable = request as http.AbortableRequest;
       player.dispose();
       await abortable.abortTrigger;
       client.response.completeError(http.RequestAbortedException(request.url));
@@ -412,8 +417,7 @@ void main() {
 
       final firstToggle = player.toggle();
       await Future<void>.delayed(Duration.zero);
-      final firstRequest =
-          client.requests.single as http.AbortableStreamedRequest;
+      final firstRequest = client.requests.single as http.AbortableRequest;
       final secondToggle = player.toggle();
       await firstRequest.abortTrigger;
       client.responses.single.completeError(
@@ -671,7 +675,7 @@ void main() {
 
       final playback = player.toggle();
       await Future<void>.delayed(Duration.zero);
-      final request = client.requests.single as http.AbortableStreamedRequest;
+      final request = client.requests.single as http.AbortableRequest;
       client.responses.single.complete(
         http.StreamedResponse(Stream.value(<int>[1, 2, 3, 4]), 200),
       );
@@ -796,7 +800,7 @@ void main() {
       while (client.requests.isEmpty) {
         await Future<void>.delayed(Duration.zero);
       }
-      final request = client.requests.single as http.AbortableStreamedRequest;
+      final request = client.requests.single as http.AbortableRequest;
       final secondToggle = player.toggle();
       await request.abortTrigger;
       client.responses.single.completeError(

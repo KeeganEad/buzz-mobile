@@ -1,19 +1,28 @@
 part of '../activity_page.dart';
 
 /// The feed is newest first. Partition once without sorting each section.
-List<({String? heading, InboxItem item, bool read})> _activitySections(
+List<({String section, String? heading, InboxItem item, bool read})>
+_activitySections(
   List<InboxItem> items,
   bool Function(InboxItem) isDone,
-  DateTime today,
-) {
+  DateTime today, {
+  required bool groupUnread,
+}) {
   final unread = <InboxItem>[];
-  final read = <InboxItem>[];
+  final dated = <({InboxItem item, bool read})>[];
   for (final item in items) {
-    (isDone(item) ? read : unread).add(item);
+    final read = isDone(item);
+    if (groupUnread && !read) {
+      unread.add(item);
+    } else {
+      dated.add((item: item, read: read));
+    }
   }
-  final result = <({String? heading, InboxItem item, bool read})>[];
+  final result =
+      <({String section, String? heading, InboxItem item, bool read})>[];
   for (final item in unread) {
     result.add((
+      section: 'Unread',
       heading: result.isEmpty ? 'Unread' : null,
       item: item,
       read: false,
@@ -22,7 +31,7 @@ List<({String? heading, InboxItem item, bool read})> _activitySections(
   String? previous;
   final midnight = DateTime.utc(today.year, today.month, today.day);
   final labels = <DateTime, String>{};
-  for (final item in read) {
+  for (final (:item, :read) in dated) {
     final date = DateTime.fromMillisecondsSinceEpoch(
       item.latestActivityAt * 1000,
     );
@@ -61,9 +70,10 @@ List<({String? heading, InboxItem item, bool read})> _activitySections(
       return date.year == today.year ? month : '$month ${date.year}';
     });
     result.add((
+      section: label,
       heading: previous == label ? null : label,
       item: item,
-      read: true,
+      read: read,
     ));
     previous = label;
   }

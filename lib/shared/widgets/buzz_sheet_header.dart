@@ -1,13 +1,9 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../theme/theme.dart';
 import 'buzz_navigation_metrics.dart';
+import 'buzz_sheet_close_button.dart';
 import 'duo_toolbar.dart';
-import 'ios_glass_navigation_button.dart';
 
 /// A titled sheet header with balanced actions and an exactly centered title.
 class BuzzSheetHeader extends StatelessWidget {
@@ -18,6 +14,7 @@ class BuzzSheetHeader extends StatelessWidget {
     this.leading,
     this.trailing,
     this.onClose,
+    this.closeControlSize = 40,
     this.showDragHandle = false,
   });
 
@@ -29,6 +26,7 @@ class BuzzSheetHeader extends StatelessWidget {
   /// Overrides route dismissal while retaining the standard close control.
   final VoidCallback? onClose;
   final bool showDragHandle;
+  final double closeControlSize;
 
   @override
   Widget build(BuildContext context) {
@@ -69,7 +67,12 @@ class BuzzSheetHeader extends StatelessWidget {
             if (trailing != null || !DuoSheetCloseScope.of(context))
               Align(
                 alignment: Alignment.bottomRight,
-                child: trailing ?? _SheetCloseButton(onClose: onClose),
+                child:
+                    trailing ??
+                    BuzzSheetCloseButton(
+                      onClose: onClose,
+                      controlSize: closeControlSize,
+                    ),
               ),
             if (leading case final leading?)
               Align(alignment: Alignment.bottomLeft, child: leading),
@@ -85,57 +88,6 @@ class BuzzSheetHeader extends StatelessWidget {
             child: header,
           )
         : header;
-  }
-}
-
-class _SheetCloseButton extends StatelessWidget {
-  const _SheetCloseButton({this.onClose});
-  final VoidCallback? onClose;
-
-  @override
-  Widget build(BuildContext context) {
-    void closeSheet() {
-      unawaited(HapticFeedback.lightImpact());
-      if (onClose != null) {
-        onClose!();
-      } else {
-        Navigator.of(context).pop();
-      }
-    }
-
-    if (Theme.of(context).platform == TargetPlatform.iOS) {
-      return IosGlassNavigationButton(
-        key: const ValueKey('buzz-sheet-ios-glass-close'),
-        icon: IosGlassNavigationIcon.close,
-        semanticLabel: 'Close sheet',
-        onPressed: closeSheet,
-        width: buzzNavigationActionSize,
-        height: buzzNavigationActionSize,
-        foregroundColor: context.colors.primary,
-      );
-    }
-
-    return SizedBox.square(
-      dimension: Theme.of(context).platform == TargetPlatform.android
-          ? Grid.xl
-          : buzzNavigationActionSize,
-      child: IconButton(
-        tooltip: 'Close sheet',
-        onPressed: closeSheet,
-        style: IconButton.styleFrom(
-          padding: EdgeInsets.zero,
-          side: context.navigationControlStroke,
-          backgroundColor: context.colors.surfaceContainerHighest,
-          foregroundColor: context.colors.primary,
-          shape: Theme.of(context).platform == TargetPlatform.android
-              ? const CircleBorder()
-              : RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(Radii.dialog),
-                ),
-        ),
-        icon: const Icon(BuzzIcons.x, size: 24),
-      ),
-    );
   }
 }
 

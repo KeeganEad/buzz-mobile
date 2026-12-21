@@ -28,11 +28,16 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   int _generation = 0;
   bool _flushInFlight = false;
   Future<void> _verificationQueue = Future.value();
+
+  /// The worker slot for lookups nobody waits on ([requestInBackground],
+  /// [admit]), so their parsing never holds up [_verificationQueue].
+  Future<void> _backgroundVerificationQueue = Future.value();
   Timer? _batchTimer;
   Completer<bool>? _batchCompleter;
 
   /// Restored from the snapshot and not yet checked with the relay this scope.
   final Set<String> _unrevalidated = {};
+  final Set<String> _legacyProfiles = {};
 
   /// Lookups whose batch query is on the wire.
   final Set<String> _inFlight = {};
@@ -59,6 +64,22 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   final Set<String> _retriedLive = {};
   static const _maxAbsent = 1000;
 
+  /// Linked keys asked for in the background ([requestInBackground]) that
+  /// no batch has answered yet. Their batches start only while no
+  /// foreground lookup is pending or on the wire, and run on their own
+  /// flight, so a lookup someone waits on never queues behind them.
+  final Set<String> _background = {};
+  final Set<String> _backgroundPending = {};
+  final Set<String> _backgroundInFlight = {};
+
+  /// Keys a background lookup or [admit] answered (a profile, or that there
+  /// is none) without tracking their verified names. Empty when no
+  /// conversation is named, so nothing then tracks more than main does. A surface that shows one of these names
+  /// tracks it then ([trackSeen]), as it would have looked it up itself.
+  final Set<String> _untracked = {};
+  bool _backgroundFlushing = false;
+  Timer? _backgroundTimer;
+
   /// Completes when the batch query on the wire has finished.
   Completer<bool>? _flightCompleter;
   void Function()? _snapshotWriter;
@@ -71,11 +92,15 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _generation++;
     _profileEventOrders.clear();
     _unrevalidated.clear();
+    _legacyProfiles.clear();
     _inFlight.clear();
     _absentSince.clear();
     _linkedUnanswered.clear();
     _retryAfterFlight = false;
     _retriedLive.clear();
+    _background.clear();
+    _backgroundInFlight.clear();
+    _untracked.clear();
     // A rebuild closes the subscription, so the next link opens a new one.
     _reconnects = null;
     ref.onDispose(() {
@@ -85,6 +110,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _batchTimer = null;
       _batchCompleter?.complete(false);
       _batchCompleter = null;
+      _backgroundPending.clear();
+      _backgroundTimer?.cancel();
+      _backgroundTimer = null;
       // Flush rather than drop: switching community must not lose the
       // profiles learned since the last write.
       if (_snapshotTimer?.isActive ?? false) _snapshotWriter?.call();
@@ -104,7 +132,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _snapshotWriter = () {
       final profiles = [
         for (final MapEntry(:key, value: order) in _profileEventOrders.entries)
-          if (_latest[key] case final profile?)
+          // A name only a background read stored, which nobody has seen,
+          // is left out, so the next launch looks it up and tracks its
+          // verified name on first view, as on main.
+          if (_latest[key] case final profile? when !_untracked.contains(key))
             (
               profile: profile,
               createdAt: order.createdAt,
@@ -112,7 +143,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
             ),
       ];
       storage
-          .write(token, profiles)
+          .write(token, profiles, needsRefresh: _legacyProfiles)
           .then(
             (saved) {
               if (!saved) debugPrint('[UserCache] snapshot was not saved');
@@ -123,7 +154,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           );
     };
     final restored = <String, UserProfile>{};
-    for (final parsed in storage.read(pubkey, relay)) {
+    for (final parsed in storage.read(
+      pubkey,
+      relay,
+      needsRefresh: _legacyProfiles,
+    )) {
       final key = parsed.profile.pubkey;
       restored[key] = parsed.profile;
       _profileEventOrders[key] = (
@@ -138,6 +173,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   @override
   set state(Map<String, UserProfile> value) {
     super.state = _latest = value;
+    _scheduleSnapshot();
+  }
+
+  /// Writes the snapshot after [_snapshotWriteDelay], coalesced.
+  void _scheduleSnapshot() {
     if (_snapshotWriter == null) return;
     _snapshotTimer ??= Timer(_snapshotWriteDelay, () {
       _snapshotTimer = null;
@@ -164,14 +204,52 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// already enrolled. An enrolled key is asked again once after a failure
   /// and then only when the relay reconnects, so a lookup that failed on a
   /// live connection isn't resent on every rebuild. A key another lookup already has on the way still enrolls
-  /// once, so a link to it is retried if that batch fails. Cheap, so a build
-  /// can check it.
+  /// once, so a link to it is retried if that batch fails. A key only a
+  /// background lookup has asked for is needed once more, so a link someone
+  /// sees moves it to the foreground. Cheap, so a build can check it.
   bool needsLinkedLookup(String pubkey) {
     final key = pubkey.toLowerCase();
-    if (_isCached(key) || _linkedUnanswered.contains(key)) return false;
+    if (_isCached(key)) return false;
+    if (_background.contains(key)) return true;
+    if (_linkedUnanswered.contains(key)) return false;
     final absent = _absentSince[key];
     return absent == null || DateTime.now().difference(absent) >= _absentFor;
   }
+
+  /// Whether a surface that shows [pubkey]'s cached name should call
+  /// [trackSeen]: a background lookup stored the profile without tracking
+  /// its verified name. Cheap, so a build can check it.
+  bool needsSeenTracking(String pubkey) =>
+      _untracked.contains(pubkey.toLowerCase());
+
+  /// Tracks the verified names of [pubkeys] someone sees whose profiles only
+  /// a background lookup stored ([needsSeenTracking]); others are already
+  /// tracked by whatever loaded them. Reads no kind 0.
+  void trackSeen(Iterable<String> pubkeys) {
+    final keys = [
+      for (final pubkey in pubkeys)
+        if (needsSeenTracking(pubkey)) pubkey.toLowerCase(),
+    ];
+    if (keys.isNotEmpty) _trackVerified(keys);
+  }
+
+  /// Notes the [keys] a background read answered, with a profile or that
+  /// there is none, whose verified names nothing tracks yet. A cached
+  /// profile keeps its mark as long as the cache keeps the profile; an
+  /// answer that there is none leaves with its absent mark, after which a
+  /// visible link looks the key up again and tracks it.
+  void _noteUntracked(Iterable<String> keys) {
+    final verified = ref.read(verifiedProfilesProvider.notifier);
+    _untracked.addAll(keys.where(verified.needsTracking));
+  }
+
+  /// Whether a link someone sees to [pubkey] should call [requestLinked]:
+  /// its profile needs a lookup ([needsLinkedLookup]), or only a background
+  /// read answered for it, without tracking its verified name
+  /// ([needsSeenTracking]). With no background reads this is exactly
+  /// [needsLinkedLookup]. Cheap, so a build can check it.
+  bool needsLinkedRequest(String pubkey) =>
+      needsLinkedLookup(pubkey) || needsSeenTracking(pubkey);
 
   /// Requests profiles for keys named outside any roster, such as by
   /// identity links or edits. Restored profiles are revalidated, so a
@@ -179,31 +257,101 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// gets its signed profile; a key the relay just said has no profile is
   /// not asked again for [_absentFor]; and a failed batch is retried once
   /// at once, and again when the relay reconnects. Coalesced with every other lookup.
-  void requestLinked(Iterable<String> pubkeys) {
+  void requestLinked(Iterable<String> pubkeys) =>
+      _requestLinked(pubkeys, background: false);
+
+  /// An explicit profile opening can supersede a recent miss while keeping
+  /// the normal retry budget and coalescing.
+  Future<bool> refreshMissingProfiles(List<String> pubkeys) {
+    for (final key in pubkeys) {
+      _absentSince.remove(key.toLowerCase());
+    }
+    requestLinked(pubkeys);
+    return preload(pubkeys);
+  }
+
+  /// [requestLinked] for lookups nobody is waiting on: the keys are asked
+  /// for only while no other lookup is pending or on the wire, on a flight
+  /// of their own, and a later foreground lookup of one asks for it at once
+  /// instead of waiting.
+  void requestInBackground(Iterable<String> pubkeys) =>
+      _requestLinked(pubkeys, background: true);
+
+  void _requestLinked(Iterable<String> pubkeys, {required bool background}) {
+    // Verified names matter only for a name someone sees: a background
+    // lookup needs the profile alone, and a link that becomes visible later
+    // tracks its key then, even when only a background read answered for it.
+    if (!background) {
+      _trackVerified([
+        for (final pubkey in pubkeys)
+          if (needsLinkedLookup(pubkey) || needsSeenTracking(pubkey)) pubkey,
+      ]);
+    }
     final keys = [
       for (final pubkey in pubkeys)
-        if (needsLinkedLookup(pubkey)) pubkey.toLowerCase(),
+        // A key already waiting in the background is asked again only by
+        // someone who sees it, never by another background ask.
+        if (needsLinkedLookup(pubkey) &&
+            !(background && _background.contains(pubkey.toLowerCase())))
+          pubkey.toLowerCase(),
     ];
     if (keys.isEmpty) return;
-    _trackVerified(keys);
     _linkedUnanswered.addAll(keys);
     // Bounded like the absent answers: the oldest unanswered key goes first.
-    while (_linkedUnanswered.length > _maxAbsent) {
-      _linkedUnanswered.remove(_linkedUnanswered.first);
+    final overflow = _linkedUnanswered.length - _maxAbsent;
+    if (overflow > 0) {
+      // Snapshot the oldest keys once instead of rescanning deleted slots.
+      _linkedUnanswered.removeAll(_linkedUnanswered.take(overflow).toList());
+      _background.retainAll(_linkedUnanswered);
     }
-    keys.forEach(_scheduleFetch);
+    if (background) {
+      _background.addAll(keys);
+    } else {
+      // Someone sees these now: none waits for the foreground to idle.
+      _background.removeAll(keys);
+    }
+    keys.forEach(_scheduleLinked);
     _reconnects ??= ref.listen(
       relaySessionProvider.select((session) => session.status),
       (previous, next) {
         if (next == SessionStatus.connected &&
             previous != SessionStatus.connected) {
-          _linkedUnanswered.forEach(_scheduleFetch);
-          if (_linkedUnanswered.any(_inFlight.contains)) {
+          _linkedUnanswered.forEach(_scheduleLinked);
+          if (_linkedUnanswered.any(
+            (key) =>
+                _inFlight.contains(key) || _backgroundInFlight.contains(key),
+          )) {
             _retryAfterFlight = true;
           }
         }
       },
     );
+  }
+
+  /// Stores profiles another reader fetched with the batch filter, checked
+  /// and admitted as a batch's are, and counts their keys as answered, so
+  /// they aren't downloaded again. Returns whether they were stored.
+  Future<bool> admit(List<NostrEvent> events) async {
+    if (events.isEmpty) return true;
+    final generation = _generation;
+    final malformed = <String>{};
+    if (!await _verifyAndMerge(
+      events,
+      generation,
+      background: true,
+      malformed: malformed,
+    )) {
+      return false;
+    }
+    final keys = {for (final event in events) event.pubkey.toLowerCase()};
+    _noteUntracked(keys);
+    // A restored name whose record couldn't be read is still checked again.
+    _unrevalidated.removeAll(keys.difference(malformed));
+    _linkedUnanswered.removeAll(keys);
+    _retriedLive.removeAll(keys);
+    _background.removeAll(keys);
+    _backgroundPending.removeAll(keys);
+    return true;
   }
 
   /// Stores a profile that was fetched or updated outside the batch loader.
@@ -277,6 +425,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       return awaitsFlight ? flight.future : Future.value(true);
     }
     _pending.addAll(uncached);
+    _backgroundPending.removeAll(uncached);
+    _background.removeAll(uncached);
     final completer = _batchCompleter ??= Completer<bool>();
     _scheduleBatch();
     if (!awaitsFlight) return completer.future;
@@ -327,8 +477,23 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   /// Anyone whose name is needed may also have a NIP-FI verified name.
-  void _trackVerified(Iterable<String> pubkeys) =>
-      ref.read(verifiedProfilesProvider.notifier).track(pubkeys);
+  void _trackVerified(Iterable<String> pubkeys) {
+    final keys = [for (final pubkey in pubkeys) pubkey.toLowerCase()];
+    var seenCached = false;
+    for (final key in keys) {
+      if (_untracked.remove(key) && _latest.containsKey(key)) {
+        seenCached = true;
+      }
+    }
+    // A cached name someone now sees can be saved for the next launch.
+    if (seenCached) _scheduleSnapshot();
+    ref.read(verifiedProfilesProvider.notifier).track(keys);
+  }
+
+  /// Schedules a linked key on the path it was asked for.
+  void _scheduleLinked(String pubkey) => _background.contains(pubkey)
+      ? _scheduleBackground(pubkey)
+      : _scheduleFetch(pubkey);
 
   void _scheduleFetch(String pubkey) {
     if (_isCached(pubkey) ||
@@ -336,6 +501,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _inFlight.contains(pubkey)) {
       return;
     }
+    // Someone needs it now: it no longer waits for the foreground to idle.
+    _backgroundPending.remove(pubkey);
+    _background.remove(pubkey);
     _pending.add(pubkey);
     _batchCompleter ??= Completer<bool>();
     _scheduleBatch();
@@ -355,23 +523,121 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _inFlight.addAll(pubkeys);
     final generation = _generation;
     var succeeded = false;
-    var failed = false;
+    var result = (unanswered: pubkeys.toSet(), failed: false);
+    try {
+      result = await _fetchProfiles(
+        pubkeys,
+        generation,
+        onAnswered: () {
+          // All requested pages are ready.
+          succeeded = true;
+          completer.complete(true);
+        },
+      );
+    } finally {
+      if (_isCurrent(generation)) {
+        _inFlight.removeAll(pubkeys);
+        _afterFlight(result.unanswered, failed: result.failed);
+      }
+      if (!completer.isCompleted) completer.complete(succeeded);
+      if (identical(_flightCompleter, completer)) _flightCompleter = null;
+      _flushInFlight = false;
+      if (ref.mounted) {
+        if (_pending.isNotEmpty) {
+          _scheduleBatch();
+        } else {
+          _scheduleBackgroundBatch();
+        }
+      }
+    }
+  }
+
+  void _scheduleBackground(String pubkey) {
+    if (_isCached(pubkey) ||
+        _pending.contains(pubkey) ||
+        _inFlight.contains(pubkey) ||
+        _backgroundInFlight.contains(pubkey)) {
+      return;
+    }
+    _backgroundPending.add(pubkey);
+    _scheduleBackgroundBatch();
+  }
+
+  bool get _foregroundBusy =>
+      _flushInFlight || _pending.isNotEmpty || _batchTimer != null;
+
+  /// Starts a background batch once the foreground is idle; a foreground
+  /// flight that ends calls this again.
+  void _scheduleBackgroundBatch() {
+    if (_backgroundFlushing || _backgroundPending.isEmpty || _foregroundBusy) {
+      return;
+    }
+    _backgroundTimer ??= Timer(
+      const Duration(milliseconds: 50),
+      _flushBackground,
+    );
+  }
+
+  Future<void> _flushBackground() async {
+    _backgroundTimer = null;
+    if (!ref.mounted || _foregroundBusy || _backgroundFlushing) return;
+    final pubkeys = _backgroundPending.where((key) => !_isCached(key)).toList();
+    _backgroundPending.clear();
+    if (pubkeys.isEmpty) return;
+    _backgroundFlushing = true;
+    _backgroundInFlight.addAll(pubkeys);
+    final generation = _generation;
+    var result = (unanswered: pubkeys.toSet(), failed: false);
+    try {
+      result = await _fetchProfiles(pubkeys, generation, background: true);
+    } finally {
+      if (_isCurrent(generation)) {
+        _backgroundInFlight.removeAll(pubkeys);
+        _afterFlight(result.unanswered, failed: result.failed);
+      }
+      _backgroundFlushing = false;
+      if (ref.mounted) _scheduleBackgroundBatch();
+    }
+  }
+
+  /// Fetches [pubkeys] page by page and stores each page's answers. Calls
+  /// [onAnswered] once every page is stored. Returns the keys no page
+  /// answered, and whether the lookup failed in a way worth retrying.
+  Future<({Set<String> unanswered, bool failed})> _fetchProfiles(
+    List<String> pubkeys,
+    int generation, {
+    void Function()? onAnswered,
+    bool background = false,
+  }) async {
     final unanswered = pubkeys.toSet();
+    final malformed = <String>{};
     try {
       final session = ref.read(relaySessionProvider.notifier);
       var remaining = pubkeys.length;
       for (final batch in _profileQueryBatches(pubkeys)) {
-        if (!_isCurrent(generation)) return;
+        if (!_isCurrent(generation)) break;
         final events = await session.fetchHistory(
           NostrFilters.profilesBatch(batch),
         );
-        if (!_isCurrent(generation)) return;
-        if (!await _verifyAndMerge(events, generation)) return;
-        // Confirmed by the relay, whether or not it still has a profile.
-        _unrevalidated.removeAll(batch);
+        if (!_isCurrent(generation)) break;
+        if (!await _verifyAndMerge(
+          events,
+          generation,
+          background: background,
+          malformed: malformed,
+        )) {
+          break;
+        }
+        // Confirmed by the relay, whether or not it still has a profile; a
+        // restored name whose record couldn't be read is checked again.
+        _unrevalidated.removeAll(
+          batch.where((key) => !malformed.contains(key)),
+        );
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
+        _background.removeAll(batch);
         unanswered.removeAll(batch);
+        if (background) _noteUntracked(batch);
         final answered = DateTime.now();
         for (final pubkey in batch) {
           if (state.containsKey(pubkey)) continue;
@@ -380,49 +646,45 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
             ..remove(pubkey)
             ..[pubkey] = answered;
           if (_absentSince.length > _maxAbsent) {
-            _absentSince.remove(_absentSince.keys.first);
+            final evicted = _absentSince.keys.first;
+            _absentSince.remove(evicted);
+            if (!state.containsKey(evicted)) _untracked.remove(evicted);
           }
         }
         remaining -= batch.length;
-        if (remaining == 0) {
-          // All requested pages are ready.
-          succeeded = true;
-          completer.complete(true);
-        }
+        if (remaining == 0) onAnswered?.call();
       }
+      return (unanswered: unanswered, failed: false);
     } catch (error) {
       // Non-gating callers show pubkeys, or the restored profile, until a
       // later lookup answers. A refusal or server deadline would repeat.
-      failed =
-          error is! RelayClosedException ||
-          classifyRelayClosed(error.message) != RelayClosedClass.terminal;
-    } finally {
-      if (_isCurrent(generation)) {
-        _inFlight.removeAll(pubkeys);
-        if (_retryAfterFlight && ref.mounted) {
-          _retryAfterFlight = false;
-          _linkedUnanswered.forEach(_scheduleFetch);
-        }
-        // Nothing rebuilds to ask again while the relay stays connected, so
-        // the linked keys a failed flight left unanswered are asked once
-        // more; after that, only a reconnect retries them. A marker lasts
-        // as long as its key stays linked, which also bounds the markers.
-        if (failed &&
-            ref.mounted &&
-            ref.read(relaySessionProvider).status == SessionStatus.connected) {
-          for (final pubkey in unanswered) {
-            if (_linkedUnanswered.contains(pubkey) &&
-                _retriedLive.add(pubkey)) {
-              _scheduleFetch(pubkey);
-            }
-          }
-          _retriedLive.retainAll(_linkedUnanswered);
+      return (
+        unanswered: unanswered,
+        failed:
+            error is! RelayClosedException ||
+            classifyRelayClosed(error.message) != RelayClosedClass.terminal,
+      );
+    }
+  }
+
+  /// Retries after a flight: what a reconnect asked again during it, and
+  /// once more on a live connection the linked keys a failed flight left
+  /// [unanswered]; after that, only a reconnect retries them. A marker
+  /// lasts as long as its key stays linked, which also bounds the markers.
+  void _afterFlight(Set<String> unanswered, {required bool failed}) {
+    if (_retryAfterFlight && ref.mounted) {
+      _retryAfterFlight = false;
+      _linkedUnanswered.forEach(_scheduleLinked);
+    }
+    if (failed &&
+        ref.mounted &&
+        ref.read(relaySessionProvider).status == SessionStatus.connected) {
+      for (final pubkey in unanswered) {
+        if (_linkedUnanswered.contains(pubkey) && _retriedLive.add(pubkey)) {
+          _scheduleLinked(pubkey);
         }
       }
-      if (!completer.isCompleted) completer.complete(succeeded);
-      if (identical(_flightCompleter, completer)) _flightCompleter = null;
-      _flushInFlight = false;
-      if (ref.mounted && _pending.isNotEmpty) _scheduleBatch();
+      _retriedLive.retainAll(_linkedUnanswered);
     }
   }
 
@@ -442,10 +704,21 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _batchTimer ??= Timer(const Duration(milliseconds: 50), _flushPending);
   }
 
-  Future<bool> _verifyAndMerge(List<NostrEvent> events, int generation) {
+  Future<bool> _verifyAndMerge(
+    List<NostrEvent> events,
+    int generation, {
+    bool background = false,
+    Set<String>? malformed,
+  }) {
     // Both refresh and preload share one worker slot. Keep this queue across
     // community changes so an old worker cannot overlap a new community's job.
-    final result = _verificationQueue.then((_) async {
+    // Background work has a slot of its own, so it never delays them; a merge
+    // reads the state current when its parsing ends, so the two can't undo
+    // each other.
+    final queue = background
+        ? _backgroundVerificationQueue
+        : _verificationQueue;
+    final result = queue.then((_) async {
       if (!_isCurrent(generation)) return false;
       // Match live-cache admission before parsing. In particular, a malformed
       // stale profile must not fail a refresh that previously ignored it.
@@ -461,17 +734,38 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
             event,
       ];
       if (pending.isEmpty) return true;
-      final profiles = await ref.read(profileEventBatchParserProvider)(pending);
+      final parse = ref.read(profileEventBatchParserProvider);
+      List<ParsedProfileEvent> profiles;
+      try {
+        profiles = await parse(pending);
+      } catch (_) {
+        if (!background) rethrow;
+        // A lookup nobody waits on keeps the peers of a malformed profile:
+        // the batch is parsed again in one call that leaves out what fails.
+        if (!_isCurrent(generation)) return false;
+        profiles = await parseProfileEventBatchSkippingMalformed(pending);
+        final parsed = {for (final p in profiles) p.profile.pubkey};
+        malformed?.addAll(
+          pending
+              .map((event) => event.pubkey.toLowerCase())
+              .where((key) => !parsed.contains(key)),
+        );
+      }
       if (!_isCurrent(generation)) return false;
       _mergeParsedProfiles(profiles);
       return true;
     });
     // Callers receive the original error; only the sequencing tail recovers so
     // one rejected batch does not poison all future refreshes.
-    _verificationQueue = result.then<void>(
+    final tail = result.then<void>(
       (_) {},
       onError: (Object error, StackTrace stack) {},
     );
+    if (background) {
+      _backgroundVerificationQueue = tail;
+    } else {
+      _verificationQueue = tail;
+    }
     return result;
   }
 
@@ -491,6 +785,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       )) {
         continue;
       }
+      _legacyProfiles.remove(parsed.profile.pubkey);
       updated[parsed.profile.pubkey] = parsed.profile;
       _profileEventOrders[parsed.profile.pubkey] = (
         createdAt: parsed.createdAt,
@@ -510,9 +805,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   /// Whether a profile event replaces the stored one: it is newer, or it is
-  /// the stored event itself and either brings the owner evidence the stored
-  /// copy lacks or settles an agent declaration its snapshot entry didn't
-  /// record (both restored from a snapshot written without them).
+  /// the same event filling missing profile fields, owner evidence or an
+  /// unknown agent declaration in a restored snapshot.
   bool _admits(
     String pubkey,
     int createdAt,
@@ -521,7 +815,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }) =>
       _isNewer(pubkey, createdAt, eventId) ||
       (_profileEventOrders[pubkey]?.eventId == eventId &&
-          ((evidence && state[pubkey]?.ownerEvidence == null) ||
+          (_legacyProfiles.contains(pubkey) ||
+              (evidence && state[pubkey]?.ownerEvidence == null) ||
               state[pubkey]?.declaresAgent == null));
 
   bool _cacheProfileEvent(NostrEvent event, Map<String, UserProfile> profiles) {
@@ -536,6 +831,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       return false;
     }
     profiles[pubkey] = parseProfileEvent(event).profile;
+    _legacyProfiles.remove(pubkey);
     _profileEventOrders[pubkey] = (
       createdAt: event.createdAt,
       eventId: event.id,

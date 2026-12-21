@@ -184,6 +184,10 @@ func `Forum posts and other kinds offer no reply`(kind: Int) {
   #expect(journal.isPublishing(id: "3"))
   #expect(!journal.isPublishing(id: "2"))
 
+  // A cold launch can stop during engine startup, before Dart ever takes
+  // the reply. It must come back as recovered, with no publishing marker.
+  journal.record(["id": "cold", "text": "keep as draft"])
+
   // The app was stopped before reporting 2 and 3, so a relaunch hands them
   // over again, marked so the app never sends them; one recorded after the
   // relaunch is fresh.
@@ -193,12 +197,13 @@ func `Forum posts and other kinds offer no reply`(kind: Int) {
     relaunched.take() == [
       ["id": "2", "text": "two", "recovered": "true"],
       ["id": "3", "text": "three", "publishing": "true", "recovered": "true"],
+      ["id": "cold", "text": "keep as draft", "recovered": "true"],
       ["id": "4", "text": "four"],
     ])
   // The relaunch can still say that 3 may not have sent, then settle it.
   #expect(relaunched.recorded(id: "3") == ["id": "3", "text": "three", "publishing": "true"])
   #expect(relaunched.isPublishing(id: "3"))
-  for id in ["2", "3", "4"] { relaunched.settle(id: id) }
+  for id in ["2", "3", "cold", "4"] { relaunched.settle(id: id) }
   #expect(relaunched.recorded(id: "3") == nil)
   #expect(BuzzNotificationReplyJournal(defaults: defaults).take().isEmpty)
 }

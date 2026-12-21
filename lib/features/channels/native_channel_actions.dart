@@ -151,7 +151,20 @@ class _NativeChannelActions extends HookConsumerWidget {
       } else if (group is SheetActionSection) {
         final rows = <Map<String, Object>>[];
         for (final row in group.children) {
-          if (row is _ChannelMemberPreviewRow) {
+          if (row is _MembershipAuthorityRow) {
+            // Keyed by the manager, like member previews: a choice made
+            // before a handoff finds no action rather than the next manager.
+            rows.add({
+              ...entry(
+                row.title,
+                () => row.onMemberTap(context, row.pubkey),
+                icon: BuzzIcons.shieldCheck,
+                id: 'membership-authority:${row.pubkey}',
+              ),
+              'subtitle': _MembershipAuthorityRow.subtitle,
+              'button': true,
+            });
+          } else if (row is _ChannelMemberPreviewRow) {
             rows.add({
               ...entry(
                 row.member.pubkey,
@@ -328,6 +341,7 @@ String _channelActionSymbol(IconData? icon) => switch (icon) {
   BuzzIcons.logIn => 'join',
   BuzzIcons.pencil => 'pencil',
   BuzzIcons.plus => 'plus',
+  BuzzIcons.user => 'person',
   BuzzIcons.users => 'person.2',
   BuzzIcons.pinned => 'pin',
   BuzzIcons.pinnedOff => 'pin.slash',
@@ -346,5 +360,6 @@ String _channelActionSymbol(IconData? icon) => switch (icon) {
   BuzzIcons.archive => 'archivebox',
   BuzzIcons.archiveRestore => 'archiveRestore',
   BuzzIcons.trash2 => 'trash',
+  BuzzIcons.shieldCheck => 'checkmark.shield',
   _ => 'ellipsis',
 };

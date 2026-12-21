@@ -3,6 +3,7 @@ import 'features/channels/solo_queue_store.dart';
 import 'features/channels/channel_timeline_projection.dart';
 import 'shared/channels/cached_thread_summary.dart';
 import 'shared/relay/thread_summary.dart';
+import 'shared/settings/name_preference.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -120,6 +121,9 @@ ProviderScope buildRootProviderScope({
     diagnosticReporterProvider.overrideWithValue(reporter),
     diagnosticScreenClassifierProvider.overrideWithValue(diagnosticScreenOf),
     savedPrefsProvider.overrideWithValue(prefs),
+    showFullNamesProvider.overrideWith(
+      () => ShowFullNames(prefs.getString(namePreferenceKey) == 'full-name'),
+    ),
     homeFeedSnapshotStorageProvider.overrideWithValue(homeFeedSnapshots),
     if (queueDirectory != null)
       queueDatabasePath.overrideWithValue(

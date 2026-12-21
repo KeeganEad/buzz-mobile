@@ -1,9 +1,14 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show Drag;
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
+import '../theme/buzz_icons.dart';
+import 'buzz_sheet_close_button.dart';
 import 'buzz_sheet_header.dart';
+import 'native_profile_sheet.dart';
+import 'profile_workspace.dart';
 import 'ios_composition_layer.dart';
 import 'duo_toolbar.dart';
 import 'ios_navigation_bar.dart';
@@ -20,6 +25,13 @@ const buzzModalAnimationStyle = AnimationStyle(
   reverseCurve: Cubic(0.77, 0, 0.175, 1),
   reverseDuration: Duration(milliseconds: 220),
 );
+
+typedef SheetConfirmation<T> = ({
+  String label,
+  T result,
+  Listenable changes,
+  bool Function() visible,
+});
 
 /// Shows a bottom sheet with Buzz's shared motion and sheet chrome.
 ///
@@ -44,6 +56,10 @@ Future<T?> showBuzzModalBottomSheet<T>({
   BoxConstraints? constraints,
   Color? barrierColor,
   bool nativeIosBarrier = false,
+  bool detentCorners = false,
+  bool nativeDuoProfile = false,
+  bool initiallyExpanded = false,
+  bool useMediumDetent = false,
   bool isScrollControlled = false,
   double scrollControlDisabledMaxHeightRatio = 9.0 / 16.0,
   bool useRootNavigator = false,
@@ -51,6 +67,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool isDismissible = true,
   bool enableDrag = true,
   bool? showDragHandle,
+  SheetConfirmation<T>? confirmation,
   bool showCloseButton = true,
   bool showRailCloseButton = false,
   bool useSafeArea = false,
@@ -63,11 +80,12 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool? requestFocus,
 }) {
   final isIos = defaultTargetPlatform == TargetPlatform.iOS;
-  final startsFullWidth =
-      useDuoFullWidth &&
-      (DuoToolbarScope.maybeOf(context)?.strip ??
-              FoldGeometry.of(context).strip) !=
-          null;
+  final localProfile = ProfileWorkspace.inViewport(context);
+  final initialStrip = !localProfile && useDuoFullWidth
+      ? DuoToolbarScope.maybeOf(context)?.strip ??
+            FoldGeometry.of(context).strip
+      : null;
+  final startsFullWidth = initialStrip != null;
   final theme = Theme.of(context);
   // Explicitly colored sheets (for example the dark Huddle drawer) own their
   // complete surface treatment. Standard utility sheets use the quieter page
@@ -85,11 +103,24 @@ Future<T?> showBuzzModalBottomSheet<T>({
   Widget buildSheet(BuildContext sheetContext) {
     // Read the current window on every posture change. Keeping these values
     // outside the builder leaves Close owned by a rail that may disappear.
-    final strip =
-        DuoToolbarScope.maybeOf(sheetContext)?.strip ??
-        FoldGeometry.of(sheetContext).strip;
+    final strip = localProfile
+        ? null
+        : DuoToolbarScope.maybeOf(sheetContext)?.strip ??
+              FoldGeometry.of(sheetContext).strip;
     final fullWidth = strip != null && useDuoFullWidth;
-    final content = _SheetLocalSafeArea(
+    final confirm = confirmation == null || !confirmation.visible()
+        ? null
+        : IosNavigationAction(
+            label: confirmation.label,
+            symbol: 'checkmark',
+            onPressed: () =>
+                Navigator.of(sheetContext).pop(confirmation.result),
+          );
+    final currentTheme = detentCorners ? Theme.of(sheetContext) : sheetTheme;
+    final currentSurface = detentCorners
+        ? utilitySurfaceThemeData(currentTheme).scaffoldBackgroundColor
+        : surfaceColor;
+    final surface = _SheetLocalSafeArea(
       localize: strip != null && !fullWidth,
       child: DuoToolbarScope(
         strip: strip,
@@ -104,15 +135,17 @@ Future<T?> showBuzzModalBottomSheet<T>({
                 symbol: 'xmark',
                 onPressed: () => Navigator.of(sheetContext).pop(),
               ),
+            ?confirm,
           ],
           child: DuoSheetCloseScope(
             inRail:
                 isIos && fullWidth && (showCloseButton || showRailCloseButton),
             child: Theme(
-              data: sheetTheme,
+              data: currentTheme,
               child: Builder(
                 builder: (themedContext) => ConcentricSheetSurface(
                   enabled: isIos,
+                  detentCorners: detentCorners,
                   padding: fullWidth
                       ? EdgeInsets.zero
                       : const EdgeInsets.only(
@@ -120,17 +153,36 @@ Future<T?> showBuzzModalBottomSheet<T>({
                           right: Grid.xxs,
                           bottom: Grid.xxs,
                         ),
-                  color: surfaceColor,
+                  color: currentSurface,
                   child: SafeArea(
                     top: false,
                     bottom: false,
-                    left: fullWidth && padHorizontal,
-                    right: fullWidth && padHorizontal,
+                    // The cover rail survives even when an ancestor has
+                    // consumed MediaQuery.padding. SafeArea takes the larger
+                    // inset, so an intact rail is never counted twice.
+                    minimum:
+                        fullWidth &&
+                            padHorizontal &&
+                            isCompactDuoWindow(sheetContext)
+                        ? EdgeInsets.only(
+                            left: strip.side == FoldStripSide.left
+                                ? strip.width
+                                : 0,
+                            right: strip.side == FoldStripSide.right
+                                ? strip.width
+                                : 0,
+                          )
+                        : EdgeInsets.zero,
+                    left: (fullWidth || localProfile) && padHorizontal,
+                    right: (fullWidth || localProfile) && padHorizontal,
                     child: _SheetContent(
                       title: title,
+                      hasConfirmation:
+                          confirmation != null && !(isIos && fullWidth),
+                      confirm: isIos && fullWidth ? null : confirm,
                       showCloseButton: showCloseButton,
                       showDragHandle: showDragHandle == true,
-                      surfaceColor: surfaceColor,
+                      surfaceColor: currentSurface,
                       // Keep the entire scroll viewport above gesture navigation. The
                       // inner builder sees a consumed bottom inset, so sheet-local safe
                       // areas and scroll padding do not reserve that system inset twice.
@@ -155,6 +207,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
         ),
       ),
     );
+    final content = useMediumDetent ? _MediumSheet(child: surface) : surface;
     if (!isIos || !useDuoFullWidth) return content;
     // The route cannot change useSafeArea after presentation. Apply it here
     // so rail-owned sheets can use the full window after unfolding.
@@ -195,66 +248,146 @@ Future<T?> showBuzzModalBottomSheet<T>({
     );
   }
 
-  if (isIos && nativeIosBarrier) {
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final localizations = MaterialLocalizations.of(context);
-    return navigator.push(
-      _NativeBarrierSheetRoute<T>(
-        builder: buildSheet,
-        capturedThemes: InheritedTheme.capture(
-          from: context,
-          to: navigator.context,
+  Widget sheetBuilder(BuildContext context) => confirmation == null
+      ? buildSheet(context)
+      : ListenableBuilder(
+          listenable: confirmation.changes,
+          builder: (context, _) => buildSheet(context),
+        );
+
+  Future<T?> flutterSheet() {
+    if (isIos && nativeIosBarrier) {
+      final navigator = Navigator.of(context, rootNavigator: !localProfile);
+      final localizations = MaterialLocalizations.of(context);
+      return navigator.push(
+        _NativeBarrierSheetRoute<T>(
+          builder: sheetBuilder,
+          capturedThemes: InheritedTheme.capture(
+            from: context,
+            to: navigator.context,
+          ),
+          isScrollControlled: isScrollControlled,
+          isDismissible: isDismissible,
+          enableDrag: enableDrag,
+          barrierLabel: barrierLabel ?? localizations.scrimLabel,
+          barrierOnTapHint: localizations.scrimOnTapHint(
+            localizations.bottomSheetLabel,
+          ),
+          scrimColor:
+              barrierColor ??
+              theme.bottomSheetTheme.modalBarrierColor ??
+              Colors.black54,
+          sheetAnimationStyle: reduceMotion
+              ? AnimationStyle.noAnimation
+              : (sheetAnimationStyle ?? buzzModalAnimationStyle),
         ),
-        isScrollControlled: isScrollControlled,
-        isDismissible: isDismissible,
-        enableDrag: enableDrag,
-        barrierLabel: barrierLabel ?? localizations.scrimLabel,
-        barrierOnTapHint: localizations.scrimOnTapHint(
-          localizations.bottomSheetLabel,
-        ),
-        scrimColor:
-            barrierColor ??
-            theme.bottomSheetTheme.modalBarrierColor ??
-            Colors.black54,
-        sheetAnimationStyle: reduceMotion
-            ? AnimationStyle.noAnimation
-            : (sheetAnimationStyle ?? buzzModalAnimationStyle),
-      ),
+      );
+    }
+    return showModalBottomSheet<T>(
+      context: context,
+      builder: sheetBuilder,
+      backgroundColor: isIos || title != null
+          ? Colors.transparent
+          : surfaceColor,
+      barrierLabel: barrierLabel,
+      elevation: elevation,
+      shape: shape,
+      clipBehavior: isIos ? Clip.none : clipBehavior,
+      // The route must permit expansion; the builder owns the live width cap.
+      constraints: isIos && useDuoFullWidth
+          ? const BoxConstraints(maxWidth: double.infinity)
+          : constraints,
+      barrierColor: barrierColor,
+      isScrollControlled: isScrollControlled,
+      scrollControlDisabledMaxHeightRatio: scrollControlDisabledMaxHeightRatio,
+      useRootNavigator:
+          !localProfile &&
+          ((isIos && useDuoFullWidth) || startsFullWidth || useRootNavigator),
+      isDismissible: isDismissible,
+      enableDrag: enableDrag,
+      // The shared header owns the handle so Android does not reserve a second
+      // handle band above the title row and iOS keeps it inside its native inset.
+      showDragHandle: false,
+      useSafeArea: isIos && useDuoFullWidth ? false : useSafeArea,
+      routeSettings: routeSettings,
+      transitionAnimationController: transitionAnimationController,
+      anchorPoint: anchorPoint,
+      sheetAnimationStyle: reduceMotion
+          ? AnimationStyle.noAnimation
+          : (sheetAnimationStyle ?? buzzModalAnimationStyle),
+      requestFocus: requestFocus,
     );
   }
-  return showModalBottomSheet<T>(
-    context: context,
-    builder: buildSheet,
-    backgroundColor: isIos || title != null ? Colors.transparent : surfaceColor,
-    barrierLabel: barrierLabel,
-    elevation: elevation,
-    shape: shape,
-    // On iOS the concentric surface clips the sheet itself; an outer clip only
-    // adds a clipping mask over its native views on every frame.
-    clipBehavior: isIos ? Clip.none : clipBehavior,
-    // The route must permit expansion; the builder owns the live width cap.
-    constraints: isIos && useDuoFullWidth
-        ? const BoxConstraints(maxWidth: double.infinity)
-        : constraints,
-    barrierColor: barrierColor,
-    isScrollControlled: isScrollControlled,
-    scrollControlDisabledMaxHeightRatio: scrollControlDisabledMaxHeightRatio,
-    useRootNavigator:
-        (isIos && useDuoFullWidth) || startsFullWidth || useRootNavigator,
-    isDismissible: isDismissible,
-    enableDrag: enableDrag,
-    // The shared header owns the handle so Android does not reserve a second
-    // handle band above the title row and iOS keeps it inside its native inset.
-    showDragHandle: false,
-    useSafeArea: isIos && useDuoFullWidth ? false : useSafeArea,
-    routeSettings: routeSettings,
-    transitionAnimationController: transitionAnimationController,
-    anchorPoint: anchorPoint,
-    sheetAnimationStyle: reduceMotion
-        ? AnimationStyle.noAnimation
-        : (sheetAnimationStyle ?? buzzModalAnimationStyle),
-    requestFocus: requestFocus,
-  );
+
+  if (isIos && detentCorners && (!startsFullWidth || nativeDuoProfile)) {
+    final view = View.of(context);
+    final window = view.physicalSize / view.devicePixelRatio;
+    // In portrait the inner display's status cluster moves above the sheet.
+    final portraitCluster =
+        window.height > window.width &&
+        view.viewPadding.top / view.devicePixelRatio > 50;
+    final centered =
+        nativeDuoProfile &&
+        window.shortestSide >= 600 &&
+        (startsFullWidth || portraitCluster);
+    return showNativeProfileSheet<T>(
+      allowRailClose:
+          nativeDuoProfile &&
+          showRailCloseButton &&
+          (startsFullWidth || centered),
+      initiallyInRail: startsFullWidth && !centered,
+      context: context,
+      builder: builder,
+      centered: centered,
+      initiallyExpanded: centered || initiallyExpanded,
+      fallback: flutterSheet,
+    );
+  }
+  final parentProfile = NativeProfileSheet.maybeOf(context);
+  if (isIos && parentProfile != null && !parentProfile.expanded) {
+    final origin = ModalRoute.of(context);
+    return parentProfile.expand().then((_) {
+      if (!context.mounted || origin?.isCurrent != true) {
+        return Future<T?>.value();
+      }
+      return flutterSheet();
+    });
+  }
+  return flutterSheet();
+}
+
+/// Match the native two-thirds detent. Dragging past it to the minimum
+/// dismisses the route. The list consumes upward drags once fully expanded.
+class _MediumSheet extends StatelessWidget {
+  const _MediumSheet({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: .67,
+      minChildSize: .34,
+      snap: true,
+      snapSizes: const [.67],
+      builder: (context, scroll) {
+        // Forward drags outside the list (including the grabber) to the
+        // same scroll position so both surfaces snap to the same heights.
+        Drag? drag;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onVerticalDragStart: (details) {
+            drag = scroll.position.drag(details, () => drag = null);
+          },
+          onVerticalDragUpdate: (details) => drag?.update(details),
+          onVerticalDragEnd: (details) => drag?.end(details),
+          onVerticalDragCancel: () => drag?.cancel(),
+          child: PrimaryScrollController(controller: scroll, child: child),
+        );
+      },
+    );
+  }
 }
 
 /// Paint the section sheet's dimming in the barrier entry, above Home's
@@ -335,6 +468,8 @@ class _SheetContent extends StatelessWidget {
   const _SheetContent({
     required this.child,
     required this.title,
+    required this.hasConfirmation,
+    required this.confirm,
     required this.showCloseButton,
     required this.showDragHandle,
     required this.surfaceColor,
@@ -342,6 +477,8 @@ class _SheetContent extends StatelessWidget {
 
   final Widget child;
   final String? title;
+  final bool hasConfirmation;
+  final IosNavigationAction? confirm;
   final bool showCloseButton;
   final bool showDragHandle;
   final Color surfaceColor;
@@ -366,6 +503,20 @@ class _SheetContent extends StatelessWidget {
 
     return BuzzTitledSheetLayout(
       title: title!,
+      leading: hasConfirmation ? const BuzzSheetCloseButton() : null,
+      trailing: !hasConfirmation
+          ? null
+          : confirm == null
+          ? const SizedBox.shrink()
+          : IconButton.filled(
+              style: IconButton.styleFrom(
+                backgroundColor: context.colors.primary,
+                foregroundColor: context.colors.onPrimary,
+              ),
+              tooltip: confirm!.label,
+              onPressed: confirm!.onPressed,
+              icon: const Icon(BuzzIcons.check),
+            ),
       showDragHandle: showDragHandle,
       surfaceColor: surfaceColor,
       child: child,
@@ -421,7 +572,7 @@ Future<T?> showBuzzDialog<T>({
     barrierColor: barrierColor,
     barrierLabel: barrierLabel,
     useSafeArea: useSafeArea,
-    useRootNavigator: useRootNavigator,
+    useRootNavigator: useRootNavigator && !ProfileWorkspace.inViewport(context),
     routeSettings: routeSettings,
     anchorPoint: anchorPoint,
     traversalEdgeBehavior: traversalEdgeBehavior,

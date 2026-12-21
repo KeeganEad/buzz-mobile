@@ -2,6 +2,37 @@
 // ignore_for_file: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
 part of 'channels_provider.dart';
 
+/// Whether the viewer follows a thread, for the Follow and Unfollow labels.
+extension ChannelThreadFollowState on ChannelsNotifier {
+  /// True for an explicit follow, or, without an explicit unfollow, a thread
+  /// the viewer started or replied in: the same threads whose replies count
+  /// as the viewer's (see [shouldNotifyForEvent]).
+  ///
+  /// In an unmuted DM every reply reaches Activity whatever the follow
+  /// state, and a Solo chat takes no thread replies, so only an explicit
+  /// follow counts there; otherwise Unfollow would be offered for a choice
+  /// that changes nothing.
+  bool followsThread(String rootId, {required String? channelId}) {
+    final follows = ref.read(threadFollowsProvider);
+    if (follows.unfollowedRootIds.contains(rootId)) return false;
+    final channel = channelId == null ? null : channelById(channelId);
+    if (channel != null &&
+        (channel.isSolo ||
+            (channel.isDm &&
+                !mutedChannelIdsOf(
+                  ref.read(channelMutesProvider),
+                ).contains(channel.id)))) {
+      return follows.followedRootIds.contains(rootId);
+    }
+    return isInViewerThread(
+      rootId,
+      participatedRootIds: _participatedRootIds,
+      followedRootIds: follows.followedRootIds,
+      authoredRootIds: _authoredRootIds,
+    );
+  }
+}
+
 /// Synced thread follow choices in unread admission and re-evaluation.
 extension _ChannelThreadFollows on ChannelsNotifier {
   Set<String> _followedRootIds() =>
@@ -22,15 +53,6 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   void _publishParticipation(String viewer) => ref
       .read(threadParticipationProvider)
       .publish(viewer, _participatedRootIds);
-
-  /// Adds [event]'s thread to the in-memory interest sets; true when new.
-  /// Callers persist with [_writeThreadInterestStores], once per batch: each
-  /// write re-encodes both whole sets on the main thread.
-  bool _addSelfThreadInterest(NostrEvent event) {
-    final ref = event.threadReference;
-    final target = ref.rootId != null ? _participatedRootIds : _authoredRootIds;
-    return target.add(ref.rootId ?? event.id);
-  }
 
   /// Records the user's own thread interest and the thread's channel.
   void _noteThreadEvent(NostrEvent event, String channelId, String? myPk) {
@@ -359,4 +381,54 @@ final class _AdmittedEntry {
   final Set<String> participatedSet;
   final Set<String> authoredSet;
   final Map<String, ObservedUnreadEvent> admitted;
+}
+
+/// The user's own thread interest (threads they started or replied in),
+/// saved per identity on this phone.
+extension _ThreadInterestStores on ChannelsNotifier {
+  void _loadThreadInterestStores(String pubkey) {
+    final normalizedPubkey = pubkey.toLowerCase();
+    if (_threadInterestPubkey == normalizedPubkey) return;
+    _threadInterestPubkey = normalizedPubkey;
+    try {
+      final prefs = ref.read(savedPrefsProvider);
+      _participatedRootIds = _readRootIdSet(
+        prefs.getString('$_participatedRootIdsPrefix:$normalizedPubkey'),
+      );
+      _authoredRootIds = _readRootIdSet(
+        prefs.getString('$_authoredRootIdsPrefix:$normalizedPubkey'),
+      );
+    } catch (_) {
+      _participatedRootIds = {};
+      _authoredRootIds = {};
+    }
+    _publishParticipation(normalizedPubkey);
+  }
+
+  /// Adds [event]'s thread to the in-memory interest sets; true when new.
+  /// Callers persist with [_writeThreadInterestStores], once per batch: each
+  /// write re-encodes both whole sets on the main thread.
+  bool _addSelfThreadInterest(NostrEvent event) {
+    final ref = event.threadReference;
+    final target = ref.rootId != null ? _participatedRootIds : _authoredRootIds;
+    return target.add(ref.rootId ?? event.id);
+  }
+
+  void _writeThreadInterestStores(String pubkey) {
+    final normalizedPubkey = pubkey.toLowerCase();
+    _publishParticipation(normalizedPubkey);
+    try {
+      final prefs = ref.read(savedPrefsProvider);
+      prefs.setString(
+        '$_participatedRootIdsPrefix:$normalizedPubkey',
+        _encodeRootIdSet(_participatedRootIds),
+      );
+      prefs.setString(
+        '$_authoredRootIdsPrefix:$normalizedPubkey',
+        _encodeRootIdSet(_authoredRootIds),
+      );
+    } catch (_) {
+      // Ignore storage failures; in-memory interest still works this session.
+    }
+  }
 }

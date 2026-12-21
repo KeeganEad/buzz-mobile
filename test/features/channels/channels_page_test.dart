@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:math' as math;
 
 import 'package:buzz/features/home/catch_up_page.dart';
@@ -160,7 +161,7 @@ void main() {
   });
   late SharedPreferences emptyPrefs;
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
     emptyPrefs = await SharedPreferences.getInstance();
   });
   Widget buildTestable({
@@ -190,8 +191,6 @@ void main() {
       settingsPageBuilder: _buildSettingsPage,
       communityInvitePageBuilder: (_) =>
           const Scaffold(body: Text('Invite destination')),
-      communityAppearancePageBuilder: (_) =>
-          const Scaffold(body: Text('Appearance destination')),
       onSettingsTransitionProgress: onSettingsTransitionProgress ?? (_) {},
       soloSliver: soloSliver,
       onSearch: onSearch,
@@ -455,10 +454,28 @@ void main() {
           find.ancestor(of: field, matching: find.byType(DecoratedBox)).first,
         );
         final decoration = box.decoration as BoxDecoration;
-        expect(decoration.color, BuzzTokens.light.surfaceApp);
-        expect(decoration.border, isNotNull);
+        final rect = tester.getRect(field);
+        final slot = tester.getRect(
+          find.byKey(const Key('search-leading-slot')),
+        );
+        expect(slot, rect.topLeft & Size.square(rect.height));
+        expect(tester.getCenter(find.byIcon(BuzzIcons.search)), slot.center);
+        expect(
+          tester.getTopLeft(find.text('Search')).dx,
+          closeTo(slot.right, .01),
+        );
+        expect(decoration.color, lightHeaderFill(tester.element(field)));
+        expect(decoration.border, isNull);
+        expect(decoration.borderRadius, BorderRadius.circular(rect.height / 2));
+        if (editing) {
+          expect(
+            tester.getSize(find.byTooltip('Cancel search')),
+            Size.square(rect.height),
+          );
+        }
         return;
       }
+      expect(find.text('Search...'), findsOneWidget);
       final surface = tester.widget<ConcentricSheetSurface>(
         find.byType(ConcentricSheetSurface),
       );
@@ -477,7 +494,6 @@ void main() {
       );
     }
 
-    expect(find.text('Search...'), findsOneWidget);
     expectSearchAlignment(editing: false);
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       final header = tester.widget<IosNavigationBar>(
@@ -533,6 +549,14 @@ void main() {
     await tester.enterText(find.byType(TextField), 'unknown');
     await tester.pump();
     expect(find.text('No results'), findsOneWidget);
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      await tester.tap(find.byTooltip('Cancel search'));
+      await tester.pumpAndSettle();
+      expectSectionTitle();
+      expect(find.text('general'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'unknown');
+      await tester.pumpAndSettle();
+    }
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expectSectionTitle();
@@ -1019,7 +1043,6 @@ void main() {
     testWidgets(
       'Messages spacing from filter chips to the first section on ${platform.name}',
       (tester) async {
-        debugDefaultTargetPlatformOverride = platform;
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(402, 874);
         addTearDown(tester.view.reset);
@@ -1079,21 +1102,37 @@ void main() {
           find
               .descendant(
                 of: find.byWidgetPredicate((w) => w is FilterChipBar),
-                matching: platform == TargetPlatform.iOS
-                    ? find.byKey(const ValueKey('filter-selection'))
-                    : find.byType(FilterChip),
+                matching: find.byKey(const ValueKey('filter-selection')),
               )
               .first,
         );
         if (platform == TargetPlatform.iOS) {
           final paintedBottom = chip.bottom;
           expect(heading.top - paintedBottom, Grid.inventorySectionTopInset);
+          // On either Duo display the first channel and heading share the chip gutter.
+          tester.view.viewPadding = const FakeViewPadding(right: 76);
+          for (final size in [const Size(951, 669), const Size(466, 678)]) {
+            tester.view.physicalSize = size;
+            await tester.pumpAndSettle();
+            final filter = tester.getRect(
+              find.byKey(const ValueKey('filter-selection')),
+            );
+            final section = tester.getRect(find.text('Team'));
+            expect(
+              section.top - filter.bottom,
+              closeTo(Grid.inventorySectionTopInset, .01),
+            );
+            expect(section.left, filter.left);
+            expect(
+              tester
+                  .getRect(find.byKey(const ValueKey('channel-icon-gap-team')))
+                  .left,
+              filter.left,
+            );
+          }
         } else {
-          final title = tester.getRect(find.text('Messages').first);
-          expect(
-            heading.top + Grid.half - chip.bottom,
-            chip.top - title.bottom,
-          );
+          expect(find.text('Messages'), findsNothing);
+          expect(heading.top - chip.bottom, Grid.inventorySectionTopInset);
         }
         // On both, the list starts below the see-through header, which
         // takes taps.
@@ -1103,8 +1142,8 @@ void main() {
             tester.getRect(find.byType(FrostedAppBar)).bottom,
           ),
         );
-        debugDefaultTargetPlatformOverride = null;
       },
+      variant: TargetPlatformVariant.only(platform),
     );
   }
 
@@ -2904,10 +2943,8 @@ void main() {
   });
 
   testWidgets(
-    'iPhone Messages pins controls and scrolls filters with the list',
+    'Phone Messages pins controls and scrolls filters with the list',
     (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       tester.view.physicalSize = const Size(390, 420);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -2968,8 +3005,11 @@ void main() {
       expect(find.text('Unreads').hitTestable(), findsNothing);
       await scroll(0);
       expect(find.text('Unreads').hitTestable(), findsOneWidget);
-      debugDefaultTargetPlatformOverride = null;
     },
+    variant: TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
   );
 
   testWidgets('Home keeps its header fade after returning from search', (
@@ -3700,11 +3740,11 @@ void main() {
       expect(find.byType(BuzzSheetHeader), findsNothing);
       expect(find.text('Community settings'), findsOneWidget);
       expect(find.text('Invite'), findsOneWidget);
-      expect(find.text('Appearance'), findsOneWidget);
+      expect(find.text('Appearance'), findsNothing);
       expect(find.text('Remove community'), findsNothing);
 
       expect(
-        tester.getTopLeft(find.text('Appearance')).dy,
+        tester.getTopLeft(find.text('Invite')).dy,
         lessThan(tester.getTopLeft(find.text('Switch Community')).dy),
       );
       if (Platform.environment['COMMUNITY_SCREENSHOTS'] case final directory?) {
@@ -3721,20 +3761,6 @@ void main() {
           image.dispose();
         });
       }
-      await tester.tap(find.text('Appearance'));
-      await tester.pumpAndSettle();
-      expect(find.text('Appearance destination'), findsOneWidget);
-      expect(find.text('Community settings'), findsNothing);
-      Navigator.of(tester.element(find.text('Appearance destination'))).pop();
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is Semantics &&
-              widget.properties.label == 'Community settings',
-        ),
-      );
-      await tester.pumpAndSettle();
       await tester.tap(find.text('Invite'));
       await tester.pumpAndSettle();
       expect(find.text('Invite destination'), findsOneWidget);
@@ -3782,13 +3808,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final appearanceBefore = tester.getRect(find.text('Appearance'));
+      final switchBefore = tester.getRect(find.text('Switch Community'));
       expect(find.text('Invite'), findsNothing);
       ready.complete(role);
       await tester.pumpAndSettle();
       expect(find.text('Invite'), findsNothing);
-      expect(tester.getRect(find.text('Appearance')), appearanceBefore);
-      Navigator.of(tester.element(find.text('Appearance'))).pop();
+      expect(tester.getRect(find.text('Switch Community')), switchBefore);
+      Navigator.of(tester.element(find.text('Switch Community'))).pop();
       await tester.pumpAndSettle();
       await tester.tap(
         find.byWidgetPredicate(
@@ -3975,11 +4001,16 @@ void main() {
         expect(find.byType(BottomSheet), findsNothing);
         openMenu();
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Appearance'));
+        await tester.tap(find.byKey(const Key('community-menu-switch')));
         await tester.pumpAndSettle();
-        expect(find.text('Appearance destination'), findsOneWidget);
+        expect(
+          find.byKey(const Key('community-switcher-page')),
+          findsOneWidget,
+        );
         expect(dialog, findsNothing);
-        Navigator.of(tester.element(find.text('Appearance destination'))).pop();
+        Navigator.of(
+          tester.element(find.byKey(const Key('community-switcher-page'))),
+        ).pop();
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
@@ -4018,7 +4049,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Invite'), findsNothing);
-    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Appearance'), findsNothing);
     await tester.tap(find.byKey(const Key('community-menu-switch')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('community-switcher-sheet')), findsNothing);
@@ -4081,7 +4112,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Community settings'), findsOneWidget);
+    expect(find.text('Community settings'), findsNothing);
     expect(find.text('Switch communities'), findsNothing);
     expect(find.text('Edit'), findsNothing);
     expect(find.byKey(const Key('community-switcher-options')), findsNothing);
@@ -5459,7 +5490,53 @@ void main() {
       expect(find.text('New channel'), findsOneWidget);
       expect(find.byTooltip('Close'), findsOneWidget);
       expect(find.text('Name'), findsOneWidget);
-      expect(find.text('Description  Optional'), findsOneWidget);
+      expect(
+        find.text(
+          expressiveAndroid
+              ? 'Description (optional)'
+              : 'Description  Optional',
+        ),
+        findsOneWidget,
+      );
+      if (expressiveAndroid) {
+        final name = find.byKey(const Key('create-channel-name'));
+        final description = find.byKey(const Key('create-channel-description'));
+        expect(
+          tester.getTopLeft(description).dy - tester.getBottomLeft(name).dy,
+          2,
+        );
+        for (final (key, height) in [
+          ('create-channel-name', 56.0),
+          ('create-channel-description', 120.0),
+        ]) {
+          final field = find.byKey(Key(key));
+          final input = find.descendant(
+            of: field,
+            matching: find.byType(EditableText),
+          );
+          final decorator = tester.widget<InputDecorator>(
+            find.descendant(of: field, matching: find.byType(InputDecorator)),
+          );
+          expect(decorator.decoration.filled, isTrue);
+          expect(decorator.decoration.labelText, isNotNull);
+          final shape =
+              decorator.decoration.enabledBorder! as UnderlineInputBorder;
+          expect(shape.borderSide, BorderSide.none);
+          expect(decorator.decoration.focusedBorder, shape);
+          final first = key == 'create-channel-name';
+          expect(shape.borderRadius.topLeft.x, first ? 16 : 4);
+          expect(shape.borderRadius.bottomLeft.x, first ? 4 : 16);
+          expect(
+            InputDecorator.containerOf(tester.element(input))!.size.height,
+            height,
+          );
+          final colors = Theme.of(tester.element(input)).colorScheme;
+          expect(
+            decorator.decoration.fillColor!.computeLuminance(),
+            lessThan(colors.surface.computeLuminance()),
+          );
+        }
+      }
       void expectSingleFieldLabels() {
         final nodes = <SemanticsNode>[];
         void collect(SemanticsNode node) {
@@ -5684,9 +5761,24 @@ void main() {
             .onPressed,
         isNull,
       );
-      expect(find.text('To:'), findsOneWidget);
+      expect(find.text(expressiveAndroid ? 'To' : 'To:'), findsOneWidget);
       expect(find.text('Search for people or agents'), findsOneWidget);
       final recipientField = find.byKey(const Key('new-dm-recipient-field'));
+      if (expressiveAndroid) {
+        final outer = tester.widget<InputDecorator>(
+          find
+              .descendant(
+                of: recipientField,
+                matching: find.byType(InputDecorator),
+              )
+              .first,
+        );
+        expect(outer.decoration.labelText, 'To');
+        expect(outer.decoration.filled, isTrue);
+        expect(outer.decoration.focusedBorder!.borderSide, BorderSide.none);
+        expect(outer.isFocused, isTrue);
+        expect(tester.getSize(recipientField).height, 56);
+      }
       final initialRecipientWidth = tester.getSize(recipientField).width;
       expect(tester.getSize(recipientField).height, greaterThanOrEqualTo(48));
       // No directory dump: people are found by name, as with `@`.

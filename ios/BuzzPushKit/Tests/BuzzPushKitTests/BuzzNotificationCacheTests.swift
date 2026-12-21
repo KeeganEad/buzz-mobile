@@ -281,7 +281,7 @@ struct BuzzNotificationCacheTests {
     #expect(try cache.metadata(scope: scope, kind: 0, author: event.pubkey)?.event == event)
   }
 
-  @Test("Bootstrap keeps a session across updates but renews it after removal")
+  @Test("Bootstrap receipts match readable persisted sign-ins across updates and removal")
   func bootstrapSession() throws {
     let root = try directory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -294,13 +294,91 @@ struct BuzzNotificationCacheTests {
         contentsOf: root.appendingPathComponent(BuzzPushPresentationCacheStore.fileName))
       return BuzzPushPresentationCacheSnapshot.decode(data).communities.first?.notificationSessionID
     }
-    try bootstrap.replaceCommunities([community])
+    let receipt = try bootstrap.replaceCommunities([community])
     let first = try #require(try session())
-    try bootstrap.replaceCommunities([community])
+    #expect(receipt[community.id]?.sessionID == first)
+    #expect(try bootstrap.replaceCommunities([community]) == receipt)
     #expect(try session() == first)
-    try bootstrap.replaceCommunities([])
-    try bootstrap.replaceCommunities([community])
-    #expect(try session() != first)
+
+    let tooMany = Array(
+      repeating: community, count: BuzzPushPresentationCacheStore.maximumCommunities + 1)
+    #expect(try bootstrap.replaceCommunities(tooMany).isEmpty)
+    #expect(try session() == first)
+    #expect(try bootstrap.replaceCommunities([community, community]).isEmpty)
+    #expect(try bootstrap.replaceCommunities([]).isEmpty)
+    #expect(try session() == nil)
+
+    let replacement = try bootstrap.replaceCommunities([community])
+    let second = try #require(try session())
+    #expect(second != first)
+    #expect(replacement[community.id]?.sessionID == second)
+    let otherAccount = PushLeaseCommunity(
+      id: community.id, name: community.name, relayUrl: community.relayUrl,
+      pubkey: "another-account", policies: [])
+    let other = try bootstrap.replaceCommunities([otherAccount])
+    #expect(other[community.id]?.sessionID != second)
+    #expect(other[community.id]?.sessionID == (try session()))
+    #expect(other[community.id]?.account == "another-account")
+
+    let unreadable = PushLeaseCommunity(
+      id: community.id,
+      name: String(repeating: "a", count: BuzzPushPresentationCacheStore.maximumSnapshotBytes),
+      relayUrl: community.relayUrl, pubkey: community.pubkey, policies: [])
+    #expect(try bootstrap.replaceCommunities([unreadable]).isEmpty)
+  }
+
+  @Test("Optional name export requires the current readable sign-in and matching key")
+  func verifiedNameAdmissionRequiresCurrentReceipt() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bootstrap = BuzzPushPresentationCacheStore(containerURL: root)
+    let secret = try #require(VerifiedNostrEvent.hexBytes(key))
+    let account = VerifiedNostrEvent.hex(try NostrSchnorr.publicKey(secret: secret))
+    let sibling = PushLeaseCommunity(
+      id: "survivor", name: "Survivor", relayUrl: "wss://survivor.example",
+      pubkey: account, policies: [])
+    let removed = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example",
+      pubkey: account, policies: [])
+    func current(
+      _ scope: BuzzNotificationCacheScope, relayURL: String? = nil, account: String? = nil,
+      receipt: String? = nil, storedKey: String?
+    ) -> BuzzNotificationCacheScope? {
+      BuzzVerifiedNameAdmission.currentScope(
+        containerURL: root, communityID: scope.communityID,
+        relayURL: relayURL ?? scope.relayOrigin, account: account ?? scope.account,
+        notificationSessionID: receipt ?? scope.sessionID, loadPrivateKey: { _ in storedKey })
+    }
+
+    let initial = try bootstrap.replaceCommunities([removed, sibling])
+    let old = try #require(initial[removed.id])
+    let survivor = try #require(initial[sibling.id])
+    #expect(current(old, relayURL: removed.relayUrl, storedKey: key) == old)
+    #expect(current(old, relayURL: sibling.relayUrl, storedKey: key) == nil)
+    #expect(current(old, account: account.uppercased(), storedKey: key) == nil)
+    #expect(current(old, receipt: "legacy-before-first-sync-v1", storedKey: key) == nil)
+    let otherKey = String(repeating: "0", count: 63) + "2"
+    #expect(current(old, storedKey: nil) == nil)
+    #expect(current(old, storedKey: otherKey) == nil)
+
+    // Hold the original receipt through removal, leaving the same key available
+    // even after the snapshot removal. A surviving sign-in is unaffected.
+    let survivors = try bootstrap.replaceCommunities([sibling])
+    #expect(survivors == [sibling.id: survivor])
+    #expect(current(old, storedKey: key) == nil)
+    #expect(current(survivor, storedKey: key) == survivor)
+    let rejoined = try bootstrap.replaceCommunities([removed, sibling])
+    let replacement = try #require(rejoined[removed.id])
+    #expect(replacement.sessionID != old.sessionID)
+    #expect(current(old, storedKey: key) == nil)
+    #expect(current(replacement, storedKey: key) == replacement)
+    #expect(current(survivor, storedKey: key) == survivor)
+
+    _ = try bootstrap.replaceCommunities([removed, removed, sibling])
+    #expect(current(replacement, storedKey: key) == nil)
+    #expect(current(survivor, storedKey: key) == survivor)
+    _ = try bootstrap.replaceCommunities([])
+    #expect(current(survivor, storedKey: key) == nil)
   }
 
   private func signedEvent(

@@ -71,6 +71,10 @@ class _AgentDirectoryMemo {
   List<AgentDirectoryEntry>? agents;
   Map<String, String>? owners;
   List<AgentDirectoryEntry>? ownersOf;
+
+  /// The kind:0 profiles the owner read fetched, by agent, kept with
+  /// [owners].
+  Map<String, NostrEvent>? profiles;
 }
 
 /// One memo per community, so nothing read in one reaches another.
@@ -127,10 +131,29 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
   if (identical(agents, memo.agents)) {
     memo
       ..owners = owners
-      ..ownersOf = agents;
+      ..ownersOf = agents
+      ..profiles = _newestProfiles(events);
   }
   return owners;
 });
+
+Map<String, NostrEvent> _newestProfiles(List<NostrEvent> events) {
+  final newest = <String, NostrEvent>{};
+  for (final event in events) {
+    if (event.kind != 0) continue;
+    final key = event.pubkey.toLowerCase();
+    if ((newest[key]?.createdAt ?? -1) < event.createdAt) newest[key] = event;
+  }
+  return newest;
+}
+
+/// The kind:0 profiles [agentOwnersProvider] last fetched in this
+/// community for the directory's agents, by agent, so a reader that needs
+/// one of them signed doesn't download it again. Empty until that read
+/// ends; reading this never starts it. Unchecked: a reader admits them as
+/// it would its own.
+Map<String, NostrEvent> agentDirectoryProfiles(Ref ref) =>
+    ref.read(_agentDirectoryMemoProvider).profiles ?? const {};
 
 /// The agent directory, or while a reconnect rereads it, the one last read
 /// in this community, so derived names and keys do not empty and refill.
