@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show SocketException;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -40,22 +41,6 @@ MediaImageProvider mediaImageProviderFor(WidgetRef ref, String url) =>
       client: ref.read(mediaHttpClientProvider),
       diskCache: ref.read(mediaDiskCacheProvider),
     );
-
-/// The provider a full-resolution [MediaImage] of [url] and [variant] loads
-/// (no `decodeWidth`, not bound to layout), for following that load, such
-/// as showing its progress.
-MediaImageProvider fullResolutionMediaImageProvider(
-  WidgetRef ref,
-  String url, {
-  MediaVariant? variant,
-}) => MediaImageProvider(
-  url: url,
-  auth: ref.read(mediaGetAuthServiceProvider),
-  client: ref.read(mediaHttpClientProvider),
-  diskCache: ref.read(mediaDiskCacheProvider),
-  variant: variant,
-  fullResolution: true,
-);
 
 /// The providers to try, best first, for [url] drawn at most
 /// [MediaImage.thumbnailMaxPhysicalSize] physical pixels outside a
@@ -132,9 +117,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   final MediaVariant? variant;
 
   /// A load for zooming in, such as a pinch in the viewer, which only the
-  /// original or the requested [variant] serves. Other loads draw at a
-  /// bounded size, so a saved copy of another photo size can stand in while
-  /// the one they asked for loads.
+  /// original serves. Other loads draw at a bounded size, so a saved copy of
+  /// another photo size can stand in while the one they asked for loads.
   /// Part of equality, so a stand-in never reaches a full-resolution load.
   final bool fullResolution;
 
@@ -221,6 +205,14 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   static Iterable<String> get debugCooldownUrls =>
       _cooldownUntil.keys.map((key) => key.$1);
 
+  /// A new zoom gesture can retry a disconnected transfer immediately.
+  /// Leave server errors and Retry-After alone.
+  static void retryDisconnectedPhoto(String url, Object? error) {
+    if (error is http.ClientException || error is SocketException) {
+      _cooldownUntil.remove((url, false));
+    }
+  }
+
   /// Cooldowns follow the URL actually requested, so loads of the same
   /// file share one whichever variant they asked for.
   (String, bool) _cooldownKey(String source) => (source, isThumbnailFallback);
@@ -283,7 +275,6 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
             abandoned.future,
             onFetch: (fetch) => fetched = fetch,
             onBytes: (bytes) => loadedBytes = bytes,
-            onProgress: (event) => completer._reportProgress(event),
           ),
           scale: key.scale,
           debugLabel: url,
@@ -315,7 +306,6 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     Future<void> abandoned, {
     required void Function(_SharedFetch) onFetch,
     required void Function(Uint8List) onBytes,
-    required ValueChanged<ImageChunkEvent> onProgress,
   }) async {
     var wasAbandoned = false;
     try {
@@ -331,17 +321,10 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       );
       fetch.join();
       onFetch(fetch);
-      void reportProgress() {
-        final event = fetch.progress.value;
-        if (event != null) onProgress(event);
-      }
-
-      fetch.progress.addListener(reportProgress);
       var left = false;
       void leave() {
         if (left) return;
         left = true;
-        fetch.progress.removeListener(reportProgress);
         fetch.leave();
       }
 
@@ -450,11 +433,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       if (other != null && other != fetch) return _join(other, fetch);
       _inFlight[key] = fetch;
     }
-    final response = await _fetch(
-      source,
-      fetch.aborted,
-      onProgress: fetch.reportProgress,
-    );
+    final response = await _fetch(source, fetch.aborted);
     fetch.source = source;
     final cache = diskCache;
     if (cache != null) {
@@ -472,9 +451,26 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     String source,
     BoundedResponse response,
   ) async {
-    final key = source != url && await _isOriginal(response) ? url : source;
-    await cache.write(key, response.bytes, immutable: _isContentAddressed(key));
+    final key = (cache, _originalFetchKey);
+    final pending = source == url
+        ? Future<Uint8List?>.value(response.bytes)
+        : _isOriginal(response).then((same) => same ? response.bytes : null);
+    _saving[key] = pending;
+    try {
+      final target = await pending != null ? url : source;
+      await cache.write(
+        target,
+        response.bytes,
+        immutable: _isContentAddressed(target),
+      );
+    } finally {
+      if (identical(_saving[key], pending)) _saving.remove(key);
+    }
   }
+
+  // A zoom can start after the first frame but before hashing and writing
+  // its bytes completes. Share those bytes only for the duration of the save.
+  static final _saving = <(MediaDiskCache, _FetchKey), Future<Uint8List?>>{};
 
   Future<bool> _isOriginal(BoundedResponse response) async {
     final type = response.headers['content-type']?.toLowerCase();
@@ -487,13 +483,10 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// [other]'s bytes, from the download of the original it started first.
   Future<Uint8List> _join(_SharedFetch other, _SharedFetch fetch) async {
     other.join();
-    void forwardProgress() => fetch.progress.value = other.progress.value;
-    other.progress.addListener(forwardProgress);
     var left = false;
     void leave() {
       if (left) return;
       left = true;
-      other.progress.removeListener(forwardProgress);
       other.leave();
     }
 
@@ -518,6 +511,13 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   Future<Uint8List?> _readSaved(String source, _SharedFetch fetch) async {
     final cache = diskCache;
     if (cache == null) return null;
+    if (fullResolution && source == url) {
+      final bytes = await _saving[(cache, _originalFetchKey)];
+      if (bytes != null) {
+        fetch.source = url;
+        return bytes;
+      }
+    }
     final hit = await cache.read(source);
     if (hit == null) return null;
     fetch.source = source;
@@ -589,7 +589,6 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final response = await _fetch(
         url,
         Future.any([fetch.aborted, cache.closed]),
-        onProgress: fetch.reportProgress,
       );
       await _checkDecodes(response.bytes, url);
       await _save(cache, url, response);
@@ -682,11 +681,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// Downloads [source]: [url], or its [variant]. Completing [abort] means
   /// every load waiting for this download was abandoned, so the URL is not
   /// put on cooldown.
-  Future<BoundedResponse> _fetch(
-    String source,
-    Future<void> abort, {
-    _ProgressCallback? onProgress,
-  }) async {
+  Future<BoundedResponse> _fetch(String source, Future<void> abort) async {
     final cooldownKey = _cooldownKey(source);
     final until = _cooldownUntil[cooldownKey];
     if (until != null) {
@@ -698,7 +693,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
     final uri = Uri.parse(source);
     final isVariant = source != url;
-    var response = await _get(uri, abort, cooldownKey, onProgress);
+    var response = await _get(uri, abort, cooldownKey);
     // 503 means the relay is building the variant. Wait briefly, since the
     // original is the large file the variant exists to avoid, but load it
     // after that: the relay builds two at a time, so a screen of new photos
@@ -709,7 +704,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       retry++
     ) {
       await _waitForVariant(uri, response, retry, abort);
-      response = await _get(uri, abort, cooldownKey, onProgress);
+      response = await _get(uri, abort, cooldownKey);
     }
     if (isVariant && response.statusCode == 404) {
       MediaImage._rememberBounded(_missingVariants, source);
@@ -745,7 +740,6 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     Uri uri,
     Future<void> abort,
     (String, bool) cooldownKey,
-    _ProgressCallback? onProgress,
   ) async {
     try {
       return await boundedGet(
@@ -756,7 +750,6 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
         stallTimeout: stallTimeout,
         maxFetchDuration: maxFetchDuration,
         cancel: abort,
-        onProgress: onProgress,
       );
     } catch (error) {
       final wasAbandoned = error is FetchCancelledException;
@@ -827,8 +820,6 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       'MediaImageProvider("$url", variant: ${variant?.name}, '
       'scale: ${scale.toStringAsFixed(1)})';
 }
-
-typedef _ProgressCallback = void Function(int received, int? total);
 
 typedef _FetchKey = (
   String url,

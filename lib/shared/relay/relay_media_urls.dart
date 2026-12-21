@@ -19,8 +19,7 @@ enum MediaVariant {
   /// Timeline images. An animated upload is served as its original.
   medium(1280),
 
-  /// Timeline images too wide for medium, and what the viewer zooms into
-  /// while data saver is on.
+  /// Fitted gallery images on high-density screens.
   large(2560);
 
   const MediaVariant(this.longEdge);
@@ -34,14 +33,10 @@ enum MediaVariant {
   /// The smallest photo variant that covers an image of [aspectRatio]
   /// (width / height) drawn [physicalWidth] device pixels wide, or null when
   /// only the original does. A variant bounds the longer side, so a portrait
-  /// image needs a longer one than its width. Medium when the shape is
-  /// unknown, or when [dataSaver] is on: the data saved beats the softness.
-  static MediaVariant? covering(
-    num physicalWidth,
-    double? aspectRatio, {
-    required bool dataSaver,
-  }) {
-    if (dataSaver || aspectRatio == null) return medium;
+  /// image needs a longer one than its width. Without [aspectRatio] the
+  /// image could be any shape, so only the original surely covers it.
+  static MediaVariant? covering(num physicalWidth, double? aspectRatio) {
+    if (aspectRatio == null) return null;
     final longEdge = physicalWidth / math.min(1, aspectRatio);
     if (longEdge <= medium.longEdge) return medium;
     if (longEdge <= large.longEdge) return large;

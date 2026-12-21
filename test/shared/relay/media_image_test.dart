@@ -235,7 +235,7 @@ void main() {
       expect(
         [
           for (final width in [1, 1280, 1281, 2560, 2561])
-            MediaVariant.covering(width, 4 / 3, dataSaver: false),
+            MediaVariant.covering(width, 4 / 3),
         ],
         [
           MediaVariant.medium,
@@ -249,26 +249,13 @@ void main() {
 
     test('covers a portrait image by its longer side', () {
       // A 1200x4800 upload's medium copy is only 320px wide.
-      expect(
-        MediaVariant.covering(320, 1 / 4, dataSaver: false),
-        MediaVariant.medium,
-      );
-      expect(
-        MediaVariant.covering(630, 1 / 4, dataSaver: false),
-        MediaVariant.large,
-      );
-      expect(MediaVariant.covering(641, 1 / 4, dataSaver: false), isNull);
+      expect(MediaVariant.covering(320, 1 / 4), MediaVariant.medium);
+      expect(MediaVariant.covering(630, 1 / 4), MediaVariant.large);
+      expect(MediaVariant.covering(641, 1 / 4), isNull);
     });
 
-    test('loads medium for an unknown shape and under data saver', () {
-      expect(
-        MediaVariant.covering(100, null, dataSaver: false),
-        MediaVariant.medium,
-      );
-      expect(
-        MediaVariant.covering(2561, 1 / 4, dataSaver: true),
-        MediaVariant.medium,
-      );
+    test('loads the original for an image of unknown shape', () {
+      expect(MediaVariant.covering(100, null), isNull);
     });
   });
 

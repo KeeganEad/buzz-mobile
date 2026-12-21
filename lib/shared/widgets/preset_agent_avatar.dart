@@ -7,7 +7,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
 import '../animated_avatar.dart';
-import '../http/data_saver.dart';
 import 'avatar_image.dart';
 import 'avatar_shape.dart';
 import 'preset_clip_cache.dart';
@@ -80,8 +79,6 @@ class PresetAgentAvatar extends HookConsumerWidget {
     // iOS plays a clip saved by an earlier open from its file. Android's
     // WebView already keeps clips in its HTTP cache.
     final clips = isIos ? ref.watch(presetClipCacheProvider) : null;
-    // Unknown counts as on: the poster shows until the first answer.
-    final dataSaverOn = ref.watch(dataSaverProvider) ?? true;
     final lookup = useMemoized(
       () => videoUrl == null || clips == null ? null : clips.file(videoUrl),
       [videoUrl, clips],
@@ -122,10 +119,6 @@ class PresetAgentAvatar extends HookConsumerWidget {
       artwork = posterImage;
     } else if (isIos && !sourceKnown) {
       artwork = posterImage;
-    } else if (dataSaverOn && (!isIos || clipFile == null)) {
-      // A clip is several megabytes. Under data saver only an iOS clip
-      // that is already saved plays.
-      artwork = posterImage;
     } else if (isIos &&
         fallingBack &&
         !playing &&
@@ -150,11 +143,7 @@ class PresetAgentAvatar extends HookConsumerWidget {
         // A streamed clip is saved only once its first frame is ready, so an
         // avatar scrolled past or hidden before then downloads nothing extra.
         onReady: clipFile == null && saveClip
-            ? () {
-                // Data saver may have come on since the clip started.
-                if (ref.read(dataSaverProvider) ?? true) return;
-                unawaited(clips?.fill(videoUrl));
-              }
+            ? () => unawaited(clips?.fill(videoUrl))
             : null,
         visible: showNativeVideo,
         playing: playing,

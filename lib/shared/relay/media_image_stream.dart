@@ -54,8 +54,6 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
 
   final _listeners = <ImageStreamListener>[];
   var _disposed = false;
-
-  void _reportProgress(ImageChunkEvent event) => reportImageChunkEvent(event);
   VoidCallback? _retryUpgrade;
 
   /// Replaces the smaller stand-in with the requested size once [download]
@@ -225,15 +223,6 @@ class _SharedFetch {
 
   /// Run when a load fails before decoding a frame: removes saved bytes.
   VoidCallback? onFailed;
-
-  /// The download's latest progress, for loads that show it.
-  final progress = ValueNotifier<ImageChunkEvent?>(null);
-
-  void reportProgress(int received, int? total) =>
-      progress.value = ImageChunkEvent(
-        cumulativeBytesLoaded: received,
-        expectedTotalBytes: total,
-      );
 
   /// Runs [onDecoded] or [onFailed] once, by whether a load decoded a frame.
   void settle({required bool decoded}) {
