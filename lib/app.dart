@@ -1,5 +1,6 @@
 import 'features/channels/text_outbox_provider.dart';
 import 'features/activity/activity_provider.dart';
+import 'features/activity/inbox_unread_provider.dart';
 import 'features/channels/bestie_conversation.dart';
 import 'features/channels/quick_send_host.dart';
 import 'features/agents/agents_page.dart';
@@ -29,7 +30,7 @@ import 'features/age_gate/age_signal_provider.dart';
 import 'features/channels/channel.dart';
 import 'features/channels/channel_management_provider.dart';
 import 'features/channels/channels_provider.dart';
-import 'features/channels/unread_badge/unread_badge_provider.dart';
+import 'features/home/catch_up_feed.dart';
 import 'features/home/home_page.dart';
 import 'features/channels/me/me_page.dart';
 import 'features/channels/me/me_unread_provider.dart';
@@ -50,10 +51,10 @@ import 'features/profile/user_status_provider.dart';
 import 'features/profile/profile_edit_page.dart';
 import 'features/profile/profile_text_editor.dart';
 import 'features/settings/settings_page.dart';
-import 'features/settings/theme_picker_page.dart';
 import 'shared/auth/auth.dart';
 import 'shared/deeplink/pending_deep_link_provider.dart';
 import 'shared/emoji/emoji_burst.dart';
+import 'shared/push/verified_names_push_export.dart';
 import 'shared/relay/relay.dart';
 import 'shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
@@ -63,6 +64,7 @@ import 'shared/widgets/buzz_loading_indicator.dart';
 import 'shared/read_state/failed_clear_notice.dart';
 import 'shared/widgets/buzz_toast_host.dart';
 import 'shared/widgets/covered_route_keyboard_insets.dart';
+import 'shared/widgets/profile_workspace.dart';
 
 const _starterChannelNamespace = '3ce33bea-8f09-5f1b-9c85-8a7d2659e6b0';
 
@@ -141,10 +143,9 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
   /// All starter work is fenced to the community and identity that started it.
   /// A partial setup remains recoverable, so a failed operation deliberately
   /// propagates to the invite flow instead of being reported as success. The
-  /// one exception is a starter whose name or id the relay reports as taken
-  /// by a channel the directory shows cannot serve as the starter, or an
-  /// archived channel at the starter's own id: both
-  /// are permanent, so the starter is skipped instead of blocking the join.
+  /// exception is an occupied starter whose holder is archived, is unusable in
+  /// the directory, or cannot be read at all. Skip that optional starter so the
+  /// member can enter the community.
   @override
   Future<String?> ensureStarterChannels() async {
     _ensureScopeCurrent();
@@ -189,17 +190,17 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
             // its duplicate check, and keeps that id, so the starter can never
             // be created there.
             if (archivedAtId) continue;
-            // The relay keeps the id (desktop uses the same one), so a
-            // duplicate with no match in the reload may be an archived
-            // starter whose metadata the reload did not return. Read that id
-            // directly.
+            // A duplicate confirms the relay has reserved the id. If a direct
+            // read of the writer still cannot open it, treat it as private.
+            // When it can be opened, retain the existing recovery for a
+            // settling starter.
             if (!nameTaken && _isDuplicateChannelError(error)) {
               final atId = await _fetchChannel(channelId);
               _ensureScopeCurrent();
-              if (atId != null && atId.isArchived) continue;
+              if (atId == null || atId.isArchived) continue;
             }
-            // A holder not visible yet may still be usable, so keep the setup
-            // recoverable.
+            // A holder missing from the directory may still become usable.
+            // Keep recovery available for the remaining cases.
             rethrow;
           }
           // The relay keeps a channel's id and a listed channel's name, archived
@@ -212,7 +213,15 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
 
       _ensureScopeCurrent();
       if (!channel.isMember) {
-        await _joinChannel(channel.id);
+        try {
+          await _joinChannel(channel.id);
+        } on MembershipRequestPending {
+          // The channel's membership authority decides. Sending the join
+          // again can't help, so setup doesn't wait on it, and doesn't open
+          // a channel the user isn't in yet.
+          _ensureScopeCurrent();
+          continue;
+        }
         _ensureScopeCurrent();
       }
       if (starter.slug == 'welcome-everyone') {
@@ -323,9 +332,11 @@ InviteJoinRecovery buildMobileInviteJoinRecovery(
     },
     fetchChannel: (channelId) async {
       ensureScopeCurrent();
+      // A miss skips the starter for good, so read the writer: a replica can
+      // still lack a public starter that another invitee just created.
       final channel = await ref
           .read(channelsProvider.notifier)
-          .fetchOpenChannel(channelId);
+          .fetchOpenChannel(channelId, strong: true);
       ensureScopeCurrent();
       return channel;
     },
@@ -444,8 +455,12 @@ class App extends HookConsumerWidget {
       ref.listen(presenceProvider, (_, _) {});
       // Activity owns hidden-DM recovery even when Inbox is never opened.
       ref.listen(activityProvider, (_, _) {});
+      // Reconcile local unread overrides when another device reads past them.
+      ref.listen(inboxUnreadProvider, (_, _) {});
       // Preserve initial read seeding even while Solo is hidden.
       ref.listen(meUnreadChannelIdsProvider, (_, _) {});
+      // Lets the notification extension name a sender by verified name.
+      ref.listen(verifiedNamesPushExportProvider, (_, _) {});
     }
 
     // Start listening for buzz:// links immediately (even pre-auth) so a
@@ -455,21 +470,23 @@ class App extends HookConsumerWidget {
     // notification reply, and no later frame may come to rebuild this.
     ref.listen(notificationReplySenderProvider, (_, _) {});
 
-    void applyBadge(UnreadBadge badge) {
-      final count = badge.platformCount;
+    void applyBadge(int? count) {
       if (count != null) AppBadgePlus.updateBadge(count);
     }
 
     useEffect(() {
       if (ageSignalState != AgeSignalState.restricted) {
-        applyBadge(ref.read(unreadBadgeProvider));
+        void syncBadge() => applyBadge(ref.read(attentionBadgeProvider));
+        syncBadge();
+        // A push can change the icon even if the local count is unchanged.
+        return AppLifecycleListener(onResume: syncBadge).dispose;
       } else {
         AppBadgePlus.updateBadge(0);
       }
       return null;
     }, [ageSignalState]);
     if (ageSignalState != AgeSignalState.restricted) {
-      ref.listen<UnreadBadge>(unreadBadgeProvider, (_, next) {
+      ref.listen<int?>(attentionBadgeProvider, (_, next) {
         applyBadge(next);
       });
     }
@@ -511,8 +528,9 @@ class App extends HookConsumerWidget {
                     ? const QuickSendHost()
                     : null,
                 settingsPageBuilder: _buildSettingsPage,
+                presenceSettingsPageBuilder: (_) =>
+                    const _SettingsPageContent(openPresence: true),
                 communityInvitePageBuilder: (_) => const CommunityInvitePage(),
-                communityAppearancePageBuilder: (_) => const ThemePickerPage(),
               ),
             ),
           ),
@@ -574,7 +592,9 @@ class App extends HookConsumerWidget {
                         excluding: pairedCommunity != null,
                         child: AbsorbPointer(
                           absorbing: pairedCommunity != null,
-                          child: child ?? const SizedBox.shrink(),
+                          child: ProfileWorkspace(
+                            child: child ?? const SizedBox.shrink(),
+                          ),
                         ),
                       ),
                       // Cover the navigator while onboarding is removed and the
@@ -607,12 +627,13 @@ class App extends HookConsumerWidget {
 Widget _buildSettingsPage(BuildContext context) => const _SettingsPageContent();
 
 class _SettingsPageContent extends ConsumerWidget {
-  const _SettingsPageContent();
+  const _SettingsPageContent({this.openPresence = false});
+  final bool openPresence;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SettingsPage(
-      profileHeader: const SettingsProfileHeader(),
+      profileHeader: SettingsProfileHeader(openPresence: openPresence),
       profileEditPageBuilder: (_) =>
           const ProfileEditPage(startInPhotoEditor: true),
       onSetStatus: (context) => showSetStatusSheet(

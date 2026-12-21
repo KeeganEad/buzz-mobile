@@ -8,19 +8,9 @@ import '../../activity/inbox_unread_provider.dart';
 import '../channel.dart';
 import '../channels_provider.dart';
 
-/// What the app icon should show. Pending leaves the existing icon alone.
-enum UnreadBadge {
-  pending,
-  clear,
-  unread;
-
-  /// The platform badge value, or null while the unread state is unknown.
-  int? get platformCount => switch (this) {
-    UnreadBadge.pending => null,
-    UnreadBadge.clear => 0,
-    UnreadBadge.unread => 1,
-  };
-}
+/// Provisional unread signal while the exact Summary count loads.
+/// Only used for a dot, never as a numeric platform badge.
+enum UnreadBadge { pending, clear, unread }
 
 /// Activity unread state plus explicit channel and message mark-unread flags.
 final unreadBadgeProvider = Provider<UnreadBadge>((ref) {

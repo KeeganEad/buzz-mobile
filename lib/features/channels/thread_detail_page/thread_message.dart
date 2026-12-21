@@ -80,9 +80,12 @@ class _ThreadMessage extends HookConsumerWidget {
       message.pubkey,
       currentPubkey,
     );
+    final users = ref.read(userCacheProvider.notifier);
     final profile =
         ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
-        ref.read(userCacheProvider.notifier).get(pk);
+        users.get(pk);
+    // A name only a background lookup cached still gets its verified name.
+    if (users.needsSeenTracking(pk)) users.trackSeen([pk]);
     final displayName = watchChannelIdentityLabel(ref, channelId, pk);
     final isAgent =
         ref.watch(agentMentionPubkeysProvider(channelId)).contains(pk) ||
@@ -205,12 +208,14 @@ class _ThreadMessage extends HookConsumerWidget {
                                 onToggle: (emoji) => toggleReaction(
                                   context,
                                   container,
+                                  channelId,
                                   message,
                                   emoji,
                                 ),
                                 showAddButton: isMember && !isArchived,
                                 onAddReaction: addReactionPickerFor(
                                   context: context,
+                                  channelId: channelId,
                                   message: message,
                                 ),
                               ),

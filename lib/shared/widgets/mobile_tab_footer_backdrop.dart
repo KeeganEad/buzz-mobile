@@ -1,10 +1,33 @@
 import 'package:flutter/foundation.dart';
+import 'package:buzz/shared/theme/expressive.dart';
+
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
 
+// The expanded AndroidX HorizontalFloatingToolbar with its adjacent FAB.
+bool get expressiveToolbar => expressiveAndroid;
+
+const floatingRowHeight = mobileTabBarHeight;
+
+Color toolbarSurface(BuildContext context) =>
+    context.theme.brightness == Brightness.dark
+    ? context.buzz.surfacePopover
+    : lightHeaderFill(context) ?? context.buzz.surfaceApp;
+
+Color toolbarSelection(BuildContext context) =>
+    context.theme.brightness == Brightness.dark
+    ? context.buzz.affordanceFloatingSelected
+    : context.buzz.affordanceSelected;
+
 /// Height of the floating mobile tab bar, excluding its bottom clearance.
 const mobileTabBarHeight = 56.0;
+
+/// Width of the three-tab capsule before UIKit adds its outer margins.
+const iosTabBarMaxWidth = 274.0;
+
+/// The tab capsule, gap and circular New button share a centered row.
+const iosTabGroupMaxWidth = iosTabBarMaxWidth + Grid.xs + mobileTabBarHeight;
 
 /// Gap between the floating mobile tab bar and the bottom safe area.
 const mobileTabBarBottomGap = Grid.twelve;
@@ -16,6 +39,7 @@ const mobileTabBarBottomGap = Grid.twelve;
 double mobileTabBarBottom(BuildContext context) {
   final inset = MediaQuery.viewPaddingOf(context).bottom;
   if (defaultTargetPlatform == TargetPlatform.android) {
+    if (expressiveToolbar) return inset + Grid.xs;
     final lifted = inset + Grid.xxs;
     return lifted > mobileTabBarBottomGap ? lifted : mobileTabBarBottomGap;
   }
@@ -27,7 +51,7 @@ double mobileTabBarBottom(BuildContext context) {
 /// Overlays drawn above Home, such as sign-in banners, sit above this so the
 /// bar's controls do not cover them.
 double mobileTabBarTop(BuildContext context) =>
-    mobileTabBarBottom(context) + mobileTabBarHeight;
+    mobileTabBarBottom(context) + floatingRowHeight;
 
 /// Fixed visual height of the shared footer fade behind the floating tab bar.
 double mobileTabFooterBackdropHeight(BuildContext _) => 180;
@@ -39,10 +63,13 @@ double mobileTabFooterBackdropHeight(BuildContext _) => 180;
 LinearGradient mobileTabFooterBackdropGradient(
   BuildContext context, {
   List<double> stops = const [0, 0.18, 0.38, 0.6, 0.8, 1],
-  List<double> opacities = const [0, 0.03, 0.12, 0.34, 0.7, 1],
+  List<double>? opacities,
   Color? tint,
   double tintBlend = 0,
 }) {
+  opacities ??= expressiveAndroid
+      ? const [0, 0.16, 0.58, 0.90, 0.99, 1]
+      : const [0, 0.03, 0.12, 0.34, 0.7, 1];
   assert(stops.length == opacities.length);
   assert(tintBlend >= 0 && tintBlend <= 1);
   final surface = Color.lerp(context.colors.surface, tint, tintBlend)!;
@@ -65,7 +92,7 @@ class MobileTabFooterBackdrop extends StatelessWidget {
   final List<double> stops;
 
   /// Surface-color alpha values paired with [stops].
-  final List<double> opacities;
+  final List<double>? opacities;
 
   /// Optional color blended into the surface before opacity is applied.
   final Color? tint;
@@ -80,10 +107,10 @@ class MobileTabFooterBackdrop extends StatelessWidget {
     super.key,
     required this.height,
     this.stops = const [0, 0.18, 0.38, 0.6, 0.8, 1],
-    this.opacities = const [0, 0.03, 0.12, 0.34, 0.7, 1],
+    this.opacities,
     this.tint,
     this.tintBlend = 0,
-  }) : assert(stops.length == opacities.length),
+  }) : assert(opacities == null || stops.length == opacities.length),
        assert(tintBlend >= 0 && tintBlend <= 1);
 
   @override

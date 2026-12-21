@@ -1,6 +1,120 @@
 part of 'channels_provider_test.dart';
 
 void _threadActivityCases() {
+  testWidgets(
+    'my first reply moves a mention into Activity Threads immediately',
+    (tester) async {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final self = _activityPk;
+      final mention = _signedPost(
+        now - 60,
+        key: _aliceKey,
+        tags: [
+          ['p', self],
+        ],
+      );
+      final root = mention.id;
+      final previous = debugOnRebuildDirtyWidget;
+      var builds = 0;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (element.widget is ActivityPage) builds++;
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previous);
+      final checks = debugRunActivityChecks;
+      debugRunActivityChecks = (run) async => run();
+      addTearDown(() => debugRunActivityChecks = checks);
+      for (final parent in [root, 'b' * 64]) {
+        final session = _FakeRelaySession(
+          memberships: [_membership(_channelA, self)],
+          metadata: [_meta(id: _channelA, name: 'general')],
+          recentMessages: [
+            mention,
+            _signedPost(now, content: 'Newest'),
+          ],
+        );
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              savedPrefsProvider.overrideWithValue(prefs),
+              myPubkeyProvider.overrideWithValue(self),
+              relaySessionProvider.overrideWith(() => session),
+              appLifecycleProvider.overrideWith(_FakeAppLifecycleNotifier.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const ActivityPage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Future<void> choose(String label) async {
+          await tester.tap(find.byKey(const ValueKey('activity-type-menu')));
+          await tester.pumpAndSettle();
+          final option = find.descendant(
+            of: find.byKey(const ValueKey('activity-type-popover')),
+            matching: find.text(label),
+          );
+          await tester.tapAt(tester.getCenter(option));
+          await tester.pumpAndSettle();
+        }
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        );
+        expect(
+          container.read(channelsProvider.notifier).activityFor(_channelA).at,
+          now,
+        );
+        Future<int> reply(String thread, String target) async {
+          builds = 0;
+          session.emitMatching(
+            _signedPost(
+              now - 1,
+              tags: [
+                ['e', thread, '', 'root'],
+                ['e', target, '', 'reply'],
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+          return builds;
+        }
+
+        final row = find.byKey(ValueKey('inbox-row-$root'));
+        expect(await reply('2' * 64, '2' * 64), 0, reason: 'All');
+        await choose('DMs');
+        expect(await reply('3' * 64, '3' * 64), 0, reason: 'DMs');
+        await choose('Mentions');
+        expect(row, findsOneWidget);
+        expect(await reply('4' * 64, '4' * 64), 0, reason: 'unrelated mention');
+        await choose('Threads');
+        expect(row, findsNothing);
+        expect(await reply('5' * 64, '5' * 64), 0, reason: 'unrelated thread');
+        expect(
+          await reply(root, parent),
+          1,
+          reason: 'joined the visible mention',
+        );
+        expect(row, findsOneWidget);
+        await choose('Mentions');
+        expect(row, findsNothing);
+        await choose('Threads');
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        final page = tester.widget<ChannelDetailPage>(
+          find.byType(ChannelDetailPage),
+        );
+        expect(page.initialThreadRootId, root);
+        expect(page.initialMessageId, root);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
   testWidgets('open an unmentioned reply from Activity Threads', (
     tester,
   ) async {
@@ -96,6 +210,18 @@ void _threadActivityCases() {
     await tester.tap(find.text('Threads').last);
     await tester.pumpAndSettle();
     expect(find.text('The thread reply is here'), findsOneWidget);
+    // The viewer started this thread, so its row offers Unfollow.
+    await tester.longPress(find.byKey(ValueKey('inbox-row-$reply')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Unfollow thread'),
+      ),
+      findsOneWidget,
+    );
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey('inbox-row-$reply')));
     await tester.pumpAndSettle();
     // The row carries the reply and its thread into the conversation route.
@@ -454,6 +580,113 @@ void _threadActivityCases() {
     expect(container.read(observedInboxItemsProvider), isEmpty);
     expect(container.read(unreadBadgeProvider), isNot(UnreadBadge.unread));
   });
+
+  test('a failed mention read gives no place to a row the channel list saw '
+      'deleted, and keeps what a complete read would show', () async {
+    const dm = '33333333-3333-4333-8333-333333333333';
+    final base = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 1000;
+    NostrEvent mention(String id, String channel, int at) => NostrEvent(
+      id: id,
+      pubkey: 'alice',
+      createdAt: base + at,
+      kind: 9,
+      tags: [
+        ['h', channel],
+        const ['p', 'me'],
+      ],
+      content: 'Message $id',
+      sig: 'sig',
+    );
+    final people = [
+      for (var i = 0; i < 50; i++)
+        mention('person-${i.toString().padLeft(2, '0')}', _channelA, i),
+    ];
+    final session = _FakeRelaySession(
+      memberships: [
+        _membership(_channelA, 'me'),
+        _membership(dm, 'me', additionalPubkey: 'alice'),
+      ],
+      metadata: [
+        _meta(id: _channelA, name: 'general'),
+        _meta(
+          id: dm,
+          name: 'alice',
+          channelType: 'dm',
+          visibility: 'private',
+          participants: const ['me', 'alice'],
+        ),
+      ],
+      recentMessages: people,
+      enforceHistoryLimits: true,
+    );
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = _buildContainer(
+      session: session,
+      overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        authProvider.overrideWith(_SignedInAuth.new),
+        readStateProvider.overrideWith(_ReadyReadState.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    // The mentions were read, so the channel list holds no unread copies of
+    // them: only the feed shows them.
+    (container.read(readStateProvider.notifier) as _ReadyReadState).read({
+      _channelA: base + 50,
+    });
+    await container.read(channelsProvider.future);
+    await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
+    await container.read(activityProvider.future);
+    expect(container.read(observedActivityItemsProvider), isEmpty);
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    List<String> activityIds() => [
+      for (final row in container.read(inboxItemsProvider))
+        for (final item in row.groupItems) item.id,
+    ];
+    expect(activityIds(), hasLength(50));
+
+    // The channel list sees the newest mention deleted. The feed still holds
+    // it, and the Inbox hides it.
+    session.emit(
+      NostrEvent(
+        id: 'delete',
+        pubkey: 'alice',
+        createdAt: base + 60,
+        kind: EventKind.deletion,
+        tags: const [
+          ['h', _channelA],
+          ['e', 'person-49'],
+        ],
+        content: '',
+        sig: 'sig',
+      ),
+    );
+    await _settle();
+    final complete = [
+      'dm-mention',
+      for (var i = 48; i >= 0; i--) 'person-${i.toString().padLeft(2, '0')}',
+    ];
+
+    // The mention read fails while the DM read loads a newer DM mention.
+    session.recentMessages = [
+      for (final event in people)
+        if (event.id != 'person-49') event,
+      mention('dm-mention', dm, 70),
+    ];
+    session.mentionReadError = StateError('mention read unavailable');
+    final notifier = container.read(activityProvider.notifier);
+    await notifier.refresh();
+    expect(container.read(activityProvider).value!.complete, isFalse);
+    expect(activityIds(), complete);
+
+    // A complete read shows the same rows.
+    session.mentionReadError = null;
+    await notifier.refresh();
+    expect(container.read(activityProvider).value!.complete, isTrue);
+    expect(activityIds(), complete);
+  });
 }
 
 class _SignedInAuth extends AuthNotifier {
@@ -477,4 +710,28 @@ class _ReadyReadState extends ReadStateNotifier {
     contexts: contexts,
     version: state.version + 1,
   );
+}
+
+extension _ActivityDelivery on _FakeRelaySession {
+  void emitMatching(NostrEvent event) {
+    for (final (filter, listener, _) in List.of(_subscriptions.values)) {
+      if (!filter.kinds.contains(event.kind) ||
+          filter.authors?.contains(event.pubkey) == false ||
+          filter.ids?.contains(event.id) == false ||
+          (filter.since != null && event.createdAt < filter.since!) ||
+          (filter.until != null && event.createdAt > filter.until!)) {
+        continue;
+      }
+      if (filter.tags.entries.every(
+        (entry) => event.tags.any(
+          (tag) =>
+              tag.length > 1 &&
+              tag.first == entry.key.replaceFirst('#', '') &&
+              entry.value.contains(tag[1]),
+        ),
+      )) {
+        listener(event);
+      }
+    }
+  }
 }

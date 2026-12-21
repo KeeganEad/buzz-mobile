@@ -535,23 +535,30 @@ void main() {
       );
       expect(fencedLookup.lookups, [welcomeId]);
 
-      // Any other duplicate stays recoverable: nothing at the id, or a
-      // channel there that is not archived, may be a starter still settling.
-      for (final atId in [null, _channel(id: generalId, name: 'general')]) {
-        final settling = starterSetup(
-          channelsOnLoad: (_) => const [],
-          refusalError: duplicateId,
-          atId: atId,
-        );
-        await expectLater(
-          settling.recovery.ensureStarterChannels(),
-          throwsException,
-          reason: '$atId',
-        );
-        expect(settling.created, ['general']);
-        expect(settling.lookups, [generalId]);
-        expect(settling.joined, isEmpty);
-      }
+      // Private starters can occupy both IDs without appearing in the
+      // directory or the direct metadata lookup. The invite can still finish.
+      final privateStarters = starterSetup(
+        channelsOnLoad: (_) => const [],
+        refusalError: duplicateId,
+        refused: const {'general', 'welcome-everyone'},
+      );
+      expect(await privateStarters.recovery.ensureStarterChannels(), isNull);
+      expect(privateStarters.created, ['general', 'welcome-everyone']);
+      expect(privateStarters.lookups, [generalId, welcomeId]);
+      expect(privateStarters.joined, isEmpty);
+
+      final settling = starterSetup(
+        channelsOnLoad: (_) => const [],
+        refusalError: duplicateId,
+        atId: _channel(id: generalId, name: 'general'),
+      );
+      await expectLater(
+        settling.recovery.ensureStarterChannels(),
+        throwsException,
+      );
+      expect(settling.created, ['general']);
+      expect(settling.lookups, [generalId]);
+      expect(settling.joined, isEmpty);
 
       // A taken name whose holder the directory does not show yet stays
       // recoverable: it may be a usable starter another client just created.

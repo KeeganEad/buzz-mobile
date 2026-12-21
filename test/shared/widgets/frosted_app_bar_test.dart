@@ -1,3 +1,5 @@
+import 'package:buzz/shared/theme/expressive.dart';
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:flutter/services.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
@@ -14,6 +16,62 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
+  testWidgets(
+    'Duo cover uses the chat chip while landscape and regular phones stack',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      for (final (size, rail, inline) in [
+        (const Size(466, 678), true, true),
+        (const Size(951, 669), true, false),
+        (const Size(390, 844), false, false),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: DuoToolbarScope(
+                active: true,
+                strip: rail
+                    ? FoldStrip(
+                        side: FoldStripSide.right,
+                        rect: Rect.fromLTWH(
+                          size.width - 80,
+                          0,
+                          80,
+                          size.height,
+                        ),
+                        topClearance: 170,
+                        bottomClearance: 0,
+                        isClearanceEstimated: true,
+                      )
+                    : null,
+                contentInsets: EdgeInsets.only(right: rail ? 80 : 0),
+                child: const FrostedScaffold(
+                  appBar: FrostedAppBar(
+                    nativeTitle: 'Chat',
+                    nativeTitleAvatars: [IosNavigationAction(label: 'Chat')],
+                  ),
+                  body: SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final params =
+            tester
+                    .widget<UiKitView>(find.byType(UiKitView).first)
+                    .creationParams!
+                as Map;
+        expect(params['inlinePortrait'], inline);
+        expect(params['coverPortrait'], inline);
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets('Duo uses native pane treatment while title stays in content', (
     tester,
   ) async {
@@ -361,11 +419,11 @@ void main() {
           ),
         ),
       );
-      final backdrop = tester.element(find.byType(BackdropFilter));
-      expect(tester.getSize(find.byType(BackdropFilter)).height, 128);
+      final backdrop = tester.element(find.byType(NavigationBackdrop));
+      expect(tester.getSize(find.byType(NavigationBackdrop)).height, 128);
       expect(
         find.descendant(
-          of: find.byType(BackdropFilter),
+          of: find.byType(NavigationBackdrop),
           matching: find.text('Conversation'),
         ),
         findsNothing,
@@ -380,7 +438,7 @@ void main() {
         scrolled.value = under;
         tester.view.viewInsets = FakeViewPadding(bottom: under ? 300 : 0);
         await tester.pump();
-        expect(tester.element(find.byType(BackdropFilter)), same(backdrop));
+        expect(tester.element(find.byType(NavigationBackdrop)), same(backdrop));
         expect(
           tester
               .widget<Container>(
@@ -811,7 +869,7 @@ void main() {
     expect(backButton.color, colors.onSurface);
     expect(
       backButton.style?.backgroundColor?.resolve({}),
-      BuzzTokens.light.surfaceApp,
+      expressiveAndroid ? const Color(0xfff5f5f6) : BuzzTokens.light.surfaceApp,
     );
     expect(backButton.style?.shape?.resolve({}), isA<CircleBorder>());
   });

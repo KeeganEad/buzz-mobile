@@ -135,6 +135,8 @@ void main() {
     final malformed = <String, Map<String, Object?>>{
       'rows missing': {},
       'cursor with a slash': {'rows': [], 'next': 'a/b'},
+      'missing marker fields': {'rows': [], 'marker': '.'},
+      'overflowing marker': {'rows': [], 'marker': '1.9223372036854775808'},
       'marker with letters': {'rows': [], 'marker': '1a'},
       'totals missing a kind': {
         'rows': [],

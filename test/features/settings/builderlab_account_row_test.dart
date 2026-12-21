@@ -61,10 +61,8 @@ void main() {
 
   for (final wide in [false, true]) {
     Future<void> openAccount(WidgetTester tester) async {
-      if (wide) {
-        await tester.tap(find.text('Account'));
-        await tester.pumpAndSettle();
-      }
+      await tester.tap(find.text('Identity').first);
+      await tester.pumpAndSettle();
       await tester.ensureVisible(row);
       await tester.tap(row);
       await tester.pumpAndSettle();

@@ -25,6 +25,8 @@ import '../push/push_bridge.dart';
 import '../push/push_lease_revocation_outbox.dart';
 import '../push/push_subscription.dart';
 import '../push/shown_message_store.dart';
+import '../relay/buzz_v1/activity_store.dart'
+    show activityStorageKey, removeOrphanActivityLists;
 import '../relay/media_disk_cache.dart';
 import '../relay/nostr_models.dart';
 import '../relay/relay_session.dart';
@@ -36,8 +38,17 @@ import 'community_storage.dart';
 
 final class CommunityTransitionCoordinator {
   final Map<Object, Future<void> Function()> _callbacks = {};
+  final _beforeActivation = <Future<void> Function()>{};
+  String? _activeId;
   Future<void>? _inFlight;
   Future<void> _operationTail = Future.value();
+
+  /// Runs after storage has selected the destination, before consumers such
+  /// as the relay session can see it. A failed save leaves the old UI intact.
+  void Function() beforeActivation(Future<void> Function() callback) {
+    _beforeActivation.add(callback);
+    return () => _beforeActivation.remove(callback);
+  }
 
   void Function() register(Future<void> Function() callback) {
     final owner = Object();
@@ -387,7 +398,8 @@ Future<void> syncStoredCommunitySnapshot(Ref ref) async {
 }
 
 /// How long an opt-out may stay pending, counted from the tap, before it
-/// fails (docs/mobile-push-suppression.md, rule 29).
+/// fails (rule 29 of the mobile push suppression spec in block/buzz:
+/// https://github.com/block/buzz/blob/main/docs/mobile-push-suppression.md).
 const pushOptOutTimeout = Duration(seconds: 10);
 
 /// Lets the deactivator's own deadline, which knows whether the tombstone was
@@ -618,9 +630,9 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     ]);
   }
 
-  /// Deletes the image caches and saved channel directories of communities no
-  /// longer in the list. A failure, or a write that lands after the delete, is
-  /// swept on the next launch.
+  /// Deletes the image caches, saved channel directories and saved relay
+  /// unread lists of communities no longer in the list. A failure, or a write
+  /// that lands after the delete, is swept on the next launch.
   ///
   /// Sweeps run one at a time, each keeping what the community list holds
   /// when it starts, so an older sweep can never delete a newer community's
@@ -647,6 +659,10 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         };
       }
 
+      await removeOrphanActivityLists(root, () {
+        communities = current() ?? communities;
+        return _activityKeys(communities!);
+      });
       await MediaDiskCache.removeOrphans(root, retained);
     } catch (error, stackTrace) {
       developer.log(
@@ -657,6 +673,13 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       );
     }
   }
+
+  /// The saved relay unread lists [communities] keep.
+  Set<String> _activityKeys(List<Community> communities) => {
+    for (final community in communities)
+      if (_channelSnapshotPubkey(community) case final pubkey?)
+        activityStorageKey(pubkey, community.relayUrl),
+  };
 
   /// Names [community]'s member on reports from now on. The providers that
   /// derive the member from the active community settle a frame later, and a
@@ -1089,13 +1112,23 @@ final activeCommunityProvider = FutureProvider<Community?>((ref) async {
   final storage = ref.read(communityStorageProvider);
   final activeId = await storage.loadActiveId();
 
-  if (communities.isEmpty) return null;
-
   // This projection can outlive the list it captured above. Never persist a
   // fallback here: a newer authentication may already have selected a community
   // absent from that list. Authentication owns durable active-ID repair.
-  return communities.firstWhere(
-    (community) => community.id == activeId,
-    orElse: () => communities.first,
-  );
+  final next = communities.isEmpty
+      ? null
+      : communities.firstWhere(
+          (community) => community.id == activeId,
+          orElse: () => communities.first,
+        );
+  if (ref.mounted) {
+    final transition = ref.read(communityTransitionProvider);
+    // A cold-start share can already have its destination open when the
+    // first community loads. Only retire routes when leaving a community.
+    if (transition._activeId != null && transition._activeId != next?.id) {
+      await Future.wait(transition._beforeActivation.map((close) => close()));
+    }
+    if (ref.mounted) transition._activeId = next?.id;
+  }
+  return next;
 });

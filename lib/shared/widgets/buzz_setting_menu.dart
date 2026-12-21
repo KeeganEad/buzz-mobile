@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
@@ -132,7 +133,9 @@ class BuzzSettingMenu<T> extends StatelessWidget {
           shape: WidgetStatePropertyAll(appPopoverShape(context)),
           backgroundColor: WidgetStatePropertyAll(appPopoverColor(context)),
           shadowColor: WidgetStatePropertyAll(appPopoverShadowColor(context)),
-          elevation: const WidgetStatePropertyAll(appPopoverElevation),
+          elevation: WidgetStatePropertyAll(
+            expressiveAndroid ? 3 : appPopoverElevation,
+          ),
           padding: const WidgetStatePropertyAll(
             EdgeInsets.symmetric(vertical: Grid.half),
           ),

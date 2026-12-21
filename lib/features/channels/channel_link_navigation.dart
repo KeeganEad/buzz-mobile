@@ -72,29 +72,34 @@ Future<Channel?> _resolve(
   final notifier = ref.read(channelsProvider.notifier);
   final messenger = ScaffoldMessenger.of(context);
   final connection = ref.read(relayConfigProvider);
+  final signer = ref.read(myPubkeyProvider);
+  bool sameScope() =>
+      identical(ref.read(relayConfigProvider), connection) &&
+      ref.read(myPubkeyProvider) == signer;
   Channel? channel;
   Object? failure;
   try {
     // A tap can arrive before the first list load finishes. A failed load
     // still leaves the channel's own metadata, so the tap is a real retry,
     // but without the list a channel the user belongs to may be unreadable.
-    if (!ref.read(channelsProvider).hasValue) {
+    channel = notifier.channelForLink(channelId);
+    if (channel == null && ref.read(channelsProvider).asData == null) {
       try {
         await ref.read(channelsProvider.future);
       } catch (error) {
         failure = error;
       }
+      if (!context.mounted || !sameScope()) return null;
+      channel = notifier.channelForLink(channelId);
     }
-    channel =
-        notifier.channelById(channelId) ??
-        await notifier.fetchOpenChannel(channelId);
+    channel ??= await notifier.fetchOpenChannel(channelId);
   } catch (error) {
     failure = error;
   }
   // The tap belongs to the connection and page it was made on: once the user
   // has switched community or moved to another page, it opens nothing.
   if (!context.mounted ||
-      !identical(ref.read(relayConfigProvider), connection) ||
+      !sameScope() ||
       !(ModalRoute.of(context)?.isCurrent ?? true)) {
     return null;
   }

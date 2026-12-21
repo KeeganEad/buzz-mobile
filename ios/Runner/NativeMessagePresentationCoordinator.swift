@@ -66,6 +66,10 @@ final class NativeMessagePresentationCoordinator: NSObject, UIAdaptivePresentati
     controller.onAddReaction = { [weak self] in
       self?.dismiss(["action": "addReaction"])
     }
+    controller.loadEmoji = { [weak self] url in
+      guard let channel = self?.channel else { throw CancellationError() }
+      return try await NativeMediaBytes.load(url, over: channel)
+    }
     controller.onToggle = { [weak self] emoji in
       self?.channel.invokeMethod("toggleReaction", arguments: [
         "requestId": data["requestId"] as? String ?? "", "emoji": emoji,

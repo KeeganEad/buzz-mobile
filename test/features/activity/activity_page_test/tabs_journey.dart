@@ -38,16 +38,12 @@ void _activityTabJourneys(
     expect(find.byKey(const ValueKey('activity-filter-menu')), findsNothing);
     expect(find.text('Anyone'), findsOneWidget);
     expect(find.text('All'), findsOneWidget);
-    expect(find.text('Unread'), findsOneWidget);
+    expect(find.byKey(const ValueKey('activity-unread-filter')), findsNothing);
     expect(find.text('Threads'), findsNothing);
     final typeSize = tester.getSize(
       find.byKey(const ValueKey('activity-type-menu')),
     );
-    for (final key in [
-      'activity-type-menu',
-      'activity-sender-menu',
-      'activity-unread-filter',
-    ]) {
+    for (final key in ['activity-type-menu', 'activity-sender-menu']) {
       final button = find.byKey(ValueKey(key));
       expect(tester.getSize(button).height, typeSize.height);
       expect(
@@ -185,13 +181,7 @@ void _activityTabJourneys(
     await tester.pumpAndSettle();
     expect(sender().label, 'People');
     expect(find.text('Hey check this out'), findsOneWidget);
-    tester
-        .widget<IosGlassNavigationButton>(
-          find.byKey(const ValueKey('activity-unread-filter')),
-        )
-        .onPressed!();
-    await tester.pumpAndSettle();
-    expect(find.text('Hey check this out'), findsOneWidget);
+    expect(find.byKey(const ValueKey('activity-unread-filter')), findsNothing);
     expect(find.text('Deployed the fix'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

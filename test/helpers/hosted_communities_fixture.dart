@@ -64,6 +64,15 @@ class WidgetDiscoveryAccount extends BuilderlabAccountClient {
   }
 
   @override
+  Future<Map<String, dynamic>> currentIdentity({String? signer}) async {
+    fixture.requests.add('/v1/buzz/nostr-identities/current');
+    if (fixture.rejectCurrent) throw AccountFailure.denied;
+    return {
+      'identity': {'pubkey_hex': fixture.bound},
+    };
+  }
+
+  @override
   Future<Map<String, dynamic>> post(
     String path,
     Map<String, dynamic> body, {
@@ -71,12 +80,6 @@ class WidgetDiscoveryAccount extends BuilderlabAccountClient {
     String? signer,
   }) async {
     fixture.requests.add(path);
-    if (path.endsWith('/current')) {
-      if (fixture.rejectCurrent) throw AccountFailure.denied;
-      return {
-        'identity': {'pubkey_hex': fixture.bound},
-      };
-    }
     if (path.endsWith('/known-communities/list')) {
       return {'communities': fixture.rows};
     }

@@ -10,6 +10,7 @@ import 'package:nostr/nostr.dart' as nostr;
 import '../crypto/nip44.dart';
 import '../relay/nostr_models.dart';
 import '../relay/signed_event_relay.dart';
+import '../relay/relay_socket.dart' show RelayEventRejectedException;
 import 'push_bridge.dart';
 import 'push_subscription.dart';
 
@@ -22,6 +23,12 @@ const _installationIdPattern = r'^[0-9a-f]{32}$';
 
 class BuzzPushLeaseDescriptor {
   final String origin;
+  final bool _advertisesEligibility;
+  static final _rejected = Expando<bool>();
+
+  /// A fresh descriptor can negotiate again after a relay upgrade.
+  bool get supportsEligibility =>
+      _advertisesEligibility && _rejected[this] != true;
 
   /// Canonical channel-ID grammar advertised by this relay.
   final String hGrammar;
@@ -42,6 +49,7 @@ class BuzzPushLeaseDescriptor {
 
   const BuzzPushLeaseDescriptor({
     required this.origin,
+    bool advertisesEligibility = false,
     this.hGrammar = 'uuid-v4-lowercase',
     required this.executorKeyId,
     required this.executorPubkey,
@@ -52,7 +60,7 @@ class BuzzPushLeaseDescriptor {
     required this.maxPlaintextLength,
     required this.maxEndpointLength,
     required this.maxStringLength,
-  });
+  }) : _advertisesEligibility = advertisesEligibility;
 
   factory BuzzPushLeaseDescriptor.fromRelayInformation(
     Map<String, dynamic> information,
@@ -201,6 +209,9 @@ class BuzzPushLeaseDescriptor {
     }
 
     return BuzzPushLeaseDescriptor(
+      advertisesEligibility:
+          extensions.contains('buzz-push-lease-v2') &&
+          extensions.contains('buzz-v1-push-eligible'),
       origin: origin,
       hGrammar: hGrammar,
       executorKeyId: currentKey['id'] as String,
@@ -322,6 +333,8 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
   required String memberPubkey,
   required List<BuzzPushSubscription> subscriptions,
   required BuzzPushLeaseSubmit submit,
+  // Only a caller that has already armed both wake readers may opt in.
+  bool eligibilityReady = false,
   DateTime Function() now = DateTime.now,
 }) async {
   validateBuzzPushChannelGrammar(descriptor, subscriptions);
@@ -362,49 +375,73 @@ Future<BuzzPushLeasePublication> publishBuzzDevPushLease({
     throw const FormatException('Endpoint grant is already expired');
   }
 
-  final plaintextMap = <String, dynamic>{
-    'v': 1,
-    'origin': descriptor.origin,
-    'transport': descriptor.transport,
-    'endpoint': grant.endpointGrant,
-    'generation': effectiveLeaseGeneration,
-    'active': true,
-    'subscriptions': [
-      for (final subscription in subscriptions) subscription.toJson(),
-    ],
-  };
-  final plaintext = jsonEncode(plaintextMap);
-  if (utf8.encode(plaintext).length > descriptor.maxPlaintextLength) {
-    throw const FormatException('lease plaintext exceeds the advertised limit');
-  }
-  final conversationKey = getConversationKey(
-    decoded.data,
-    descriptor.executorPubkey,
-  );
-  final content = nip44Encrypt(conversationKey, plaintext);
-  if (utf8.encode(content).length > descriptor.maxContentLength) {
-    throw const FormatException(
-      'lease ciphertext exceeds the advertised limit',
+  Future<BuzzPushLeasePublication> publish(bool aware) async {
+    final plaintextMap = <String, dynamic>{
+      'v': aware ? 2 : 1,
+      if (aware) 'skip_aware': true,
+      'origin': descriptor.origin,
+      'transport': descriptor.transport,
+      'endpoint': grant.endpointGrant,
+      'generation': effectiveLeaseGeneration,
+      'active': true,
+      'subscriptions': [
+        for (final subscription in subscriptions) subscription.toJson(),
+      ],
+    };
+    final plaintext = jsonEncode(plaintextMap);
+    if (utf8.encode(plaintext).length > descriptor.maxPlaintextLength) {
+      throw const FormatException(
+        'lease plaintext exceeds the advertised limit',
+      );
+    }
+    final conversationKey = getConversationKey(
+      decoded.data,
+      descriptor.executorPubkey,
+    );
+    final content = nip44Encrypt(conversationKey, plaintext);
+    if (utf8.encode(content).length > descriptor.maxContentLength) {
+      throw const FormatException(
+        'lease ciphertext exceeds the advertised limit',
+      );
+    }
+    final acknowledged = await submit(
+      kind: buzzPushLeaseKind,
+      content: content,
+      tags: [
+        ['d', effectiveLeaseInstallationId],
+        ['expiration', '$expiration'],
+        ['exec', descriptor.executorKeyId],
+      ],
+      createdAt: nowSeconds,
+    );
+    if (acknowledged.id.isEmpty) {
+      throw StateError('Relay returned an empty event id for the push lease');
+    }
+    return BuzzPushLeasePublication(
+      eventId: acknowledged.id,
+      expiration: expiration,
+      plaintext: plaintext,
     );
   }
-  final acknowledged = await submit(
-    kind: buzzPushLeaseKind,
-    content: content,
-    tags: [
-      ['d', effectiveLeaseInstallationId],
-      ['expiration', '$expiration'],
-      ['exec', descriptor.executorKeyId],
-    ],
-    createdAt: nowSeconds,
-  );
-  if (acknowledged.id.isEmpty) {
-    throw StateError('Relay returned an empty event id for the push lease');
+
+  if (!eligibilityReady || !descriptor.supportsEligibility) {
+    return publish(false);
   }
-  return BuzzPushLeasePublication(
-    eventId: acknowledged.id,
-    expiration: expiration,
-    plaintext: plaintext,
-  );
+  try {
+    return await publish(true);
+  } on RelayEventRejectedException catch (error) {
+    final detail = error.message.replaceFirst(
+      RegExp(r'^Relay rejected event: '),
+      '',
+    );
+    if (detail != 'invalid: unsupported version' &&
+        detail != 'invalid: unknown field' &&
+        detail != 'invalid: unknown field: skip_aware') {
+      rethrow;
+    }
+    BuzzPushLeaseDescriptor._rejected[descriptor] = true;
+    return publish(false);
+  }
 }
 
 Future<BuzzPushLeasePublication> publishBuzzDevPushLeaseThroughRelay({

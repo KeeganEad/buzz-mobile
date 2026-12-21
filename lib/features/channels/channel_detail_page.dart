@@ -1,3 +1,5 @@
+import 'package:buzz/shared/theme/expressive.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
@@ -10,7 +12,7 @@ import 'package:duo_kit/duo_kit.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import 'bestie_transcription_status.dart';
 import '../../shared/widgets/duo_toolbar.dart';
-import 'composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
 import 'landing_highlight.dart';
 import 'message_author_visibility.dart';
 
@@ -26,6 +28,8 @@ import 'huddle_timeline.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/share/share_suggestions.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/native_profile_sheet.dart';
+import '../../shared/widgets/profile_sheet_bottom_inset.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import 'message_footer_layout.dart';
 import 'reply_summary_link.dart';
@@ -106,7 +110,7 @@ import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
 import 'date_formatters.dart';
 import 'day_divider.dart';
-import 'dm_channel_labels.dart';
+import 'conversation_header.dart';
 import 'ephemeral_channel_display.dart';
 import '../../shared/emoji/emoji_picker.dart';
 import 'ime_metrics_settle_observer.dart';
@@ -122,6 +126,7 @@ import 'message_long_press_region.dart';
 import 'message_reply_drag_target.dart';
 import 'message_content.dart';
 import 'message_mention_pill.dart';
+import 'membership_authority_store.dart';
 import 'message_media_avatar.dart';
 import 'message_skeleton_body.dart';
 import '../../shared/read_state/deferred_read_state_update.dart';
@@ -137,7 +142,7 @@ import 'sticky_date_header.dart';
 import 'date_header_scroll_activity.dart';
 import 'thread_detail_page.dart';
 import 'thread_replies_provider.dart';
-import 'open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'reading_marks.dart';
 import 'message_row_cache.dart';
 import 'timeline_message.dart';
@@ -186,11 +191,12 @@ double _conversationHeaderHeight(
 }) => frostedAppBarHeight(
   context,
   titleContentHeight: titleContentHeight,
-  bottomHeight: conversationNavigationBottomPadding(context),
+  bottomHeight: _channelHeaderBottom(context),
   alignWithStatusRegion: true,
 );
 
 class _ResolvedChannelDetailPage extends HookConsumerWidget {
+  final MembershipAuthorityStore openingAuthorities;
   final Channel channel;
 
   /// Uses personal assistant routing for a chat placed in Me.
@@ -212,6 +218,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
 
   const _ResolvedChannelDetailPage({
+    required this.openingAuthorities,
     super.key,
     required this.channel,
     required this.personalChat,
@@ -270,7 +277,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       initial: initialAssistant,
       messages: relayMessagesState.value ?? const [],
     );
-    final detailsAsync = ref.watch(channelDetailsProvider(channel.id));
+    final detailsAsync = ref.watch(
+      channelDetailsProvider((openingAuthorities, channel.id)),
+    );
     final isOrdinaryStream = channel.isStream && !personalChat;
     final listedChannel = _watchListedChannel(
       ref,
@@ -562,12 +571,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isConnectionInProgress &&
         !messagesNotifier.hasLoadedMessages &&
         !timeline.isShowingPreview;
-    final appBarTitleContentHeight =
-        defaultTargetPlatform == TargetPlatform.android
+    final appBarTitleContentHeight = usesPhoneConversationHeader(context)
+        ? phoneChatHeaderHeight
+        : defaultTargetPlatform == TargetPlatform.android
         ? max(
             48.0,
             _scaledTextHeight(context, context.textTheme.titleSmall!) + 8,
           )
+        : isIosDuoCover(context)
+        ? 44.0
         : _twoLineAppBarTitleContentHeight(context) + 64;
 
     // Opening a forum, a DM or a Solo chat reads the whole channel: a forum
@@ -636,15 +648,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       });
     }, [channel.id, readStateReady, openReadActive, openReadTimestamp]);
 
-    final headerMembers = ref.watch(
-      latestChannelMembersProvider(resolvedChannel.id),
-    );
-    final dmHeader = _watchDmHeader(
+    final dmHeader = useConversationHeader(
       ref,
       resolvedChannel,
       currentPubkey,
-      agentPubkeys,
-      soloMembers: headerMembers,
+      agentPubkeys: agentPubkeys,
       personalChat: personalChat,
     );
     // Picker changes rebuild the conversation while its modal route is open.
@@ -684,6 +692,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
 
     Future<void> openChannelDetails() async {
       final shouldClose = await showChannelDetailsPage(
+        openingAuthorities: openingAuthorities,
         context: context,
         channel: resolvedChannel,
         currentPubkey: currentPubkey,
@@ -759,6 +768,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       context,
       ref,
       resolvedChannel: resolvedChannel,
+      isChat: personalChat || resolvedChannel.isDm || resolvedChannel.isSolo,
       stableStreamChrome: stableStreamChrome,
       messageActionBackdropActive: messageActionBackdropActive,
       dmHeader: dmHeader,
@@ -812,6 +822,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     );
 
     return FrostedScaffold(
+      conversationSheet: true,
       yieldHeaderToLandscapeKeyboard: showsComposer || resolvedChannel.isForum,
       extendHeaderUnderRail: true,
       foreground: stickyDateOverlay,

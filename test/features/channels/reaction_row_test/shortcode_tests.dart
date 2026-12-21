@@ -109,11 +109,18 @@ void shortcodeReactionTests() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('the native sheet is told which shortcodes have no image', (
+  testWidgets('the native sheet gets each shortcode image once, from Dart', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    // The media loads reach the app's connectivity listener.
+    const connectivity = MethodChannel(
+      'dev.fluttercommunity.plus/connectivity_status',
+    );
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(connectivity, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(connectivity, null));
     Map<Object?, Object?>? payload;
     final completion = Completer<Map<String, Object?>>();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -132,7 +139,11 @@ void shortcodeReactionTests() {
         null,
       ),
     );
-    final client = MockClient((_) async => http.Response('missing', 404));
+    final client = MockClient(
+      (request) async => request.url.path.contains('approve')
+          ? http.Response.bytes(png, 200)
+          : http.Response('missing', 404),
+    );
     addTearDown(client.close);
     await tester.pumpWidget(
       WidgetHelpers.testable(
@@ -145,20 +156,42 @@ void shortcodeReactionTests() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
     await tester.longPress(find.byKey(const ValueKey('reaction-pill-:ghost:')));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    final sent = {
-      for (final reaction in payload!['reactions'] as List)
+    Map<Object?, Map<Object?, Object?>> rows(Map<Object?, Object?> payload) => {
+      for (final reaction in payload['reactions'] as List)
         (reaction as Map)['emoji']: reaction,
     };
-    expect(sent[':approve:']!['url'], approveUrl);
-    expect(sent[':approve:']!['isShortcode'], isTrue);
-    expect(sent[':ghost:']!.containsKey('url'), isFalse);
-    expect(sent[':ghost:']!['isShortcode'], isTrue);
-    expect(sent[_fire]!.containsKey('url'), isFalse);
+    // A custom emoji's row names the image the sheet asks Flutter for, and a
+    // tagless shortcode has none.
+    final sent = rows(payload!);
+    for (final shortcode in [':approve:', ':broken:', ':ghost:']) {
+      expect(sent[shortcode]!.containsKey('url'), isFalse);
+      expect(sent[shortcode]!['isShortcode'], isTrue);
+    }
+    expect(sent[':approve:']!['imageKey'], approveUrl);
+    expect(sent[':broken:']!['imageKey'], brokenUrl);
+    expect(sent[':ghost:']!.containsKey('imageKey'), isFalse);
+    expect(sent[_fire]!.containsKey('imageKey'), isFalse);
     expect(sent[_fire]!.containsKey('isShortcode'), isFalse);
+
+    // Swift asks for each image's bytes; one that can't load fails, and the
+    // sheet shows its placeholder.
+    await tester.runAsync(() async {
+      expect(
+        await _sendSheetCall(tester, 'mediaBytes', {
+          'id': 1,
+          'url': approveUrl,
+        }),
+        png,
+      );
+      await expectLater(
+        _sendSheetCall(tester, 'mediaBytes', {'id': 2, 'url': brokenUrl}),
+        throwsA(isA<PlatformException>()),
+      );
+    });
     completion.complete(<String, Object?>{});
     await tester.pumpAndSettle();
     debugDefaultTargetPlatformOverride = null;

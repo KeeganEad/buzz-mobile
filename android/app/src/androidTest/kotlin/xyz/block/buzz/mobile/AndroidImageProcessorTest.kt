@@ -21,6 +21,16 @@ class AndroidImageProcessorTest {
     }
 
     @Test
+    fun oversizedHeicFitsTheRelayPixelLimitWithoutCropping() {
+        val photo = assertNotNull(AndroidImageProcessor.decodeSrgbBitmap(fixtureBytes("large.heic")))
+        val jpeg = assertNotNull(AndroidImageProcessor.encodeAndScrub(photo, Bitmap.CompressFormat.JPEG))
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+        assertTrue(bounds.outWidth.toLong() * bounds.outHeight in 24_980_000L..25_000_000L)
+        assertEquals(1.2, bounds.outWidth.toDouble() / bounds.outHeight, 0.001)
+    }
+
+    @Test
     fun transparentPngPixelsSurviveSrgbProcessing() {
         val sourceBytes = fixtureBytes("bitmap-srgb.png")
         val source = assertNotNull(BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size))

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:async';
 import 'dart:collection';
 
@@ -21,6 +22,7 @@ import '../emoji/emoji_search.dart';
 import '../emoji/native_emoji_glyph.dart';
 import '../relay/relay.dart';
 import '../relay/gif_capability.dart';
+import '../relay/native_media_bytes.dart';
 import '../theme/theme.dart';
 import '../widgets/buzz_sheet_header.dart';
 import '../widgets/modal_presentation.dart';

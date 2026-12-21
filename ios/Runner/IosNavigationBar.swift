@@ -121,6 +121,43 @@ final class NavigationRefreshBar: UIView {
 }
 
 
+extension UIView {
+  @discardableResult
+  func reportPortraitHeader(to channel: FlutterMethodChannel, previous: inout [CGFloat]?) -> CGRect? {
+    guard let window else { return nil }
+    let row = duoPortraitHeader(in: window)
+    let values: [CGFloat] = [window.bounds.width, window.bounds.height,
+                             row?.minX ?? 0, row?.minY ?? 0, row?.width ?? 0, row?.height ?? 0]
+    if previous != values {
+      previous = values
+      DispatchQueue.main.async { [weak channel] in
+        channel?.invokeMethod("portraitHeaderGeometry", arguments: values)
+      }
+    }
+    return row
+  }
+
+  func reportRailGeometry(to channel: FlutterMethodChannel) {
+    #if canImport(UIKit, _version: 9127.0.85)
+    guard #available(iOS 27.1, *), let window else { return }
+    guard let rail = window.buzzRailGeometry else { return }
+    let division = window.reservedRegions(kind: .division)
+      .first { $0.isActive && $0.frame.height >= window.bounds.height - 1
+        && $0.frame.minX > 0 && $0.frame.maxX < window.bounds.width }
+    let fold: Any = division.map { region -> Any in
+      [region.frame.minX, region.frame.minY, region.frame.width, region.frame.height]
+    } ?? NSNull()
+    let values: [String: Any] = ["bookDivision": fold, "centerX": rail.center,
+                               "topClearance": rail.top as Any? ?? NSNull(),
+                               "windowWidth": window.bounds.width,
+                               "windowHeight": window.bounds.height]
+    DispatchQueue.main.async {
+      channel.invokeMethod("railGeometry", arguments: values)
+    }
+    #endif
+  }
+}
+
 private final class NavigationClipView: UIView {
   var onLayout: (() -> Void)?
   override func didMoveToWindow() {
@@ -213,6 +250,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
   private var reportedAvatarFrame: CGRect?
   private var flutterSafeTop: CGFloat = 0
   private var reportedPortraitHeader: [CGFloat]?
+  private var coverPortrait = false
   private var inlinePortrait = false
   private var portraitLayout = 0
   private var reportedPortraitSlot: CGRect?
@@ -287,18 +325,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
 
   private func layout() {
     // Publish window geometry even when the first route uses a large title.
-    let windowHeader = duoPortraitHeader(in: container.window)
-    if let window = container.window {
-      let values: [CGFloat] = [window.bounds.width, window.bounds.height,
-                    windowHeader?.minX ?? 0, windowHeader?.minY ?? 0,
-                    windowHeader?.width ?? 0, windowHeader?.height ?? 0]
-      if reportedPortraitHeader != values {
-        reportedPortraitHeader = values
-        DispatchQueue.main.async { [weak self] in
-          self?.channel.invokeMethod("portraitHeaderGeometry", arguments: values)
-        }
-      }
-    }
+    let windowHeader = container.reportPortraitHeader(to: channel, previous: &reportedPortraitHeader)
     let portraitHeader = floatingTitle == nil && !backdropOnly ? nil : windowHeader
 
     if standaloneLargeTitle, let scroll = standaloneSurface as? UIScrollView,
@@ -312,7 +339,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       return
     }
     if standaloneControl {
-      reportRailGeometry()
+      container.reportRailGeometry(to: channel)
       if let surface = standaloneSurface {
         let size = surface.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         surface.frame = CGRect(x: (container.bounds.width - size.width) / 2,
@@ -446,14 +473,20 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       let trailing = headerTrailing ?? content.navigationItem.rightBarButtonItems?.first?.customView
       let leadingFrame = leading.map { $0.convert($0.bounds, to: container) }
       let trailingFrame = trailing.map { $0.convert($0.bounds, to: container) }
-      let inlineLeft = (leadingFrame?.maxX ?? 64) + 16
-      let inlineRight = (trailingFrame?.minX ?? (row?.maxX ?? container.bounds.width) - 64) - 16
+      // On the cover, Back and actions live in the side rail. Use the
+      // inset chat edges in place of the portrait row's control frames.
+      let inlineLeft = (leadingFrame?.maxX ?? (coverPortrait ? titleInsetLeft : 64)) + 16
+      let trailingEdge = coverPortrait ? container.bounds.width - titleInsetRight
+        : (row?.maxX ?? container.bounds.width) - 64
+      let inlineRight = (trailingFrame?.minX ?? trailingEdge) - 16
       let available = inlinePortrait ? max(0, inlineRight - inlineLeft) : max(0, titleWidth - 48)
       let width = min(title.intrinsicContentSize.width, min(available, titleMaxWidth ?? available))
       let inlineCenterY = leadingFrame?.midY ?? trailingFrame?.midY
         ?? row?.midY ?? navigation.navigationBar.frame.midY
+      let titleY = coverPortrait ? container.bounds.midY - 22 :
+        (inlinePortrait ? inlineCenterY - 22 : flutterSafeTop + portraitTopPadding + 56 - floatingTitleLift)
       title.frame = CGRect(x: inlinePortrait ? inlineLeft : center - width / 2,
-                           y: inlinePortrait ? inlineCenterY - 22 : flutterSafeTop + portraitTopPadding + 56 - floatingTitleLift,
+                           y: titleY,
                            width: width, height: 44)
       // This overlay is outside UINavigationBar, which normally lays out the
       // effect content after constraining its title. Apply that pass here too.
@@ -474,49 +507,6 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       }
     }
     reportAvatarBounds()
-  }
-
-  private func reportRailGeometry() {
-    #if canImport(UIKit, _version: 9127.0.85)
-    guard #available(iOS 27.1, *), let window = container.window else { return }
-    let inset = window.safeAreaInsets
-    let right = inset.right > 0 && inset.left == 0
-    let left = inset.left > 0 && inset.right == 0
-    guard inset.top == 0, right || left else { return }
-    let strip = CGRect(x: right ? window.bounds.width - inset.right : 0,
-                       y: 0, width: right ? inset.right : inset.left,
-                       height: window.bounds.height)
-    // Reserved-region frames include interactive margins. Remove those
-    // before finding the hardware axis; the safe-area strip is asymmetric.
-    let regions = window.reservedRegions(kind: .occlusion)
-      .filter { $0.isActive && $0.frame.intersects(strip) && $0.frame.midY < window.bounds.midY }
-      .sorted { $0.frame.minY < $1.frame.minY }
-    // Some hosts don't expose occlusions. The full safe-area inset includes
-    // content clearance; use UIKit's outer layout margin for the control,
-    // rather than centering it in that asymmetric inset.
-    guard let root = window.rootViewController else { return }
-    // Read the unobstructed edge: the strip-side margin has already been
-    // expanded to the safe area, while Flutter's controller reports a zero
-    // systemMinimumLayoutMargins despite its view's actual UIKit margins.
-    let margins = root.view.layoutMargins
-    let outerMargin = right ? margins.left : margins.right
-    let marginCenter = right ? window.bounds.width - outerMargin - 28 : outerMargin + 28
-    let center = regions.first.map { $0.frame.inset(by: $0.margins).midX } ?? marginCenter
-    guard strip.contains(CGPoint(x: center, y: strip.midY)) else { return }
-    let division = window.reservedRegions(kind: .division)
-      .first { $0.isActive && $0.frame.height >= window.bounds.height - 1
-        && $0.frame.minX > 0 && $0.frame.maxX < window.bounds.width }
-    let fold: Any = division.map { region -> Any in
-      [region.frame.minX, region.frame.minY, region.frame.width, region.frame.height]
-    } ?? NSNull()
-    let values: [String: Any] = ["bookDivision": fold, "centerX": center,
-                               "topClearance": regions.map { $0.frame.maxY }.max() as Any? ?? NSNull(),
-                               "windowWidth": window.bounds.width,
-                               "windowHeight": window.bounds.height]
-    DispatchQueue.main.async { [weak self] in
-      self?.channel.invokeMethod("railGeometry", arguments: values)
-    }
-    #endif
   }
 
   private func reportAvatarBounds() {
@@ -560,6 +550,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     standaloneSurface = nil
     horizontalControls = args["horizontalControls"] as? Bool == true
     portraitLayout = args["portraitLayout"] as? Int ?? 0
+    coverPortrait = args["coverPortrait"] as? Bool == true
     inlinePortrait = args["inlinePortrait"] as? Bool == true
     centerTitleInPane = args["centerTitleInPane"] as? Bool == true
     portraitTopPadding = CGFloat((args["portraitTopPadding"] as? NSNumber)?.doubleValue ?? 0)
@@ -864,6 +855,10 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     measuredCategory = category
     var metrics: [String: Any] = ["compactHeight": compact]
     if large { metrics["expandedHeight"] = expandedBarHeight }
+    // Whether UIKit can draw a soft scroll edge at all. Before iOS 26 Flutter
+    // fades content under see-through headers itself. Per-OS, not per-bar:
+    // every bar shares the metrics Flutter receives.
+    if #available(iOS 26.0, *) { metrics["systemScrollEdge"] = true }
     self.metrics = metrics
     // The first measurement may reveal a zero-height Duo control row.
     // Reconcile its reserved title space on the next native layout pass.
@@ -973,7 +968,9 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
   }
 
   private func makeControlGroup(_ actions: [[String: Any]]) -> UIBarButtonItem {
-    if actions.count == 1 && !standaloneControl {
+    // Horizontal headers mount only the custom view, so even a single
+    // text action needs a button outside the standard navigation bar.
+    if actions.count == 1 && !standaloneControl && !horizontalControls {
       let item = makeItem(actions[0])
       // Let UIKit retain its navigation typography and sizing for text actions
       // such as Edit/Done, rather than inheriting UIButton's default styling.
@@ -1157,3 +1154,37 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     navigation.removeFromParent()
   }
 }
+
+#if canImport(UIKit, _version: 9127.0.85)
+@available(iOS 27.1, *)
+extension UIWindow {
+  var buzzRailGeometry: (center: CGFloat, top: CGFloat?)? {
+    let window = self
+    let inset = window.safeAreaInsets
+    let right = inset.right > 0 && inset.left == 0
+    let left = inset.left > 0 && inset.right == 0
+    guard inset.top == 0, right || left else { return nil }
+    let strip = CGRect(x: right ? window.bounds.width - inset.right : 0,
+                       y: 0, width: right ? inset.right : inset.left,
+                       height: window.bounds.height)
+    // Reserved-region frames include interactive margins. Remove those
+    // before finding the hardware axis; the safe-area strip is asymmetric.
+    let regions = window.reservedRegions(kind: .occlusion)
+      .filter { $0.isActive && $0.frame.intersects(strip) && $0.frame.midY < window.bounds.midY }
+      .sorted { $0.frame.minY < $1.frame.minY }
+    // Some hosts don't expose occlusions. The full safe-area inset includes
+    // content clearance; use UIKit's outer layout margin for the control,
+    // rather than centering it in that asymmetric inset.
+    guard let root = window.rootViewController else { return nil }
+    // Read the unobstructed edge: the strip-side margin has already been
+    // expanded to the safe area, while Flutter's controller reports a zero
+    // systemMinimumLayoutMargins despite its view's actual UIKit margins.
+    let margins = root.view.layoutMargins
+    let outerMargin = right ? margins.left : margins.right
+    let marginCenter = right ? window.bounds.width - outerMargin - 28 : outerMargin + 28
+    let center = regions.first.map { $0.frame.inset(by: $0.margins).midX } ?? marginCenter
+    guard strip.contains(CGPoint(x: center, y: strip.midY)) else { return nil }
+    return (center, regions.map { $0.frame.maxY }.max())
+  }
+}
+#endif

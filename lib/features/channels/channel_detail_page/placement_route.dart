@@ -6,6 +6,7 @@ enum ChannelRoutePlacement { lookup, ordinary, solo, unresolved }
 /// Resolves Solo placement at the destination, including Activity/deep links.
 class ChannelDetailPage extends HookConsumerWidget {
   final Channel channel;
+  final MembershipAuthorityStore? openingAuthorities;
   final bool personalChat;
 
   /// Caller identity; known Solo organization always takes precedence.
@@ -23,6 +24,7 @@ class ChannelDetailPage extends HookConsumerWidget {
   const ChannelDetailPage({
     super.key,
     required this.channel,
+    this.openingAuthorities,
     this.personalChat = false,
     this.placement = ChannelRoutePlacement.lookup,
     this.initialAssistant,
@@ -35,7 +37,17 @@ class ChannelDetailPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final details = ref.watch(channelDetailsProvider(channel.id)).value;
+    // Directly constructed pages also bind once. A root route may survive
+    // a community switch and must never seed the replacement store.
+    final authorities = useMemoized(() {
+      if (openingAuthorities != null) return openingAuthorities!;
+      final store = ref.read(membershipAuthorityStoreProvider);
+      store.acceptChannel(channel);
+      return store;
+    }, [openingAuthorities, channel.id]);
+    final details = ref
+        .watch(channelDetailsProvider((authorities, channel.id)))
+        .value;
     final current = details == null ? channel : channel.mergeDetails(details);
     // A forum reply opened from Home shows the post's thread, not the channel.
     final forumThread =
@@ -98,6 +110,7 @@ class ChannelDetailPage extends HookConsumerWidget {
       child: _ResolvedChannelDetailPage(
         key: ValueKey((channel.id, placed)),
         channel: current,
+        openingAuthorities: authorities,
         personalChat: placed,
         welcomeAgent: current.isDm
             ? ref.watch(bestieWelcomeProvider(channel.id))

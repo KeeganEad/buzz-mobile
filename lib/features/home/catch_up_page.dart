@@ -1,8 +1,13 @@
+import '../../shared/widgets/magnetic_stack.dart';
+import 'package:buzz/shared/widgets/profile_workspace.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
+
 import 'dart:async';
 
 import 'package:duo_kit/duo_kit.dart';
 
+import '../../shared/theme/expressive.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/pause_when_hidden.dart';
@@ -31,11 +36,11 @@ import '../../shared/channels/thread_events.dart';
 
 import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart';
+import '../../shared/widgets/inbox_read_swipe.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../shared/widgets/ios_message_create_button.dart';
 
@@ -45,9 +50,10 @@ import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
 
 import '../../shared/widgets/android_expanding_menu_button.dart';
 import '../../shared/community/community_avatar.dart';
-import '../profile/profile_provider.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
+import '../../shared/widgets/pinned_activity_controls.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/animated_avatar.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/preset_agent_avatar.dart';
@@ -60,6 +66,7 @@ import '../channels/open_conversation.dart';
 import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
+import 'rolling_count.dart';
 import '../channels/date_formatters.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/profile/user_profile.dart';
@@ -69,11 +76,13 @@ import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 
+part 'catch_up_page/held_position.dart';
 part 'catch_up_page/cards.dart';
 part 'catch_up_page/feed_card.dart';
 part 'catch_up_page/channel_unreads.dart';
 part 'catch_up_page/unread_thread_exchange.dart';
 part 'catch_up_page/motion.dart';
+part 'catch_up_page/swipe_gap.dart';
 
 final _recapSpacing = TextStyle(
   letterSpacing: messageBodyTextStyle.letterSpacing,
@@ -125,6 +134,8 @@ class CatchUpPage extends HookConsumerWidget {
     this.communityActions = const [],
     this.creationActions = const [],
     this.headerActions = const [],
+    this.segmentControl,
+    this.showAllActivity,
     this.mayOpenMenu,
     this.tabReselection,
   });
@@ -144,6 +155,8 @@ class CatchUpPage extends HookConsumerWidget {
   creationActions;
 
   /// Global header controls drawn before New, such as Search.
+  final Widget? segmentControl;
+  final VoidCallback? showAllActivity;
   final List<Widget> headerActions;
 
   /// Asked before an Android header menu opens over the page.
@@ -156,18 +169,6 @@ class CatchUpPage extends HookConsumerWidget {
       visible: visible && TickerMode.valuesOf(context).enabled,
     );
     final viewer = ref.watch(myPubkeyProvider);
-    final viewerName = ref.watch(
-      userCacheProvider.select((profiles) => profiles[viewer]?.displayName),
-    );
-    final profile = ref.watch(profileProvider);
-    final liveProfile = profile.asData;
-    final name =
-        (liveProfile == null ? viewerName : liveProfile.value?.displayName)
-            ?.trim() ??
-        '';
-    final greeting = name.isEmpty
-        ? 'Hey'
-        : 'Hey, ${name.split(RegExp(r'\s+')).first}';
     // While hidden, hold what Home last showed instead of rebuilding for
     // each post that arrives, and catch up when it shows again.
     final (digest, total, ready, incomplete, cached) = _useWhileVisible(
@@ -198,7 +199,7 @@ class CatchUpPage extends HookConsumerWidget {
         !incomplete &&
         !cached &&
         (settledScope.value != scope || digest.isEmpty);
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final reducedMotion = reduceMotionOf(context);
     final reveal = useAnimationController(
       duration: _feedRevealDuration,
       initialValue: feedPending ? 0 : 1,
@@ -260,57 +261,13 @@ class CatchUpPage extends HookConsumerWidget {
     if (displayed.isNotEmpty) hasShownCards.value = true;
     final headline = caughtUp
         ? _caughtUpHeadline
-        : 'You have $total ${total == 1 ? 'update' : 'updates'}.';
-    final rowTitleStyle = messageBodyTextStyle.copyWith(
-      fontSize: 16,
-      height: 1.5,
-      fontWeight: FontWeight.w400,
-      color: context.colors.onSurface,
-    );
+        : '$total ${total == 1 ? 'update' : 'updates'}.';
     final sections = <String, List<_FeedRow>>{};
     for (final item in displayed) {
       (sections[item.section] ??= []).add(item);
     }
-    final ordered = sections.values.expand((items) => items).toList();
-    final cardKeys = useMemoized(() => <String, GlobalKey>{});
+    final ordered = sections.values.expand((rows) => rows).toList();
     final ids = digest.map((item) => item.id).toSet();
-    cardKeys.removeWhere((id, _) => !ids.contains(id));
-    for (final id in ids) {
-      cardKeys.putIfAbsent(id, GlobalKey.new);
-    }
-    final jumpGeneration = useRef(0);
-    Future<void> jumpToSection(List<_FeedRow> items) async {
-      final generation = ++jumpGeneration.value;
-      final id = items.first.id;
-      double? lastOffset;
-      while (context.mounted && generation == jumpGeneration.value) {
-        final target = cardKeys[id]?.currentContext;
-        if (target == null || !target.mounted) return;
-        final box = target.findRenderObject();
-        if (box is! RenderBox || !box.attached || !box.hasSize) return;
-        final viewport = RenderAbstractViewport.of(box);
-        final position = Scrollable.of(target).position;
-        final goal = viewport
-            .getOffsetToReveal(box, .18)
-            .offset
-            .clamp(position.minScrollExtent, position.maxScrollExtent);
-        if ((goal - position.pixels).abs() < 1 ||
-            lastOffset == position.pixels) {
-          return;
-        }
-        lastOffset = position.pixels;
-        await Scrollable.ensureVisible(
-          target,
-          alignment: .18,
-          duration: reducedMotion
-              ? Duration.zero
-              : const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
-        );
-        await WidgetsBinding.instance.endOfFrame;
-      }
-    }
-
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final colors = _catchUpColors(theme);
@@ -319,8 +276,7 @@ class CatchUpPage extends HookConsumerWidget {
     final feedKey = useMemoized(GlobalKey.new);
     final fold = FoldGeometry.of(context);
     final strip = DuoToolbarScope.maybeStripOf(context) ?? fold.strip;
-    final window =
-        View.of(context).physicalSize / View.of(context).devicePixelRatio;
+    final window = ProfileWorkspace.windowSizeOf(context);
     final cover =
         defaultTargetPlatform == TargetPlatform.iOS &&
         strip != null &&
@@ -341,7 +297,7 @@ class CatchUpPage extends HookConsumerWidget {
         ? (camera?.top ?? 29.3)
         : frostedAppBarHeight(context);
     final heading = _catchUpHeading(context);
-    final summaryLabel = rowTitleStyle.copyWith(fontWeight: FontWeight.w500);
+    final updateStyle = heading.copyWith(fontSize: 32);
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),
     );
@@ -351,8 +307,38 @@ class CatchUpPage extends HookConsumerWidget {
       ref.watch(relayConfigProvider).baseUrl,
     ]);
     cards.removeWhere((id, _) => !ids.contains(id));
+    // A swiped card that leaves hands its height to the card below it, which
+    // closes the space instead of jumping up. The feed owns the one animation,
+    // so it survives a row being disposed or changing slots.
+    final swiped = useRef<_SwipedCard?>(null);
+    final shownOrder = useRef(const <String>[]);
+    final gap = useRef<_SwipeGap?>(null);
+    final closing = useAnimationController(
+      duration: const Duration(milliseconds: 220),
+      initialValue: 1,
+    );
+    final order = [for (final row in ordered) row.id];
+    if (swiped.value case final left?) {
+      swiped.value = null;
+      final was = shownOrder.value;
+      final at = was.indexOf(left.id);
+      // Only when that card alone left: a card that stays, or one replaced
+      // under a new id, still fills its slot.
+      if (at >= 0 &&
+          at < was.length - 1 &&
+          left.height > 0 &&
+          !reduceMotionOf(context) &&
+          listEquals(order, [...was]..removeAt(at))) {
+        final opened = _SwipeGap(below: was[at + 1], height: left.height);
+        gap.value = opened;
+        closing.value = 0;
+        closing.forward().whenCompleteOrCancel(() {
+          if (identical(gap.value, opened)) gap.value = null;
+        });
+      }
+    }
+    shownOrder.value = order;
     Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
-      final anchor = cardKeys[row.id]!;
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
         initial: null,
@@ -367,14 +353,29 @@ class CatchUpPage extends HookConsumerWidget {
         builder: (item) => _FeedCard(
           key: ValueKey(('card-body', row.id)),
           item: item,
-          anchor: anchor,
           strokeColor: theme.brightness == Brightness.dark
               ? colors.card
               : context.colors.surface,
           cardColor: colors.card,
+          onSwipedRead: (height) {
+            // Good for the feed update this read causes, and no later one.
+            final pending = _SwipedCard(id: row.id, height: height);
+            swiped.value = pending;
+            SchedulerBinding.instance
+              ..addPostFrameCallback((_) {
+                if (identical(swiped.value, pending)) swiped.value = null;
+              })
+              ..ensureVisualUpdate();
+          },
         ),
       );
     });
+    Widget slot(_FeedRow row) => _SwipeGapAbove(
+      key: ValueKey(('slot', row.id)),
+      gap: gap.value?.below == row.id ? gap.value : null,
+      closing: closing,
+      child: buildCard(row),
+    );
     // Each card already contributes Grid.half below its painted edge.
     final feedBottomPadding = tabBarTopInset == null
         ? 190.0
@@ -440,6 +441,7 @@ class CatchUpPage extends HookConsumerWidget {
     final pushed = route?.isFirst == false;
     final messageMenuOpen = isMessageActionsSheetOpen(route);
     final sharedHeader = defaultTargetPlatform == TargetPlatform.iOS && !pushed;
+    final headerFill = expressiveAndroid && !dark ? colors.card : null;
     final Widget communityMenu = sharedHeader
         ? IosMessageCreateButton(
             key: communityAvatarKey,
@@ -457,9 +459,13 @@ class CatchUpPage extends HookConsumerWidget {
         : AndroidExpandingMenuButton(
             key: communityAvatarKey,
             label: 'Community menu',
+            backgroundColor: headerFill,
             width: androidNavigationActionSize,
             height: androidNavigationActionSize,
             actions: communityActions,
+            dividerBefore: expressiveAndroid && communityActions.length > 1
+                ? const {1}
+                : const {},
             mayOpen: mayOpenMenu,
             trigger: CommunityAvatar(
               name: communityName,
@@ -467,92 +473,137 @@ class CatchUpPage extends HookConsumerWidget {
               size: buzzNavigationAvatarSize,
             ),
           );
-    Widget summaryScaffold(Widget body) => FrostedScaffold(
-      useUtilitySurfaceTheme: !dark,
-      backgroundColor: colors.background,
-      appBar: FrostedAppBar(
-        nativeTitle: '',
-        automaticallyImplyLeading: pushed,
-        alignWithStatusRegion: sharedHeader,
-        nativeLargeTitleWithActions: sharedHeader,
-        horizontalInset: Grid.gutter,
-        nativeActions: sharedHeader
-            ? const []
-            : [
-                if (communityActions.isNotEmpty)
-                  IosNavigationAction(
-                    label: 'Community menu',
-                    imageUrl: communityIcon,
-                    avatarInitial: communityName.isEmpty
-                        ? '?'
-                        : communityName.characters.first.toUpperCase(),
-                    children: communityActions.map(menuItem).toList(),
-                  ),
-                if (creationActions.isNotEmpty)
-                  IosNavigationAction(
-                    label: 'New',
-                    symbol: 'plus',
-                    children: creationActions.map(menuItem).toList(),
-                  ),
-              ],
-        leading: pushed || communityActions.isEmpty ? null : communityMenu,
-        actions: [
-          if (pushed && communityActions.isNotEmpty) communityMenu,
-          ...headerActions,
-          if (creationActions.isNotEmpty) ...[
-            if (pushed && communityActions.isNotEmpty)
-              const SizedBox(width: Grid.xs),
-            if (sharedHeader)
-              IosMessageCreateButton(
-                keepVisibleBehindSheet: messageMenuOpen,
-                actions: creationActions,
-                dividerBefore: const {3},
-                accessibilityLabel: 'New',
-                width: 44,
-                height: 44,
-                plain: false,
-              )
-            else
-              AndroidExpandingMenuButton(
-                label: 'New',
-                actions: creationActions,
-                mayOpen: mayOpenMenu,
-                dividerBefore: const {3},
-                width: androidNavigationActionSize,
-                height: androidNavigationActionSize,
-                trigger: const Icon(BuzzIcons.plus),
-              ),
-          ],
+    final railOwnsHeader =
+        fullWidth ||
+        (segmentControl == null &&
+            defaultTargetPlatform == TargetPlatform.iOS &&
+            strip != null);
+    final scrollHeader = segmentControl != null && !railOwnsHeader;
+    final pinnedInbox = scrollHeader && usesPhoneHomeToolbar(context);
+    final toolbar = FrostedAppBar(
+      useNativeNavigation: !pinnedInbox,
+      prefersSoftTopEdge: pinnedInbox,
+      seeThrough: pinnedInbox,
+      nativeTitle: '',
+      automaticallyImplyLeading: pushed,
+      alignWithStatusRegion: sharedHeader,
+      nativeLargeTitleWithActions: sharedHeader,
+      horizontalInset: Grid.gutter,
+      nativeActions: sharedHeader
+          ? const []
+          : [
+              if (communityActions.isNotEmpty)
+                IosNavigationAction(
+                  label: 'Community menu',
+                  imageUrl: communityIcon,
+                  avatarInitial: communityName.isEmpty
+                      ? '?'
+                      : communityName.characters.first.toUpperCase(),
+                  children: communityActions.map(menuItem).toList(),
+                ),
+              if (creationActions.isNotEmpty)
+                IosNavigationAction(
+                  label: 'New',
+                  symbol: 'plus',
+                  children: creationActions.map(menuItem).toList(),
+                ),
+            ],
+      leading: pushed || communityActions.isEmpty ? null : communityMenu,
+      actions: [
+        if (pushed && communityActions.isNotEmpty) communityMenu,
+        for (final action in headerActions)
+          if (headerFill == null)
+            action
+          else
+            ConversationHeaderSurface(buttonColor: headerFill, child: action),
+        if (creationActions.isNotEmpty) ...[
+          if (pushed && communityActions.isNotEmpty)
+            const SizedBox(width: Grid.xs),
+          if (sharedHeader)
+            IosMessageCreateButton(
+              keepVisibleBehindSheet: messageMenuOpen,
+              actions: creationActions,
+              dividerBefore: const {3},
+              accessibilityLabel: 'New',
+              width: 44,
+              height: 44,
+              plain: false,
+            )
+          else
+            AndroidExpandingMenuButton(
+              label: 'New',
+              backgroundColor: headerFill,
+              actions: creationActions,
+              mayOpen: mayOpenMenu,
+              dividerBefore: const {3},
+              width: androidNavigationActionSize,
+              height: androidNavigationActionSize,
+              trigger: const Icon(BuzzIcons.plus),
+            ),
         ],
-      ),
-      body: body,
+      ],
     );
+    Widget summaryScaffold(Widget body) {
+      if (scrollHeader) {
+        final page = ActivityScrollScaffold(
+          toolbar: toolbar,
+          backgroundColor: colors.background,
+          body: body,
+        );
+        return dark
+            ? page
+            : Theme(data: utilitySurfaceThemeData(theme), child: page);
+      }
+      return FrostedScaffold(
+        useUtilitySurfaceTheme: !dark,
+        backgroundColor: colors.background,
+        appBar: toolbar,
+        body: body,
+      );
+    }
+
+    final countInTabs =
+        segmentControl != null &&
+        (total ?? 0) > 0 &&
+        !incomplete &&
+        !showLoadingHeader.value;
+    // Keep the full greeting in the layout until the cards have faded in.
+    // The count moves to the tabs, so its extra top gap must close too.
+    final foldingTitle = countInTabs && !cardsInteractive && !showStaleNotice;
+    final loadingTitle = showLoadingHeader.value || foldingTitle;
+    final titleGap = pinnedInbox ? inboxHeadingGap : Grid.sm;
+    final titleSize = foldingTitle
+        ? ReverseAnimation(
+            reveal.drive(CurveTween(curve: Curves.easeInOutCubic)),
+          )
+        : kAlwaysCompleteAnimation;
     final intro = SliverLayoutBuilder(
       builder: (context, constraints) => SliverToBoxAdapter(
         child: Padding(
-          padding: EdgeInsets.only(top: navHeight),
+          padding: EdgeInsets.only(top: segmentControl == null ? navHeight : 0),
           child: ClipRect(
             child: _ScrollingIntro(
-              scrollOffset: ordered.isEmpty ? 0 : constraints.scrollOffset,
+              scrollOffset: sections.isEmpty ? 0 : constraints.scrollOffset,
               availableHeight: constraints.viewportMainAxisExtent - navHeight,
               child: _IntroSize(
                 animate: !reducedMotion,
+                size: titleSize,
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(
                     Grid.sm,
-                    cover ? 0 : Grid.sm,
+                    cover || segmentControl != null ? 0 : Grid.sm,
                     Grid.sm,
                     caughtUp ? (fullWidth ? Grid.xxs : 0) : Grid.sm,
                   ),
                   child: _ScrollFade(
-                    offset: ordered.isEmpty ? 0 : constraints.scrollOffset,
+                    offset: sections.isEmpty ? 0 : constraints.scrollOffset,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Semantics(
                           header: true,
                           child: _LoadingTransition(
-                            child: showLoadingHeader.value
+                            child: loadingTitle
                                 ? _LoadingGreeting(
                                     style: heading.copyWith(
                                       color: context.colors.primary,
@@ -561,37 +612,35 @@ class CatchUpPage extends HookConsumerWidget {
                                         waitingForConnection.value,
                                     index: phraseIndex.value,
                                   )
-                                : Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
+                                : incomplete
+                                ? Text(
+                                    'Some updates couldn’t be loaded.',
+                                    style: heading,
+                                  )
+                                : caughtUp
+                                ? Text(headline, style: heading)
+                                : countInTabs || feedPending || total == null
+                                ? const SizedBox.shrink()
+                                : Wrap(
+                                    spacing: Grid.xxs,
                                     children: [
                                       _UpdateHeadline(
-                                        text: greeting,
+                                        text: 'You have',
                                         hasUpdates: visible,
                                         wipe: hasShownLoader.value,
                                         count: 0,
-                                        style: heading.copyWith(
+                                        style: updateStyle.copyWith(
                                           color:
                                               context.colors.onSurfaceVariant,
                                         ),
                                       ),
-                                      if (incomplete)
-                                        Text(
-                                          'Some updates couldn’t be loaded.',
-                                          style: heading,
-                                        )
-                                      else if (!feedPending && total != null)
-                                        _LoadingTransition(
-                                          child: caughtUp
-                                              ? Text(headline, style: heading)
-                                              : _UpdateHeadline(
-                                                  text: headline,
-                                                  style: heading,
-                                                  hasUpdates: visible,
-                                                  wipe: hasShownLoader.value,
-                                                  count: total,
-                                                ),
-                                        ),
+                                      _UpdateHeadline(
+                                        text: headline,
+                                        style: updateStyle,
+                                        hasUpdates: visible,
+                                        wipe: hasShownLoader.value,
+                                        count: total,
+                                      ),
                                     ],
                                   ),
                           ),
@@ -606,62 +655,6 @@ class CatchUpPage extends HookConsumerWidget {
                             ),
                           ),
                         ],
-                        if (!caughtUp) const SizedBox(height: Grid.md),
-                        if (!showLoadingHeader.value)
-                          for (final section in sections.entries)
-                            _FeedEntrance(
-                              key: ValueKey(('section', section.key)),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  const Divider(height: 1),
-                                  TextButton(
-                                    style: TextButton.styleFrom(
-                                      padding: EdgeInsets.zero,
-                                      alignment:
-                                          AlignmentDirectional.centerStart,
-                                      minimumSize: const Size(0, 48),
-                                    ),
-                                    onPressed: () =>
-                                        jumpToSection(section.value),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            _sectionCount(
-                                              section.key,
-                                              section.value.length,
-                                            ),
-                                            style: summaryLabel,
-                                          ),
-                                        ),
-                                        const Icon(
-                                          Icons.chevron_right,
-                                          size: 20,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                        if (showLoadingHeader.value)
-                          TickerMode(
-                            enabled: visible && !waitingForConnection.value,
-                            child: const SkeletonShimmer(
-                              child: SizedBox(
-                                height: 48,
-                                child: Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: SkeletonBar(width: 120, height: 16),
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (!showLoadingHeader.value && sections.isNotEmpty)
-                          const SizedBox(height: Grid.sm),
-                        if (!showLoadingHeader.value && !caughtUp)
-                          const SizedBox(height: Grid.xl),
                       ],
                     ),
                   ),
@@ -672,7 +665,6 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       ),
     );
-    final firstSection = sections.values.firstOrNull;
     final cardSlivers = <Widget>[
       SliverLayoutBuilder(
         builder: (context, constraints) {
@@ -732,10 +724,10 @@ class CatchUpPage extends HookConsumerWidget {
                 ],
               ),
             );
-          } else if (firstSection != null) {
+          } else if (ordered.isNotEmpty) {
             firstCard = Padding(
               padding: const EdgeInsets.symmetric(horizontal: Grid.half),
-              child: buildCard(firstSection.first),
+              child: slot(ordered.first),
             );
           } else {
             firstCard = const SizedBox.shrink();
@@ -772,29 +764,33 @@ class CatchUpPage extends HookConsumerWidget {
           );
         },
       ),
-      for (final section in sections.values) ...[
-        if (!identical(section, firstSection))
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Grid.half),
-              child: buildCard(section.first),
-            ),
-          ),
-        if (section.length > 1)
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: Grid.half),
+      if (ordered.length > 1)
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: Grid.half),
+          sliver: _HeldFeedPosition(
+            rowAt: (index) => ordered.elementAtOrNull(index + 1),
             sliver: SliverList.builder(
-              itemCount: section.length - 1,
+              itemCount: ordered.length - 1,
               findChildIndexCallback: (key) {
-                final index = section.indexWhere(
-                  (entry) => ValueKey(('card', entry.id)) == key,
+                final index = ordered.indexWhere(
+                  (entry) => ValueKey(('slot', entry.id)) == key,
                 );
                 return index < 1 ? null : index - 1;
               },
-              itemBuilder: (_, index) => buildCard(section[index + 1]),
+              itemBuilder: (_, index) => slot(ordered[index + 1]),
             ),
           ),
-      ],
+        ),
+      if (ready &&
+          total != null &&
+          total > ordered.length &&
+          showAllActivity != null)
+        SliverToBoxAdapter(
+          child: TextButton(
+            onPressed: showAllActivity,
+            child: Text('View ${total - ordered.length} more in All Activity'),
+          ),
+        ),
       if (!feedPending && !caughtUp)
         SliverToBoxAdapter(child: SizedBox(height: feedBottomPadding)),
     ];
@@ -803,7 +799,30 @@ class CatchUpPage extends HookConsumerWidget {
       key: feedKey,
       controller: controller,
       slivers: [
-        intro,
+        if (segmentControl case final control?)
+          ...activityHeaderSlivers(
+            context,
+            top: scrollHeader ? MediaQuery.paddingOf(context).top : navHeight,
+            toolbarHeight: pinnedInbox
+                ? phoneFilterToolbarHeight(context)
+                : navHeight,
+            scrollingToolbar: scrollHeader ? toolbar : null,
+            segments: control,
+          ),
+        // The title gap travels with the tabs and feed.
+        if (segmentControl != null)
+          SliverToBoxAdapter(
+            child: AnimatedBuilder(
+              animation: titleSize,
+              builder: (_, _) => SizedBox(
+                key: const ValueKey('summary-title-gap'),
+                height: countInTabs && !foldingTitle
+                    ? Grid.twelve
+                    : ui.lerpDouble(Grid.twelve, titleGap, titleSize.value),
+              ),
+            ),
+          ),
+        if (!countInTabs || showStaleNotice || foldingTitle) intro,
         for (final (i, sliver) in cardSlivers.indexed)
           SliverIgnorePointer(
             ignoring: !cardsInteractive,
@@ -813,10 +832,8 @@ class CatchUpPage extends HookConsumerWidget {
           ),
       ],
     );
-    // The Duo rail carries the header's controls in every pose. One wrapper
-    // for all of them keeps the feed and its scroll across folds.
-    if ((defaultTargetPlatform == TargetPlatform.iOS && strip != null) ||
-        fullWidth) {
+    // Standalone feeds keep the centered route.
+    if (railOwnsHeader) {
       final themedFeed = dark
           ? feed
           : Theme(data: utilitySurfaceThemeData(theme), child: feed);
@@ -895,7 +912,7 @@ class _HomeVisibility extends InheritedModel<_HomeAspect> {
       (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached);
 }
 
-/// Only this leaf watches visibility. Preserve the rendered child when
+/// Preserve the rendered child when visibility changes and
 /// resubscribing delivers the same value as before the tab switch.
 class _VisibleHomeValue<T> extends HookConsumerWidget {
   const _VisibleHomeValue({

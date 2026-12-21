@@ -23,6 +23,8 @@ Future<void> _sendTextOnlyDraft({
   required ObjectRef<int> draftRevision,
   required int submittedDraftRevision,
   required String submittedText,
+  required ProviderContainer container,
+  required String draftKey,
   required VoidCallback cleanupStoredDraft,
   required FocusNode focusNode,
   required VoidCallback clearComposer,
@@ -38,12 +40,17 @@ Future<void> _sendTextOnlyDraft({
   List<_ComposerMention>? clearedDraftMentions;
   var clearedDraftMentionsInvalid = false;
   int? clearedDraftRevision;
+  List<List<String>>? sentTags;
+  List<String>? sentDmPartners;
+  final queueAtSubmit = onQueueText;
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
       (onQueueText != null && controller.text != submittedText);
 
-  void restoreClearedDraft() {
+  /// Puts the sent draft back unless the person has started a new one.
+  /// Returns whether it is back.
+  bool restoreClearedDraft() {
     final text = clearedDraftText;
     final mentions = clearedDraftMentions;
     if (!context.mounted ||
@@ -51,7 +58,7 @@ Future<void> _sendTextOnlyDraft({
         mentions == null ||
         clearedDraftRevision == null ||
         draftRevision.value != clearedDraftRevision) {
-      return;
+      return false;
     }
     controller.replaceDraft(
       text,
@@ -59,6 +66,51 @@ Future<void> _sendTextOnlyDraft({
       mentionsInvalid: clearedDraftMentionsInvalid,
     );
     focusNode.requestFocus();
+    return true;
+  }
+
+  bool draftHoldsSubmission() => context.mounted
+      ? !draftChanged()
+      : container
+                .read(composeDraftsProvider.notifier)
+                .draftFor(draftKey)
+                ?.text ==
+            submittedText;
+
+  /// Keeps the text of a send the relay refused for good once a newer draft
+  /// has taken its place, or the composer is gone, as a "Not sent" row in the
+  /// outbox. The row goes to the conversation this send was made in: the queue
+  /// action and tags are the ones this submission started with, and the action
+  /// reads nothing from this composer's widget. Does nothing where there is no
+  /// outbox, so the failure is only reported. Returns the error that kept it
+  /// from being saved, which replaces the refusal in the report.
+  Future<Object?> keepRefusedSend(Object error) async {
+    if (!_refusedForGood(error)) return null;
+    final queue = queueAtSubmit;
+    final tags = sentTags;
+    if (queue == null ||
+        tags == null ||
+        // The text is already kept where the send left it when the send never
+        // cleared it and the editor, or for a composer that is gone the saved
+        // draft, still holds it. A replacement draft leaves it nowhere else.
+        (clearedDraftText == null && draftHoldsSubmission())) {
+      return null;
+    }
+    try {
+      await queue(
+        const Uuid().v4(),
+        submittedText,
+        payload.content,
+        outgoing.pubkeys,
+        tags,
+        failed: true,
+        dmPartners: sentDmPartners,
+      );
+    } catch (storageError) {
+      debugPrint('Could not keep a refused send: ${storageError.runtimeType}');
+      return storageError;
+    }
+    return null;
   }
 
   try {
@@ -73,7 +125,7 @@ Future<void> _sendTextOnlyDraft({
       );
       return;
     }
-    final tags = [...payload.mediaTags, ...outgoing.referenceTags];
+    final tags = sentTags = [...payload.mediaTags, ...outgoing.referenceTags];
     if (onQueueText != null && outbox.shouldQueue(submittedText)) {
       final id = await outbox.claim(submittedText);
       if (!context.mounted || draftChanged()) {
@@ -126,6 +178,7 @@ Future<void> _sendTextOnlyDraft({
         }
       },
       connectionFallback: onQueueText == null ? null : queueAfterConnectionLoss,
+      onDmPartners: (partners) => sentDmPartners = [...partners],
     );
     // A send destination without an optimistic timeline clears on success.
     if (clearedDraftRevision == null) {
@@ -138,9 +191,11 @@ Future<void> _sendTextOnlyDraft({
   } catch (error) {
     // The caller runs unawaited, so surface publish failures and restore the
     // sent draft unless the user has already started a new one.
-    restoreClearedDraft();
+    final notSaved = restoreClearedDraft()
+        ? null
+        : await keepRefusedSend(error);
     messenger?.showFeedbackSnackBar(
-      SnackBar(content: Text(_sendFailureMessage(error))),
+      SnackBar(content: Text(_sendFailureMessage(notSaved ?? error))),
       kind: ToastKind.error,
     );
   }
@@ -162,7 +217,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
   required String draftIdentity,
   required ObjectRef<int> draftRevision,
   required ObjectRef<String?> prefillText,
-  required ValueNotifier<List<_PendingAttachment>> attachments,
+  required _DraftAttachments attachments,
   required ObjectRef<int> uploadGeneration,
   required ObjectRef<UploadCancellationToken?> activeUploadCancellation,
   required ValueNotifier<int> uploadingCount,
@@ -221,9 +276,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
       attachmentSurface.value = _AttachmentSurface.closed;
       uploadError.value = null;
       unawaited(iosAttachmentPopover.dispose());
-      final staleAttachments = attachments.value;
-      attachments.value = const [];
-      unawaited(_deleteOwnedAttachments(staleAttachments));
+
       hydrate(saved?.text ?? '');
     } else if (saved != null && controller.text.isEmpty) {
       hydrate(saved.text);
@@ -231,19 +284,21 @@ _ComposerOutbox _useComposeDraftLifecycle({
       controller.replaceDraft(controller.value, mentions: const []);
     }
 
+    if (shouldHydrate) attachments.restore(saved?.attachments ?? const []);
     var lastPersistedText = controller.text;
     var lastBindings = [for (final m in controller.bindings) m.toDraft()];
     var lastInvalid = controller.mentionsInvalid;
-    void persistDraft({bool claiming = false}) {
-      if (!identical(currentOwner.value, owner)) return;
+    void persistDraft({bool claiming = false, bool mediaChanged = false}) {
+      if (!identical(currentOwner.value, owner) || !attachments.current) return;
       final text = controller.text;
       // A suggestion becomes a draft when edited or explicitly queued.
-      if (!claiming && text == prefillText.value) return;
+      if (!claiming && !mediaChanged && text == prefillText.value) return;
       // The editor already carried the bindings across the edit, so text and
       // bindings are one snapshot here.
       final bindings = [for (final m in controller.bindings) m.toDraft()];
       final invalid = controller.mentionsInvalid;
       if (!claiming &&
+          !mediaChanged &&
           text == lastPersistedText &&
           invalid == lastInvalid &&
           listEquals(bindings, lastBindings)) {
@@ -252,6 +307,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
       lastBindings = bindings;
       lastInvalid = invalid;
       lastPersistedText = text;
+      if (attachments.updating) return;
       if (!claiming) draftRevision.value += 1;
       ref
           .read(composeDraftsProvider.notifier)
@@ -260,6 +316,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
             channelId: channelId,
             threadHeadId: threadHeadId,
             text: text,
+            attachments: attachments.saved,
             mentions: bindings,
             mentionsInvalid: invalid,
             transcriptionId: voiceNote.value.insertedTranscriptionId.value,
@@ -275,6 +332,24 @@ _ComposerOutbox _useComposeDraftLifecycle({
           .read(composeDraftsProvider.notifier)
           .claimOutboxSend(draftKey, text);
     };
+    void mediaChanged() {
+      if (attachments.updating || !attachments.current) return;
+      if (!attachments.unavailable &&
+          uploadError.value == _DraftAttachments.missingFile) {
+        uploadError.value = null;
+      }
+      attachments.saved = [for (final item in attachments.value) ?item.saved];
+      persistDraft(mediaChanged: true);
+      unawaited(
+        attachments.drafts.pendingWrite.then((ok) {
+          if (!ok && attachments.current) {
+            uploadError.value = 'Couldn’t save the draft. Send before leaving.';
+          }
+        }),
+      );
+    }
+
+    attachments.addListener(mediaChanged);
     controller.addListener(persistDraft);
     // Another writer, such as a failed quick send from Siri, can save this
     // draft while the composer is open; show its text rather than overwrite
@@ -284,11 +359,18 @@ _ComposerOutbox _useComposeDraftLifecycle({
         (drafts) => drafts.where((d) => d.key == draftKey).firstOrNull,
       ),
       (previous, saved) {
-        if (!identical(currentOwner.value, owner)) return;
+        if (!identical(currentOwner.value, owner) || !attachments.current) {
+          return;
+        }
+        if (attachments.updating) return;
+        final media = saved?.attachments ?? const <DraftAttachment>[];
+        if (!attachments.sameMedia(media)) draftRevision.value++;
+        attachments.restore(media);
         // A queued send owns this exact draft after a restart. The runner can
         // remove it while the editor is already showing the recovered text.
         if (saved == null &&
-            previous?.outboxId != null &&
+            (previous?.outboxId != null ||
+                previous?.attachments.isNotEmpty == true) &&
             controller.text == previous?.text) {
           lastPersistedText = '';
           lastBindings = const [];
@@ -318,6 +400,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
       },
     );
     return () {
+      attachments.removeListener(mediaChanged);
       controller.removeListener(persistDraft);
       external.close();
     };
@@ -453,3 +536,34 @@ void _useCollapseWhenUnfocused(
     return () => focusNode.removeListener(collapseWhenUnfocused);
   }, [focusNode]);
 }
+
+ComposeBarOnSend _withSubmittedDraft(
+  ComposeBarOnSend send,
+  Rect? origin,
+  String draft,
+  List<Map<String, dynamic>> bindings,
+  String wireText,
+  String? fingerprint,
+) =>
+    (content, recipients, {mediaTags = const []}) => ComposerSendOrigin.run(
+      origin,
+      () => ComposerSendOrigin.withDraft(
+        draft,
+        bindings,
+        wireText,
+        () => send(content, recipients, mediaTags: mediaTags),
+        mediaFingerprint: fingerprint,
+      ),
+    );
+
+/// Whether the relay answered `OK false` for a reason that retrying the same
+/// event won't change on its own. Rate limits and relay errors pass with
+/// time, and a duplicate means the relay already has the message.
+bool _refusedForGood(Object error) =>
+    error is RelayEventRejectedException &&
+    switch (error.reason) {
+      RelayReason.rateLimited ||
+      RelayReason.error ||
+      RelayReason.duplicate => false,
+      _ => true,
+    };

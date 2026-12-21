@@ -43,6 +43,7 @@ import '../../shared/custom_emoji/custom_emoji_render.dart';
 import '../../shared/emoji/emoji_data_provider.dart';
 import '../../shared/emoji/emoji_only.dart';
 import 'channel_ids_by_name_provider.dart';
+import 'channels_provider.dart';
 import 'local_send_bubble_surface.dart';
 import 'media_viewer_page.dart';
 import 'native_photo_zoom_preview.dart';
@@ -824,8 +825,9 @@ class MessageContent extends HookConsumerWidget {
     }
 
     Future<void> openLink() async {
-      final uri = Uri.tryParse(url);
-      if (uri == null) return;
+      final parsed = Uri.tryParse(url);
+      if (parsed == null) return;
+      final uri = _navigationUri(ref, parsed);
 
       // Rendered channel URLs must use the same callback as `#channel`
       // references so detail-page callers can suppress self-navigation.
@@ -1007,6 +1009,10 @@ class _MessageImagePreview extends HookConsumerWidget {
               child: MediaImage(
                 url: url,
                 decodeWidth: previewDecodeWidth,
+                variant: MediaVariant.covering(
+                  previewDecodeWidth * MediaQuery.devicePixelRatioOf(context),
+                  imeta?.aspectRatio,
+                ),
                 fit: layout.fit,
                 semanticLabel: semanticLabel,
                 frameBuilder: (context, child, frame, synchronous) =>

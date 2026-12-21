@@ -10,14 +10,15 @@ import 'duo_toolbar.dart';
 
 /// The shared top-edge treatment, independent of a header's controls.
 ///
-/// iOS uses the same native soft edge as [IosNavigationBar]. Other platforms
-/// use Home's translucent Flutter blur. The child remains interactive and
+/// iOS uses the native soft edge and Android uses a solid surface.
+/// The child remains interactive and
 /// supplies its own safe-area padding.
 class NavigationBackdrop extends StatelessWidget {
   const NavigationBackdrop({
     super.key,
     required this.child,
     this.active = true,
+    this.prefersSoftTopEdge = false,
     this.suppressNativeView = false,
     this.fade = false,
     this.fadeFrom,
@@ -35,8 +36,11 @@ class NavigationBackdrop extends StatelessWidget {
 
   final Widget child;
 
-  /// Activates the Flutter blur; UIKit owns native scroll-edge visibility.
+  /// Activates the header surface; UIKit owns native scroll-edge visibility.
   final bool active;
+
+  /// Use the top-level navigation edge without an always-on material tint.
+  final bool prefersSoftTopEdge;
 
   /// Flutter backdrop transitions cannot composite over a native platform view.
   final bool suppressNativeView;
@@ -54,7 +58,8 @@ class NavigationBackdrop extends StatelessWidget {
                   centerTitleInPane:
                       DuoToolbarScope.maybeOf(context)?.strip != null,
                   backdropOnly: true,
-                  alwaysFrosted: true,
+                  prefersSoftTopEdge: prefersSoftTopEdge,
+                  alwaysFrosted: !prefersSoftTopEdge,
                 ),
               ),
             ),
@@ -64,51 +69,61 @@ class NavigationBackdrop extends StatelessWidget {
       );
     }
     if (fade) {
-      if (!active) return child;
+      // Keep the controls mounted when scrolling crosses the top edge.
+      // Replacing their parent would restart the profile image load.
       // Top-level pages sit on the surface color. A nearer Scaffold can be
       // another page's, in another theme, so don't read it.
       final page = context.colors.surface;
       final statusInset = MediaQuery.paddingOf(context).top;
       return Stack(
         children: [
-          Positioned.fill(
-            child: IgnorePointer(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final height = constraints.maxHeight;
-                  final status = height > 0
-                      ? (statusInset / height).clamp(0.0, 0.5)
-                      : 0.0;
-                  // Always leave a short band to fade across, so a header
-                  // with nothing below its title doesn't end in a hard edge.
-                  final from = fadeFrom;
-                  final solid = from == null || height <= 0
-                      ? 0.6
-                      : (min(from, height - Grid.xs) / height).clamp(
-                          status,
-                          1.0,
-                        );
-                  return DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: [0, status, solid, 1],
-                        colors: [
-                          page,
-                          page.withValues(alpha: 0.95),
-                          page.withValues(alpha: 0.75),
-                          page.withValues(alpha: 0),
-                        ],
+          if (active)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final height = constraints.maxHeight;
+                    final status = height > 0
+                        ? (statusInset / height).clamp(0.0, 0.5)
+                        : 0.0;
+                    // Always leave a short band to fade across, so a header
+                    // with nothing below its title doesn't end in a hard edge.
+                    final from = fadeFrom;
+                    final solid = from == null || height <= 0
+                        ? 0.6
+                        : (min(from, height - Grid.xs) / height).clamp(
+                            status,
+                            1.0,
+                          );
+                    return DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: [0, status, solid, 1],
+                          colors: [
+                            page,
+                            page.withValues(alpha: 0.95),
+                            page.withValues(alpha: 0.75),
+                            page.withValues(alpha: 0),
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             ),
-          ),
           child,
         ],
+      );
+    }
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return ClipRect(
+        child: ColoredBox(
+          color: active ? context.colors.surface : Colors.transparent,
+          child: child,
+        ),
       );
     }
     return ClipRect(

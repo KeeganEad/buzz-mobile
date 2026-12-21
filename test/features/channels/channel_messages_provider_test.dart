@@ -1121,7 +1121,7 @@ void main() {
           pubkey: 'bob',
           createdAt: 20,
           kind: EventKind.reaction,
-          // Shaped like ChannelManagementActions.addReaction: no `h` tag.
+          // A reaction without an `h` tag, as older clients send.
           tags: const [
             ['e', threadIdRoot],
             ['p', 'alice'],

@@ -250,9 +250,7 @@ void _messagesActivityJourney(
     for (final id in unreadRows) {
       expect(find.byKey(ValueKey(id)), findsOneWidget);
     }
-    await chip('Favorites');
-    expect(find.text('Unread'), findsNothing);
-    expect(find.text('No favorites yet'), findsOneWidget);
+    expect(find.text('Favorites'), findsNothing);
     await chip('All');
     expect(find.text('Unread'), findsNothing);
 
@@ -266,7 +264,10 @@ void _messagesActivityJourney(
     // The chips are in the header, so the pins sit right below them.
     // Measure from a painted chip, not the bar's padding.
     final chips = find
-        .descendant(of: chipBar, matching: find.byType(FilterChip))
+        .descendant(
+          of: chipBar,
+          matching: find.byKey(const ValueKey('filter-selection')),
+        )
         .first;
     final pin = find.byTooltip('general');
     final artwork = find

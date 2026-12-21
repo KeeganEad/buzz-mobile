@@ -17,10 +17,14 @@ part 'reconnect_capsule.dart';
 
 final _toastCoordinators = Expando<_ToastCoordinator>();
 
-_ToastCoordinator _toastCoordinator(BuildContext context) {
-  final overlay = Overlay.of(context, rootOverlay: true);
-  return _toastCoordinators[overlay] ??= _ToastCoordinator();
-}
+_ToastCoordinator _toastCoordinator(BuildContext context) =>
+    _toastCoordinatorOn(Overlay.of(context, rootOverlay: true));
+
+_ToastCoordinator _toastCoordinatorOn(OverlayState overlay) =>
+    _toastCoordinators[overlay] ??= _ToastCoordinator();
+
+ValueListenable<bool> buzzToastVisibleOf(BuildContext context) =>
+    _toastCoordinator(context);
 
 class _ToastCoordinator extends ValueNotifier<bool> {
   _ToastCoordinator() : super(false);
@@ -38,9 +42,33 @@ void showBuzzToast(
   VoidCallback? onRetry,
   Rect? islandOrigin,
   double islandSpeed = 0.75,
+}) => showBuzzToastOn(
+  Overlay.of(context, rootOverlay: true),
+  message,
+  kind: kind,
+  onRetry: onRetry == null
+      ? null
+      : () {
+          if (context.mounted) onRetry();
+        },
+  islandOrigin: islandOrigin,
+  islandSpeed: islandSpeed,
+);
+
+/// [showBuzzToast] on an overlay resolved earlier, for a notice that follows
+/// an `await`. The widget that started the work can unmount meanwhile, but the
+/// root overlay outlives it. Resolve it with
+/// `Overlay.of(context, rootOverlay: true)` while [BuildContext] is mounted,
+/// and check [OverlayState.mounted] before calling this.
+void showBuzzToastOn(
+  OverlayState overlay,
+  String message, {
+  ToastKind kind = ToastKind.generic,
+  VoidCallback? onRetry,
+  Rect? islandOrigin,
+  double islandSpeed = 0.75,
 }) {
-  final overlay = Overlay.of(context, rootOverlay: true);
-  final coordinator = _toastCoordinator(context);
+  final coordinator = _toastCoordinatorOn(overlay);
   coordinator.active?.remove();
   late final _ToastHandle handle;
   final entry = OverlayEntry(
@@ -54,7 +82,7 @@ void showBuzzToast(
             ? null
             : () {
                 handle.remove();
-                if (context.mounted) onRetry();
+                onRetry();
               },
       ),
     ),

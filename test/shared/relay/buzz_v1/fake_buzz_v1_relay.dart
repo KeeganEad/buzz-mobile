@@ -26,8 +26,13 @@ class FakeBuzzV1Relay {
   /// Markers it no longer accepts: a `since` read with one answers `reset`.
   final expired = <String>{};
 
+  /// How many versions before a `since` marker rows are sent again, as a
+  /// real relay repeats rows changed in the 30 seconds before it.
+  int repeatVersions = 0;
+
   /// Responses sent instead of the next requests' answers, oldest first.
   final queued = <http.Response>[];
+  final _failAt = <int, http.Response>{};
   final requests = <http.Request>[];
   final authEventIds = <String>[];
   final intents = <Object?>[];
@@ -51,6 +56,10 @@ class FakeBuzzV1Relay {
     _removedAt[key] = (entry: {'kind': kind, 'id': id}, version: _version);
   }
 
+  /// Answers the request after the next [skip] with [response].
+  void failAfter(int skip, http.Response response) =>
+      _failAt[requests.length + skip] = response;
+
   late final client = MockClient(_handle);
 
   Future<http.Response> _handle(http.Request request) async {
@@ -62,6 +71,9 @@ class FakeBuzzV1Relay {
       });
     }
     if (queued.isNotEmpty) return queued.removeAt(0);
+    if (_failAt.remove(requests.length - 1) case final response?) {
+      return response;
+    }
     final path = request.url.path;
     if (request.method == 'GET' && path == '/buzz/v1/me/activity') {
       return _json(200, _activity(request.url.queryParameters));
@@ -137,7 +149,7 @@ class FakeBuzzV1Relay {
       final from = int.parse(since.split('.').first);
       final changed = [
         for (final MapEntry(:key, :value) in _rows.entries)
-          if (_changedAt[key]! > from) value,
+          if (_changedAt[key]! > from - repeatVersions) value,
       ];
       final removed = [
         for (final gone in _removedAt.values)

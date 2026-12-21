@@ -55,6 +55,7 @@ class _ComposerSpeechPrefs extends Fake implements SharedPreferences {
   final SharedPreferences delegate;
   Completer<void>? holdNextDraftWrite;
   bool rejectDraftWrites = false;
+  bool rejectNextDraftWrite = false;
   bool rejectRecoveryWrites = false;
   bool rejectRetainedWrites = false;
   bool rejectRemoval = false;
@@ -62,6 +63,7 @@ class _ComposerSpeechPrefs extends Fake implements SharedPreferences {
   final hiddenKeys = <String>{};
   final cachedWrites = <String, String>{};
   int removalCalls = 0;
+  int draftWrites = 0;
 
   @override
   Future<void> reload() async {
@@ -101,10 +103,16 @@ class _ComposerSpeechPrefs extends Fake implements SharedPreferences {
 
   @override
   Future<bool> setString(String key, String value) async {
+    if (key.startsWith('compose_drafts_v1:')) draftWrites++;
     if (key.startsWith('compose_drafts_v1:') && holdNextDraftWrite != null) {
       final hold = holdNextDraftWrite!;
       holdNextDraftWrite = null;
       await hold.future;
+    }
+    if (rejectNextDraftWrite && key.startsWith('compose_drafts_v1:')) {
+      rejectNextDraftWrite = false;
+      cachedWrites[key] = value;
+      return false;
     }
     if ((rejectDraftWrites && key.startsWith('compose_drafts_v1:')) ||
         (rejectRecoveryWrites && key.startsWith('composer_transcription:')) ||
@@ -1192,6 +1200,27 @@ void iosControlsTests() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  testWidgets('iOS resting hint keeps landscape width at large text sizes', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(844, 390);
+    addTearDown(tester.view.reset);
+    const hint = 'Reply in thread…';
+    await tester.pumpWidget(
+      _buildComposeBar(
+        hintText: hint,
+        // Accessibility XXL: 47 pt body text over the default 17 pt.
+        textScaler: const TextScaler.linear(47 / 17),
+        uploadService: _TrayPickerService(),
+        onSend: (_, _, {mediaTags = const []}) async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    // Real fonts need 344 points for this hint at this size.
+    expect(tester.getSize(find.text(hint)).width, greaterThanOrEqualTo(344));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('iOS text composer keeps its corners while editing', (
     tester,
   ) async {
@@ -1209,10 +1238,21 @@ void iosControlsTests() {
       ),
     );
     final surface = find.byKey(const ValueKey('composer-concentric-surface'));
+    // Match the centered tab bar and New button, including on narrow phones.
+    for (final (width, margin) in [
+      (844.0, 36.0),
+      (420.0, 36.0),
+      (390.0, 22.0),
+      (320.0, 20.0),
+    ]) {
+      tester.view.physicalSize = Size(width, 700);
+      await tester.pumpAndSettle();
+      final bounds = tester.getRect(surface);
+      expect(bounds.left, margin);
+      expect(bounds.right, width - margin);
+    }
     final closedBounds = tester.getRect(surface);
     expect(closedBounds.height, 44);
-    expect(closedBounds.left, 36);
-    expect(closedBounds.right, 320 - 36);
     expect(tester.widget<ConcentricSheetSurface>(surface).fixedRadius, isTrue);
     await _tapComposerControl(tester, 'Attachments');
     await tester.pumpAndSettle();

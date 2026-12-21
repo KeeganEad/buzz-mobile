@@ -885,6 +885,213 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     XCTAssertNotEqual(result.notificationScope, BuzzNotificationCacheScope(community: newSignIn))
   }
 
+  func testProfileNameBeatsReadyVerifiedNameOnCachedAndRefreshedPathsWithoutNewRequests() throws {
+    let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
+    let profile = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 0, content: #"{"name":"Alice"}"#)
+    let cachedProfile = BuzzPushPresentationCacheSnapshot(
+      profiles: [
+        BuzzPushCachedProfile(
+          communityID: "community-id", relayOrigin: "https://relay.example",
+          pubkey: message.pubkey, displayName: "Alice", pictureHash: nil, avatarPNG: nil,
+          eventID: "profile-event", eventCreatedAt: Self.now, cachedAt: Self.now)
+      ],
+      channels: [])
+    // A fresh cached profile delivers without a refresh; a missing one is fetched.
+    let paths: [(name: String, presentation: Data?)] = [
+      ("cached", try JSONEncoder().encode(cachedProfile)), ("refreshed", nil),
+    ]
+    for path in paths {
+      var titles: [String?] = []
+      var requestCounts: [Int] = []
+      for names in [nil, FakeVerifiedNames(name: "Alice Verified")] as [FakeVerifiedNames?] {
+        URLProtocolStub.reset()
+        URLProtocolStub.handler = { request in
+          Self.response(request, status: 200,
+            data: try JSONEncoder().encode(URLProtocolStub.requests.count == 1 ? [message] : [profile]))
+        }
+        let result = resolve(
+          makeResolver(
+            communitiesData: try snapshotData([community()]),
+            presentationCacheData: path.presentation,
+            now: Date(timeIntervalSince1970: TimeInterval(Self.now)),
+            verifiedNames: names))
+        titles.append(result?.title)
+        requestCounts.append(URLProtocolStub.requests.count)
+      }
+      XCTAssertEqual(titles, ["Alice", "Alice"], "\(path.name): the profile's own name always wins")
+      XCTAssertEqual(requestCounts.first, requestCounts.last, "\(path.name): no added request")
+    }
+  }
+
+  func testSenderWithoutAProfileUsesTheVerifiedNameOnlyWhenTheRelaySaysSo() throws {
+    let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
+    let signed = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 0, content: #"{"name":"Alice"}"#)
+    // The same profile with its content changed, so its id no longer matches.
+    let forged = VerifiedNostrEvent(id: signed.id, pubkey: signed.pubkey,
+      createdAt: signed.createdAt, kind: 0, tags: signed.tags,
+      content: #"{"name":"Mallory"}"#, sig: signed.sig)
+    // 200 with no events is the relay's answer. A refused request, or an answer
+    // with an event that fails validation, leaves the profile unknown, and an
+    // unknown profile may still have a name.
+    let cases: [(name: String, status: Int, body: Data, title: String)] = [
+      ("no events", 200, Data("[]".utf8), "Alice Verified"),
+      ("refused", 500, Data("[]".utf8), ""),
+      ("invalid event", 200, try JSONEncoder().encode([forged]), ""),
+    ]
+    for testCase in cases {
+      URLProtocolStub.reset()
+      URLProtocolStub.handler = { request in
+        if URLProtocolStub.requests.count == 1 {
+          return Self.response(request, status: 200, data: try JSONEncoder().encode([message]))
+        }
+        return Self.response(request, status: testCase.status, data: testCase.body)
+      }
+      let result = try XCTUnwrap(
+        resolve(
+          makeResolver(
+            communitiesData: try snapshotData([community()]),
+            verifiedNames: FakeVerifiedNames(name: "Alice Verified"))))
+      XCTAssertEqual(result.title, testCase.title, testCase.name)
+    }
+  }
+
+  func testVerifiedOnlySenderUsesReadyVerifiedName() throws {
+    let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
+    let unnamed = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 0, content: "{}")
+    URLProtocolStub.handler = { request in
+      Self.response(request, status: 200,
+        data: try JSONEncoder().encode(URLProtocolStub.requests.count == 1 ? [message] : [unnamed]))
+    }
+    let result = try XCTUnwrap(
+      resolve(
+        makeResolver(
+          communitiesData: try snapshotData([community()]),
+          verifiedNames: FakeVerifiedNames(name: "Alice Verified"))))
+    XCTAssertEqual(result.title, "Alice Verified")
+  }
+
+  func testVerifiedNameReadBeginsOnceForTheChosenMessageAndEndsWithIt() throws {
+    let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
+    let profile = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 0, content: #"{"name":"Alice"}"#)
+    URLProtocolStub.handler = { request in
+      Self.response(request, status: 200,
+        data: try JSONEncoder().encode(URLProtocolStub.requests.count == 1 ? [message] : [profile]))
+    }
+    let names = FakeVerifiedNames(name: nil)
+    let resolver = makeResolver(communitiesData: try snapshotData([community()]), verifiedNames: names)
+    let result = try XCTUnwrap(resolve(resolver))
+    XCTAssertEqual(result.title, "Alice", "a name still loading falls back")
+    XCTAssertEqual(names.begins.count, 1)
+    XCTAssertEqual(names.begins.first?.sender, message.pubkey.lowercased())
+    XCTAssertEqual(names.begins.first?.scope, BuzzNotificationCacheScope(community: community()))
+    let read = try XCTUnwrap(names.reads.first)
+    XCTAssertEqual(read.takes, 1)
+    XCTAssertGreaterThanOrEqual(read.cancels, 1)
+    resolver.cancel()
+    XCTAssertEqual(read.takes, 1, "cancelling doesn't take the name")
+  }
+
+  func testExpiryJustBeforeOptionalAdmissionBeginsNoRead() throws {
+    let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
+    // Unnamed, so the read would otherwise begin after the first cache read.
+    let profile = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 0, content: "{}")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community()))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+    try cache.save(event: profile, scope: scope)
+    URLProtocolStub.handler = { request in
+      Self.response(request, status: 200, data: try JSONEncoder().encode([message]))
+    }
+    let snapshot = try snapshotData([community()])
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [URLProtocolStub.self]
+    let names = FakeVerifiedNames(name: "Alice Verified")
+    let lock = NSLock()
+    var keyReads = 0
+    var cancelledAtGate = false
+    weak var cancelTarget: BuzzPushNotificationResolver?
+    let resolver = BuzzPushNotificationResolver(
+      session: URLSession(configuration: configuration),
+      loadCommunitiesData: { snapshot },
+      loadPrivateKey: { _ in
+        lock.lock()
+        keyReads += 1
+        // One community: the resolve filter, the query, the accepted response, then
+        // resolvePresentation's account gate. Expire right before optional admission.
+        let atGate = keyReads == 4
+        lock.unlock()
+        if atGate {
+          cancelTarget?.cancel()
+          lock.lock()
+          cancelledAtGate = true
+          lock.unlock()
+        }
+        return Self.privateKey
+      },
+      notificationCache: cache, verifiedNames: names)
+    cancelTarget = resolver
+    let result = try XCTUnwrap(resolve(resolver))
+    lock.lock()
+    let triggered = cancelledAtGate
+    lock.unlock()
+    XCTAssertTrue(triggered)
+    XCTAssertEqual(result.title, "")
+    XCTAssertEqual(URLProtocolStub.requests.count, 1)
+    XCTAssertTrue(names.begins.isEmpty, "no optional read begins after the cutoff")
+  }
+
+  func testCancellationDiscardsAPendingVerifiedNameTicket() throws {
+    let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
+    // Unnamed, so a verified name would otherwise label this sender.
+    let profile = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 0, content: "{}")
+    weak var cancelTarget: BuzzPushNotificationResolver?
+    URLProtocolStub.handler = { request in
+      // The profile refresh runs after the ticket is registered and before delivery.
+      if URLProtocolStub.requests.count == 2 { cancelTarget?.cancel() }
+      return Self.response(request, status: 200,
+        data: try JSONEncoder().encode(URLProtocolStub.requests.count == 1 ? [message] : [profile]))
+    }
+    let names = FakeVerifiedNames(name: "Alice Verified")
+    let resolver = makeResolver(communitiesData: try snapshotData([community()]), verifiedNames: names)
+    cancelTarget = resolver
+    let result = try XCTUnwrap(resolve(resolver))
+    XCTAssertEqual(result.title, "", "a cancelled ticket yields no name")
+    XCTAssertEqual(names.begins.count, 1)
+    let read = try XCTUnwrap(names.reads.first)
+    XCTAssertGreaterThanOrEqual(read.cancels, 1)
+  }
+
+  func testLegacySnapshotBeginsNoVerifiedNameRead() throws {
+    let message = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 9, tags: [["h", Self.channelID]], content: "Hello")
+    let profile = try Self.signedEvent(privateKey: Self.profilePrivateKey,
+      createdAt: Self.now, kind: 0, content: #"{"name":"Alice"}"#)
+    var legacy = community()
+    legacy.notificationSessionID = nil
+    URLProtocolStub.handler = { request in
+      Self.response(request, status: 200,
+        data: try JSONEncoder().encode(URLProtocolStub.requests.count == 1 ? [message] : [profile]))
+    }
+    let names = FakeVerifiedNames(name: "Alice Verified")
+    let result = try XCTUnwrap(
+      resolve(makeResolver(communitiesData: try snapshotData([legacy]), verifiedNames: names)))
+    XCTAssertEqual(result.title, "Alice")
+    XCTAssertTrue(names.begins.isEmpty)
+  }
+
   func testMissingCacheRefreshesVerifiedProfileAndChannelIndependently() throws {
     let message = try Self.signedEvent(
       privateKey: Self.profilePrivateKey,
@@ -1554,7 +1761,9 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     cacheOverride: BuzzNotificationCache? = nil,
     now: Date = Date(),
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
-    makeRetrySession: (() -> URLSession)? = nil
+    verifiedNames: (any BuzzVerifiedNameReading)? = nil,
+    makeRetrySession: (() -> URLSession)? = nil,
+    tally: BuzzPushWakeTally? = nil
   ) -> BuzzPushNotificationResolver {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [URLProtocolStub.self]
@@ -1564,8 +1773,10 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       loadPrivateKey: { privateKeys[$0] },
       notificationCache: cacheOverride ?? makeNotificationCache(communitiesData: communitiesData, fixture: presentationCacheData, now: now),
       assertionIssuer: assertionIssuer,
+      verifiedNames: verifiedNames,
       now: { now },
-      makeRetrySession: makeRetrySession
+      makeRetrySession: makeRetrySession,
+      tally: tally
     )
   }
 

@@ -50,6 +50,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      if (find.text('Developer').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Developer').first);
+        await tester.pumpAndSettle();
+      }
     }
 
     Future<void> closeSettings() async {

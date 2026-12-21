@@ -26,7 +26,7 @@ class _EmojiSearchField extends StatelessWidget {
     return Padding(
       padding: padding,
       child: SizedBox(
-        height: 44,
+        height: expressiveAndroid ? 56 : 44,
         child: TextField(
           key: const ValueKey('emoji-picker-search'),
           controller: controller,
@@ -67,21 +67,29 @@ class _EmojiSearchField extends StatelessWidget {
               },
             ),
             filled: true,
-            fillColor: colors.surface,
+            fillColor: expressiveAndroid ? null : colors.surface,
             isDense: true,
-            contentPadding: const EdgeInsets.symmetric(vertical: Grid.xxs),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(Radii.full),
-              borderSide: BorderSide(color: colors.outlineVariant),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(Radii.full),
-              borderSide: BorderSide(color: colors.outlineVariant),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(Radii.full),
-              borderSide: BorderSide(color: colors.primary),
-            ),
+            contentPadding: expressiveAndroid
+                ? const EdgeInsets.symmetric(vertical: 18)
+                : const EdgeInsets.symmetric(vertical: Grid.xxs),
+            border: expressiveAndroid
+                ? filledFieldShape
+                : OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(Radii.full),
+                    borderSide: BorderSide(color: colors.outlineVariant),
+                  ),
+            enabledBorder: expressiveAndroid
+                ? null
+                : OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(Radii.full),
+                    borderSide: BorderSide(color: colors.outlineVariant),
+                  ),
+            focusedBorder: expressiveAndroid
+                ? null
+                : OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(Radii.full),
+                    borderSide: BorderSide(color: colors.primary),
+                  ),
           ),
         ),
       ),

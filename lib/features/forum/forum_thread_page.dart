@@ -338,6 +338,7 @@ class _ThreadContent extends HookConsumerWidget {
           ComposeBar(
             focusOnOpen: focusComposer,
             channelId: channelId,
+            threadHeadId: post.eventId,
             hintText: 'Reply to this post\u2026',
             textStyle: messageBodyTextStyle,
             onSend:
@@ -369,6 +370,9 @@ class _OriginalPost extends ConsumerWidget {
     final profile =
         ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
         ref.read(userCacheProvider.notifier).get(pk);
+    // A name only a background lookup cached still gets its verified name.
+    final users = ref.read(userCacheProvider.notifier);
+    if (users.needsSeenTracking(pk)) users.trackSeen([pk]);
     final displayName = watchChannelIdentityLabel(ref, post.channelId, pk);
 
     // Watch only profiles referenced by this post, so one arriving profile
@@ -504,6 +508,9 @@ class _ReplyRow extends ConsumerWidget {
     final profile =
         ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
         ref.read(userCacheProvider.notifier).get(pk);
+    // A name only a background lookup cached still gets its verified name.
+    final users = ref.read(userCacheProvider.notifier);
+    if (users.needsSeenTracking(pk)) users.trackSeen([pk]);
     final displayName = watchChannelIdentityLabel(ref, channelId, pk);
 
     // Watch only profiles referenced by this reply, so one arriving profile

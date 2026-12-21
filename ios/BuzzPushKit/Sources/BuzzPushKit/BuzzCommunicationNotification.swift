@@ -99,7 +99,8 @@ public struct BuzzCommunicationNotificationDescriptor: Equatable, Sendable {
     ) -> INSendMessageIntent {
       let senderAvatar = descriptor.senderAvatarPNG.map(INImage.init(imageData:))
       let sender = INPerson(
-        personHandle: INPersonHandle(value: descriptor.senderIdentifier, type: .unknown),
+        // When the profile has no name, INPerson.displayName falls back to the handle.
+        personHandle: INPersonHandle(value: nil, type: .unknown),
         nameComponents: nil,
         displayName: descriptor.senderDisplayName,
         image: senderAvatar,

@@ -10,12 +10,19 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
+import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../helpers/thread_ids.dart';
@@ -85,6 +92,7 @@ class _Fixture {
     _AuthNotifier? auth,
     ChannelMutesNotifier Function()? mutes,
     Set<String> unfollowed = const {},
+    List<Override> overrides = const [],
   }) {
     container = ProviderContainer(
       retry: (_, _) => null,
@@ -115,6 +123,7 @@ class _Fixture {
         ),
         channelMutesProvider.overrideWith(mutes ?? _MutedChannels.new),
         threadFollowsProvider.overrideWith(() => _Unfollowed(unfollowed)),
+        ...overrides,
       ],
     );
     addTearDown(container.dispose);
@@ -608,6 +617,58 @@ void main() {
     },
   );
 
+  test('a full Activity window with one extension-quiet and one agents-only '
+      'mention clears the badge and Home once read', () async {
+    final agent = 'a' * 64;
+    NostrEvent mention(
+      String id,
+      String author,
+      int at, {
+      bool agentsOnly = false,
+    }) => NostrEvent(
+      id: id,
+      pubkey: author,
+      createdAt: at,
+      kind: 9,
+      tags: [
+        const ['h', 'ch-a'],
+        const ['p', 'reader'],
+        if (agentsOnly) const ['audience', 'agents'],
+      ],
+      content: 'An update',
+      sig: '',
+    );
+    final fixture = _Fixture(
+      activity: ActivityNotifier(),
+      session: _HistorySession([
+        for (var i = 0; i < 48; i++)
+          mention('person-${i.toString().padLeft(2, '0')}', 'sender', 100 + i),
+        mention('extension-quiet', agent, 148),
+        mention('agents-only', agent, 149, agentsOnly: true),
+      ]),
+      contexts: {'ch-a': 149},
+      overrides: [
+        quietAgentScopesProvider.overrideWith(
+          () => _QuietScopes(
+            QuietAgentScopes.of(const [QuietAgentConversation.channel('ch-a')]),
+          ),
+        ),
+        knownAgentPubkeysProvider.overrideWithValue({agent}),
+        userCacheProvider.overrideWith(_NoProfiles.new),
+      ],
+    );
+    await fixture.load();
+
+    // The one agents-only mention leaves the window short of the limit, so
+    // Activity pages once, as main does; that page reaches the end of
+    // history, and the extension-quiet mention isn't shown.
+    final feed = await fixture.container.read(activityProvider.future);
+    expect(feed.mentions, hasLength(48));
+    expect(feed.complete, isTrue);
+    expect(fixture.container.read(catchUpIncompleteProvider), isFalse);
+    expect(fixture.badge, UnreadBadge.clear);
+  });
+
   group('while an Activity source is missing', () {
     test('an unread row raises a clear icon', () async {
       var feed = _feed(const []);
@@ -660,12 +721,6 @@ void main() {
       await fixture.load();
       expect(fixture.badge, UnreadBadge.pending);
     });
-  });
-
-  test('platformCount maps pending to null, clear to 0, unread to 1', () {
-    expect(UnreadBadge.pending.platformCount, isNull);
-    expect(UnreadBadge.clear.platformCount, 0);
-    expect(UnreadBadge.unread.platformCount, 1);
   });
 }
 
@@ -826,4 +881,17 @@ class _Unfollowed extends ThreadFollowsNotifier {
   @override
   ThreadFollowsState build() =>
       ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
+}
+
+class _QuietScopes extends QuietAgentScopesNotifier {
+  _QuietScopes(this.initial);
+  final QuietAgentScopes initial;
+
+  @override
+  QuietAgentScopes build() => initial;
+}
+
+class _NoProfiles extends UserCacheNotifier {
+  @override
+  Map<String, UserProfile> build() => const {};
 }

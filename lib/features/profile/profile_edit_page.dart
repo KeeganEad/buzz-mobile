@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'dart:async';
@@ -72,6 +73,7 @@ class ProfileEditPage extends HookConsumerWidget {
     );
     final isSavingAvatar = useState(false);
     final isClosingAvatar = useState(false);
+    final isPickingAvatar = useState(false);
     final avatarSaveError = useState<String?>(null);
     final isImageCameraActive = useState(false);
     final avatarTransition = useAnimationController(
@@ -167,7 +169,9 @@ class ProfileEditPage extends HookConsumerWidget {
     }
 
     Future<void> closeAvatarEditor({bool whileSaving = false}) async {
-      if ((isSavingAvatar.value && !whileSaving) || isClosingAvatar.value) {
+      if ((isSavingAvatar.value && !whileSaving) ||
+          isClosingAvatar.value ||
+          isPickingAvatar.value) {
         return;
       }
       isClosingAvatar.value = true;
@@ -185,7 +189,11 @@ class ProfileEditPage extends HookConsumerWidget {
     }
 
     Future<void> saveAvatar() async {
-      if (isSavingAvatar.value || isClosingAvatar.value) return;
+      if (isSavingAvatar.value ||
+          isClosingAvatar.value ||
+          isPickingAvatar.value) {
+        return;
+      }
       final openingConfig = avatarEditConfig.value;
       if (openingConfig == null) return;
       final saveConfig = ref.read(relayConfigProvider);
@@ -265,14 +273,16 @@ class ProfileEditPage extends HookConsumerWidget {
                         key: const ValueKey('avatar-editor-back'),
                         icon: IosGlassNavigationIcon.back,
                         semanticLabel: 'Back to profile',
-                        onPressed: isClosingAvatar.value
+                        onPressed:
+                            isClosingAvatar.value || isPickingAvatar.value
                             ? null
                             : () => unawaited(closeAvatarEditor()),
                       )
                     : IconButton(
                         key: const ValueKey('avatar-editor-back'),
                         tooltip: 'Back to profile',
-                        onPressed: isClosingAvatar.value
+                        onPressed:
+                            isClosingAvatar.value || isPickingAvatar.value
                             ? null
                             : () => unawaited(closeAvatarEditor()),
                         icon: const Icon(BuzzIcons.arrowLeft),
@@ -289,7 +299,8 @@ class ProfileEditPage extends HookConsumerWidget {
                       onPressed:
                           canSaveAvatar &&
                               !isSavingAvatar.value &&
-                              !isClosingAvatar.value
+                              !isClosingAvatar.value &&
+                              !isPickingAvatar.value
                           ? () {
                               unawaited(HapticFeedback.lightImpact());
                               unawaited(saveAvatar());
@@ -306,7 +317,8 @@ class ProfileEditPage extends HookConsumerWidget {
                         onTap:
                             canSaveAvatar &&
                                 !isSavingAvatar.value &&
-                                !isClosingAvatar.value
+                                !isClosingAvatar.value &&
+                                !isPickingAvatar.value
                             ? () {
                                 unawaited(HapticFeedback.lightImpact());
                                 unawaited(saveAvatar());
@@ -348,6 +360,8 @@ class ProfileEditPage extends HookConsumerWidget {
                               onImageCameraActiveChanged: (active) {
                                 isImageCameraActive.value = active;
                               },
+                              onBusyChanged: (busy) =>
+                                  isPickingAvatar.value = busy,
                               imageCaptureBuilder: imageAvatarCaptureBuilder,
                             ),
                           ),
@@ -619,14 +633,14 @@ class _ProfileTextEditSheet extends HookWidget {
               controller: controller,
               autofocus: true,
               enabled: !isSaving.value,
-              minLines: multiline ? 4 : 1,
+              minLines: multiline ? (expressiveAndroid ? 5 : 4) : 1,
               maxLines: multiline ? 6 : 1,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: multiline
                   ? TextInputAction.newline
                   : TextInputAction.done,
               onSubmitted: multiline ? null : (_) => unawaited(save()),
-              decoration: InputDecoration(hintText: hintText),
+              decoration: editorField(hintText),
             ),
             if (error.value != null) ...[
               const SizedBox(height: Grid.xxs),

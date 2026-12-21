@@ -12,7 +12,7 @@ final verifiedProfileHttpClientProvider = Provider<http.Client>((ref) {
 });
 
 final verifiedProfileDiscoveryFetchProvider =
-    Provider<Future<Object?> Function()>((ref) {
+    Provider<Future<Nip11Document> Function()>((ref) {
       final client = ref.watch(verifiedProfileHttpClientProvider);
       final uri = Uri.parse(
         ref.watch(relayConfigProvider.select((config) => config.baseUrl)),

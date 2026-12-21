@@ -412,7 +412,41 @@ void main() {
       channelId: channelId,
       channelCatchUp: true,
     );
-    notifier.markContextUnread(otherMsgKey, channelId: channelId);
+    notifier.markContextUnread(
+      otherMsgKey,
+      channelId: channelId,
+      threadRootId: 'root',
+    );
+    expect(
+      notifier.coversUndisplayedMark(
+        channelId,
+        threadContextKey('other'),
+        const {},
+      ),
+      isFalse,
+    );
+    expect(
+      notifier.coversUndisplayedMark(
+        channelId,
+        threadContextKey('root'),
+        const {},
+      ),
+      isTrue,
+    );
+    expect(
+      notifier.coversUndisplayedMark(channelId, threadContextKey('root'), {
+        'msg-2': now,
+      }),
+      isFalse,
+    );
+    expect(
+      notifier.coversUndisplayedMark(
+        channelId,
+        activityContextKey(channelId),
+        const {},
+      ),
+      isTrue,
+    );
 
     // An older peer advances `activity:<channel>`, not the channel frontier.
     notifier.markContextRead(activityContextKey(channelId), now);

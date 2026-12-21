@@ -325,10 +325,12 @@ class _MessageList extends HookConsumerWidget {
           : displayEntries.length - 1 - chronologicalIndex;
     }
 
-    double latestAlignment() {
+    double latestAlignment({double? inset}) {
       final viewportHeight = timelineViewportHeight.value;
       return viewportHeight > 0
-          ? (timelineBottomInset() / viewportHeight).clamp(0.0, 1.0).toDouble()
+          ? ((inset ?? timelineBottomInset()) / viewportHeight)
+                .clamp(0.0, 1.0)
+                .toDouble()
           : 0.0;
     }
 
@@ -451,12 +453,16 @@ class _MessageList extends HookConsumerWidget {
       markTargetPlaced();
     }
 
+    bool mayFollowLatest() => followsLatest.value && !hasUserScrolled.value;
+
     final scrollToLatest = _useScrollToLatest(
       context,
       itemScrollController: itemScrollController,
       isAutoScrolling: isAutoScrolling,
       reversedIndexOf: reversedIndexOf,
       latestAlignment: latestAlignment,
+      timelineBottomInset: timelineBottomInset,
+      mayFollowLatest: mayFollowLatest,
       onStart: () {
         releaseInitialMessage();
         followsLatest.value = true;
@@ -536,20 +542,14 @@ class _MessageList extends HookConsumerWidget {
     }
 
     void realignLatestAfterLayoutChange() {
-      if (latestRealignmentQueued.value ||
-          isAutoScrolling.value ||
-          !followsLatest.value ||
-          hasUserScrolled.value) {
-        return;
-      }
+      bool canRealign() => !isAutoScrolling.value && mayFollowLatest();
+      if (latestRealignmentQueued.value || !canRealign()) return;
       latestRealignmentQueued.value = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         latestRealignmentQueued.value = false;
         if (!context.mounted ||
             !itemScrollController.isAttached ||
-            isAutoScrolling.value ||
-            !followsLatest.value ||
-            hasUserScrolled.value ||
+            !canRealign() ||
             latestIsAtBoundary()) {
           return;
         }
@@ -835,16 +835,14 @@ class _MessageList extends HookConsumerWidget {
         followsLatest.value = true;
         hasUserScrolled.value = false;
       }
-      if (!followsLatest.value || hasUserScrolled.value) {
-        hasUnseenLatestEntry.value = true;
-      }
+      if (!mayFollowLatest()) hasUnseenLatestEntry.value = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
         final awaitingTarget =
             pendingTarget?.placed == false &&
             initialThreadRootId == null &&
             localSendId == null;
-        if (followsLatest.value && !hasUserScrolled.value && !awaitingTarget) {
+        if (mayFollowLatest() && !awaitingTarget) {
           scrollToLatest(targetMessageId: localSendId, afterArrival: true);
           return;
         }
