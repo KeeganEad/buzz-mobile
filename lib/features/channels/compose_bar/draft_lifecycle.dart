@@ -43,6 +43,9 @@ Future<void> _sendTextOnlyDraft({
   List<List<String>>? sentTags;
   List<String>? sentDmPartners;
   final queueAtSubmit = onQueueText;
+  // The membership this send was made under, which a refused copy stays with.
+  final scopeAtSubmit = outboxScopeForSubmit(container);
+  String? savedElsewhere;
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
@@ -105,7 +108,19 @@ Future<void> _sendTextOnlyDraft({
         tags,
         failed: true,
         dmPartners: sentDmPartners,
+        sentScope: scopeAtSubmit,
       );
+      // Saved under the community it was sent in, which is no longer the one
+      // shown, so the person is told where to find it. With none shown, a
+      // community is reloading in place and the row appears once it is back.
+      final shown = container.read(textOutboxScopeProvider);
+      if (scopeAtSubmit != null && shown != null && shown != scopeAtSubmit) {
+        final name = savedCommunityForScope(
+          container,
+          scopeAtSubmit,
+        )?.name.trim();
+        savedElsewhere = name == null || name.isEmpty ? 'that community' : name;
+      }
     } catch (storageError) {
       debugPrint('Could not keep a refused send: ${storageError.runtimeType}');
       return storageError;
@@ -121,6 +136,15 @@ Future<void> _sendTextOnlyDraft({
     if (context.mounted && draftChanged()) {
       messenger?.showFeedbackSnackBar(
         const SnackBar(content: Text('Not sent. Message changed.')),
+        kind: ToastKind.error,
+      );
+      return;
+    }
+    // With an outbox but no identity to bind the send to, a refusal couldn't
+    // keep the text behind a newer draft, so keep it in the composer.
+    if (onQueueText != null && scopeAtSubmit == null) {
+      messenger?.showFeedbackSnackBar(
+        const SnackBar(content: Text('Not sent. Try again in a moment.')),
         kind: ToastKind.error,
       );
       return;
@@ -195,7 +219,13 @@ Future<void> _sendTextOnlyDraft({
         ? null
         : await keepRefusedSend(error);
     messenger?.showFeedbackSnackBar(
-      SnackBar(content: Text(_sendFailureMessage(notSaved ?? error))),
+      SnackBar(
+        content: Text(
+          savedElsewhere == null
+              ? _sendFailureMessage(notSaved ?? error)
+              : 'Not sent. Saved to Not sent in $savedElsewhere.',
+        ),
+      ),
       kind: ToastKind.error,
     );
   }

@@ -575,12 +575,18 @@ void main() {
 
   test('offline text survives restart, waits for the orphan sweep, and signs '
       'in compose order', () async {
+    // Readers of one membership hear only writes to it.
+    final otherWrites = <int>[];
+    final listening = store.changesFor(_otherSigner).listen(otherWrites.add);
     await store.enqueue(_scope, 'one', _draft('first'));
     await store.enqueue(_scope, 'one', _draft('duplicate tap'));
     await store.enqueue(_scope, 'two', _draft('second'));
     await store.enqueue(_otherSigner, 'orphan', _draft('removed signer'));
     await store.enqueue(_scope, 'three', _draft('third'));
     await store.enqueue(_scope, 'again', _draft('third'));
+    await Future<void>.delayed(Duration.zero);
+    await listening.cancel();
+    expect(otherWrites, hasLength(1));
     reopen();
     final beforeConnect = await store.list(_scope);
     expect(beforeConnect.map((row) => row.id), [

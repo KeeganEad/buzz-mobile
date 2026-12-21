@@ -63,6 +63,8 @@ import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/share/pending_share.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
+import '../../shared/outbox/text_outbox_store.dart';
+import 'text_outbox_provider.dart';
 import 'camera_capture_cleanup.dart';
 import 'channel.dart';
 import 'channel_management_provider.dart';
@@ -132,6 +134,7 @@ typedef ComposeBarOnQueueText =
       NostrEvent? possiblySent,
       bool failed,
       List<String>? dmPartners,
+      TextOutboxScope? sentScope,
     });
 
 typedef ComposeBarOnSend =

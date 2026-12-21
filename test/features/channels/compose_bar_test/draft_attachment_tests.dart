@@ -84,6 +84,7 @@ void draftAttachmentTests() {
                 possiblySent,
                 bool failed = false,
                 List<String>? dmPartners,
+                TextOutboxScope? sentScope,
               }) async {
                 await store.enqueue(scope, id, (
                   channelId: 'channel-1',

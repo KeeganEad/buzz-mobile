@@ -66,8 +66,9 @@ class _ThreadComposer extends ConsumerWidget {
                   possiblySent,
                   failed = false,
                   dmPartners,
+                  sentScope,
                 }) => queueText(
-                  scope: scope,
+                  scope: sentScope ?? scope,
                   id: id,
                   channelId: channelId,
                   channel: channel,

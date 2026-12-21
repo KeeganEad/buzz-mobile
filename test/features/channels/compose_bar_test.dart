@@ -57,6 +57,7 @@ import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/mentions/mention_candidates_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/text_outbox_delivery.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/photo_library.dart';
 import 'package:buzz/features/channels/voice_note_play_pause_icon.dart';
@@ -317,6 +318,12 @@ Widget _buildComposeBar({
   );
   return ProviderScope(
     overrides: [
+      // A send with an outbox is made under a membership.
+      if (onQueueText != null)
+        textOutboxScopeProvider.overrideWithValue((
+          communityId: 'test-community',
+          pubkey: 'a' * 64,
+        )),
       ...overrides,
       if (ownedAgents != null)
         ownedAgentDirectoryProvider.overrideWith((ref) async => ownedAgents),
@@ -1716,6 +1723,7 @@ void main() {
                   possiblySent,
                   bool failed = false,
                   List<String>? dmPartners,
+                  TextOutboxScope? sentScope,
                 }) async {
                   fail('A connected send should use the optimistic timeline.');
                 },
@@ -1814,6 +1822,7 @@ void main() {
               possiblySent,
               bool failed = false,
               List<String>? dmPartners,
+              TextOutboxScope? sentScope,
             }) {
               expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
               expect(content, text.trim());
@@ -1929,6 +1938,7 @@ void main() {
                 possiblySent,
                 bool failed = false,
                 List<String>? dmPartners,
+                TextOutboxScope? sentScope,
               }) async {
                 queued.add((recipients, tags));
               },
@@ -1973,6 +1983,7 @@ void main() {
                 possiblySent,
                 bool failed = false,
                 List<String>? dmPartners,
+                TextOutboxScope? sentScope,
               }) async {
                 fail('An image is not queued.');
               },

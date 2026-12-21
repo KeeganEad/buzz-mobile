@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/auth/auth_provider.dart';
+import '../../shared/community/community.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/me_assistants.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
@@ -28,9 +29,22 @@ final textOutboxSupportedProvider = Provider<bool>(
 
 /// The active saved membership authorized to enqueue and deliver text.
 final textOutboxScopeProvider = Provider<TextOutboxScope?>((ref) {
-  final active = ref.watch(activeCommunityProvider).asData?.value;
-  final config = ref.watch(relayConfigProvider);
-  final pubkey = ref.watch(myPubkeyProvider);
+  return _membershipScope(
+    active: ref.watch(activeCommunityProvider).asData?.value,
+    config: ref.watch(relayConfigProvider),
+    pubkey: ref.watch(myPubkeyProvider),
+    communities: () => ref.watch(communityListProvider).asData?.value,
+  );
+});
+
+/// The membership the session is on: the active community, when the relay
+/// config is on it and it is still saved with the same key.
+TextOutboxScope? _membershipScope({
+  required Community? active,
+  required RelayConfig config,
+  required String? pubkey,
+  required List<Community>? Function() communities,
+}) {
   if (active == null ||
       pubkey == null ||
       !config.isSameCommunity(
@@ -38,29 +52,73 @@ final textOutboxScopeProvider = Provider<TextOutboxScope?>((ref) {
       )) {
     return null;
   }
-  final communities = ref.watch(communityListProvider).asData?.value;
-  if (communities?.any(
+  if (communities()?.any(
         (item) => item.id == active.id && item.nsec == active.nsec,
       ) !=
       true) {
     return null;
   }
   return (communityId: active.id, pubkey: pubkey);
-});
+}
 
-final _outboxChangesProvider = StreamProvider.autoDispose<int>((ref) {
-  return ref.watch(textOutboxStoreProvider).changes;
-});
+final _outboxChangesProvider = StreamProvider.autoDispose
+    .family<int, TextOutboxScope>((ref, scope) {
+      return ref.watch(textOutboxStoreProvider).changesFor(scope);
+    });
 
 /// The scope's recoverable text, updated after each durable change.
 final textOutboxMessagesProvider = FutureProvider.autoDispose
     .family<List<TextOutboxMessage>, TextOutboxScope>((ref, scope) {
-      ref.watch(_outboxChangesProvider);
+      ref.watch(_outboxChangesProvider(scope));
       return ref.read(textOutboxStoreProvider).list(scope);
     });
 
+String? _signerOf(Community community) =>
+    (pubkeyFromNsec(community.nsec?.trim()) ?? community.pubkey)?.toLowerCase();
+
+/// The scope a send is made under: the one shown, or, while a reload in place
+/// leaves none, the active community the session is on, with its signer.
+/// There is none while the session is on another relay, so nothing binds a
+/// send to a community it isn't sent to.
+TextOutboxScope? outboxScopeForSubmit(ProviderContainer container) {
+  final shown = container.read(textOutboxScopeProvider);
+  if (shown != null) return shown;
+  final active = container.read(activeCommunityProvider).value;
+  final signer = active == null ? null : _signerOf(active);
+  return signer == null || signer.isEmpty
+      ? null
+      : _membershipScope(
+          active: active,
+          config: container.read(relayConfigProvider),
+          pubkey: signer,
+          communities: () => container.read(communityListProvider).value,
+        );
+}
+
+/// The saved community [scope] belongs to, if it and its signer are still on
+/// this device. A removal or sign-out is deliberate and leaves nothing, so
+/// a scope that no longer names one has no row to wait in.
+Community? savedCommunityForScope(
+  ProviderContainer container,
+  TextOutboxScope scope,
+) {
+  final communities = container.read(communityListProvider).value;
+  for (final community in communities ?? const <Community>[]) {
+    if (community.id != scope.communityId || community.accountSyncRemoved) {
+      continue;
+    }
+    if (_signerOf(community) == scope.pubkey.toLowerCase()) return community;
+  }
+  return null;
+}
+
 /// Enqueues the settled composer payload and checks that it still belongs to
 /// the active community. A local write failure propagates to the composer.
+/// A [failed] row is decided from the saved memberships, with no wait: while
+/// that community and signer are still saved, it is written under the scope it
+/// was sent under, even when another community or account is shown (or none,
+/// during a reload in place), and waits there until the person returns.
+/// Otherwise it is dropped.
 final queueConversationTextProvider = Provider(
   (ref) =>
       ({
@@ -80,7 +138,10 @@ final queueConversationTextProvider = Provider(
         bool failed = false,
         List<String>? sentDmPartners,
       }) async {
-        if (scope == null || ref.read(textOutboxScopeProvider) != scope) {
+        if (scope == null ||
+            ref.read(textOutboxScopeProvider) != scope &&
+                !(failed &&
+                    savedCommunityForScope(ref.container, scope) != null)) {
           throw ActiveCommunityChangedError('Queued send changed communities.');
         }
         // A possibly delivered event is republished as signed, so its row
@@ -161,6 +222,14 @@ final queueConversationTextProvider = Provider(
           throw StateError(
             'Couldn’t save this message on your device. Try again.',
           );
+        }
+        // A removal that landed during the write leaves nothing on disk.
+        if (failed && savedCommunityForScope(ref.container, scope) == null) {
+          await ref
+              .read(textOutboxStoreProvider)
+              .discard(scope, id)
+              .then((_) {}, onError: (Object _) {});
+          throw ActiveCommunityChangedError('Queued send changed communities.');
         }
       },
 );
