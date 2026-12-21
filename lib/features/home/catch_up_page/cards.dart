@@ -102,11 +102,16 @@ class _CardMessage extends ConsumerWidget {
     required this.style,
     this.tags = const [],
     this.own = false,
+    this.marksUnnotified = false,
   });
   final String text, channelId;
   final TextStyle style;
   final List<List<String>> tags;
   final bool own;
+
+  /// Passed to [MessageContent.marksUnnotified]: only a card showing the
+  /// original message, not a folded edit, can tell whom it notified.
+  final bool marksUnnotified;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -142,6 +147,7 @@ class _CardMessage extends ConsumerWidget {
         child: MessageContent(
           content: text,
           tags: tags,
+          marksUnnotified: marksUnnotified,
           baseStyle: style,
           ownMessage: own,
           externalBubble: own,
@@ -409,6 +415,8 @@ class _ChannelRecap extends StatelessWidget {
             message.content,
             channelId: item.channel.id,
             tags: message.tags,
+            // Home folds an edit in without an edited marker.
+            marksUnnotified: !message.edited,
             style: messageBodyTextStyle.copyWith(color: ink),
           ),
         ),

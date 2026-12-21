@@ -56,6 +56,17 @@ void _wesRegressionTests() {
       await tester.pumpAndSettle();
       expect(find.text('live edit'), findsOneWidget);
       expect(find.text('unauthorized'), findsNothing);
+      // The edit's tags drop the original recipients, so a name it shows
+      // isn't marked as not notified.
+      final link = '[@Honey](nostr:${fullNpub(author)!})';
+      relay.deliver('mobile', edit(author, 104, 'Updated $link'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<MessageMentionPill>(find.byType(MessageMentionPill))
+            .quiet,
+        isFalse,
+      );
     },
   );
   // The newest edit can reach either source first: Home's own history for

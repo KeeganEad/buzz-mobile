@@ -380,9 +380,14 @@ class MessageContent extends HookConsumerWidget {
       ref.watch(customEmojiListProvider),
     );
     // The keys this message notified, so the names it didn't notify draw as
-    // such. An edit carries no tags, and a thread reply's channel copy names
-    // everyone as a reference, so neither can say.
-    final notified = marksUnnotified && !edited && !isThreadChannelCopy(tags)
+    // such. An edit's tags don't carry the original recipients, untagged
+    // text isn't a message's, and a thread reply's channel copy names
+    // everyone as a reference, so none of them can say.
+    final notified =
+        marksUnnotified &&
+            !edited &&
+            tags.isNotEmpty &&
+            !isThreadChannelCopy(tags)
         ? loadedMentions.addressed
         : null;
     final mentionPresentationKey = [

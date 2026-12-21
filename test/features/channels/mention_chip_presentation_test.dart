@@ -302,6 +302,15 @@ void main() {
           false,
         ),
         (
+          // Untagged text isn't a message's, so it can't say whom it notified.
+          'no tags',
+          const [],
+          true,
+          false,
+          false,
+          false,
+        ),
+        (
           'both tagged p',
           [
             ['h', 'room'],
