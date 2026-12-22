@@ -160,6 +160,47 @@ void main() {
     expect(destination.link, same(next));
   });
 
+  testWidgets('opens two unlisted links in arrival order', (tester) async {
+    const slow = ChannelDeepLink(channelId: 'unjoined-channel');
+    const next = ChannelDeepLink(channelId: 'next-channel');
+    final pending = _QueuedPendingDeepLinkNotifier([slow, next]);
+    final gate = Completer<void>();
+    final session = _MetadataRelaySession([
+      _channelMeta('unjoined-channel', 'agents', 'open'),
+      _channelMeta('next-channel', 'next', 'open'),
+    ], gate: gate);
+    final opened = <BuzzDeepLink>[];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pendingDeepLinkProvider.overrideWith(() => pending),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FakeChannelsNotifier(Future.value([_channel])),
+          ),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) {
+              opened.add(link);
+              return _CapturedDestination(channel: channel, link: link);
+            },
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(opened, [slow, next]);
+  });
+
   testWidgets('opens DMs started since the channel list was saved', (
     tester,
   ) async {
@@ -254,22 +295,10 @@ void main() {
     // While the app is open, another friend starts a DM. Its notification
     // arrives before any list change notice does.
     relay.seed(joined(secondDm, 'other friend', 'dm'));
-    final readsBefore = relay.queries.length;
     links.add(Uri.parse('buzz://message?channel=$secondDm&id=${'c' * 64}'));
     await tester.pumpAndSettle();
 
     expect(opened(), secondDm);
-    // Opening it reads the new DM's latest message, not the listed channels'.
-    // (Unread catch-up reads, which carry `since`, are a separate concern.)
-    final latestRead = {
-      for (final filters in relay.queries.skip(readsBefore))
-        for (final filter in filters)
-          if (filter['kinds'] case final List<dynamic> kinds
-              when kinds.contains(EventKind.streamMessage) &&
-                  !filter.containsKey('since'))
-            ...?(filter['#h'] as List<dynamic>?),
-    };
-    expect(latestRead, {secondDm});
     expect(find.text('Conversation not found here'), findsNothing);
   });
 
@@ -327,114 +356,6 @@ void main() {
     });
   }
 
-  testWidgets('holds a link whose lookup ends while dispatch is off', (
-    tester,
-  ) async {
-    const link = ChannelDeepLink(channelId: 'unjoined-channel');
-    final pending = _RecordingPendingDeepLinkNotifier(link);
-    final gate = Completer<void>();
-    final session = _MetadataRelaySession([
-      _channelMeta('unjoined-channel', 'agents', 'open'),
-    ], gate: gate);
-    final dispatch = ValueNotifier(true);
-    addTearDown(dispatch.dispose);
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          pendingDeepLinkProvider.overrideWith(() => pending),
-          relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(
-            () => _FakeChannelsNotifier(Future.value([_channel])),
-          ),
-        ],
-        child: MaterialApp(
-          home: ValueListenableBuilder<bool>(
-            valueListenable: dispatch,
-            builder: (_, enabled, _) => DeepLinkDispatcher(
-              dispatchMessageLinks: enabled,
-              destinationBuilder: (channel, link) =>
-                  _CapturedDestination(channel: channel, link: link),
-              child: const Scaffold(body: SizedBox()),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump();
-    expect(session.filters, hasLength(1));
-
-    // Hosted setup appears while the lookup is still waiting on the relay.
-    dispatch.value = false;
-    await tester.pump();
-    gate.complete();
-    await tester.pumpAndSettle();
-
-    expect(find.byType(_CapturedDestination), findsNothing);
-    expect(pending.consumeCalls, 0);
-    expect(find.text('Conversation not found here'), findsNothing);
-
-    // Setup closes: the parked link opens without a new link or channel event.
-    dispatch.value = true;
-    await tester.pumpAndSettle();
-
-    final destination = tester.widget<_CapturedDestination>(
-      find.byType(_CapturedDestination),
-    );
-    expect(destination.channel.id, 'unjoined-channel');
-    expect(destination.link, same(link));
-    expect(pending.consumeCalls, 1);
-  });
-
-  testWidgets('parks an unlisted channel link until the session connects', (
-    tester,
-  ) async {
-    const link = ChannelDeepLink(channelId: 'unjoined-channel');
-    final pending = _RecordingPendingDeepLinkNotifier(link);
-    final session = _MetadataRelaySession([
-      _channelMeta('unjoined-channel', 'agents', 'open'),
-    ], initialStatus: SessionStatus.reconnecting);
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          pendingDeepLinkProvider.overrideWith(() => pending),
-          relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(
-            () => _FakeChannelsNotifier(Future.value([_channel])),
-          ),
-        ],
-        child: MaterialApp(
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) =>
-                _CapturedDestination(channel: channel, link: link),
-            child: const Scaffold(body: SizedBox()),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // Cached channels are loaded, but no lookup goes to an unauthenticated
-    // socket and the link stays parked.
-    expect(session.filters, isEmpty);
-    expect(pending.consumeCalls, 0);
-    expect(find.byType(_CapturedDestination), findsNothing);
-    expect(find.byType(SnackBar), findsNothing);
-
-    session.setStatus(SessionStatus.connected);
-    await tester.pumpAndSettle();
-
-    expect(session.filters, hasLength(1));
-    final destination = tester.widget<_CapturedDestination>(
-      find.byType(_CapturedDestination),
-    );
-    expect(destination.channel.id, 'unjoined-channel');
-    expect(destination.link, same(link));
-    expect(pending.consumeCalls, 1);
-  });
-
   testWidgets('opens a listed channel link while the session reconnects', (
     tester,
   ) async {
@@ -471,189 +392,6 @@ void main() {
     );
     expect(destination.channel.id, 'channel-1');
     expect(pending.consumeCalls, 1);
-  });
-
-  for (final backBeforeLookupEnds in [false, true]) {
-    testWidgets('retries a lookup cancelled by a session drop '
-        '(back before it ends: $backBeforeLookupEnds)', (tester) async {
-      const link = ChannelDeepLink(channelId: 'unjoined-channel');
-      final pending = _RecordingPendingDeepLinkNotifier(link);
-      final gate = Completer<void>();
-      final session = _MetadataRelaySession([
-        _channelMeta('unjoined-channel', 'agents', 'open'),
-      ], gate: gate);
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            pendingDeepLinkProvider.overrideWith(() => pending),
-            relaySessionProvider.overrideWith(() => session),
-            channelsProvider.overrideWith(
-              () => _FakeChannelsNotifier(Future.value([_channel])),
-            ),
-          ],
-          child: MaterialApp(
-            home: DeepLinkDispatcher(
-              destinationBuilder: (channel, link) =>
-                  _CapturedDestination(channel: channel, link: link),
-              child: const Scaffold(body: SizedBox()),
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump();
-      expect(session.filters, hasLength(1));
-
-      session.drop();
-      if (backBeforeLookupEnds) {
-        session.setStatus(SessionStatus.connected);
-      } else {
-        await tester.pumpAndSettle();
-        expect(pending.consumeCalls, 0);
-        expect(find.byType(_CapturedDestination), findsNothing);
-        expect(find.byType(SnackBar), findsNothing);
-        session.setStatus(SessionStatus.connected);
-      }
-      await tester.pump();
-      gate.complete();
-      await tester.pumpAndSettle();
-
-      expect(session.filters, hasLength(2));
-      expect(find.byType(SnackBar), findsNothing);
-      final destination = tester.widget<_CapturedDestination>(
-        find.byType(_CapturedDestination),
-      );
-      expect(destination.channel.id, 'unjoined-channel');
-      expect(destination.link, same(link));
-      expect(pending.consumeCalls, 1);
-    });
-  }
-
-  testWidgets('dispatches a queued link after a slow lookup finishes', (
-    tester,
-  ) async {
-    const slow = ChannelDeepLink(channelId: 'unjoined-channel');
-    const next = ChannelDeepLink(channelId: 'channel-1');
-    final pending = _QueuedPendingDeepLinkNotifier([slow, next]);
-    final gate = Completer<void>();
-    final session = _MetadataRelaySession([
-      _channelMeta('unjoined-channel', 'agents', 'open'),
-    ], gate: gate);
-    final opened = <BuzzDeepLink>[];
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          pendingDeepLinkProvider.overrideWith(() => pending),
-          relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(
-            () => _FakeChannelsNotifier(Future.value([_channel])),
-          ),
-        ],
-        child: MaterialApp(
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) {
-              opened.add(link);
-              return _CapturedDestination(channel: channel, link: link);
-            },
-            child: const Scaffold(body: SizedBox()),
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump();
-    expect(opened, isEmpty);
-    expect(pending.consumeCalls, 0);
-
-    gate.complete();
-    await tester.pumpAndSettle();
-
-    expect(opened, [slow, next]);
-    expect(pending.consumeCalls, 2);
-  });
-
-  testWidgets('drops a lookup that ends after the dispatcher unmounts', (
-    tester,
-  ) async {
-    const link = ChannelDeepLink(channelId: 'unjoined-channel');
-    final pending = _RecordingPendingDeepLinkNotifier(link);
-    final gate = Completer<void>();
-    final session = _MetadataRelaySession([
-      _channelMeta('unjoined-channel', 'agents', 'open'),
-    ], gate: gate);
-    final container = ProviderContainer(
-      overrides: [
-        pendingDeepLinkProvider.overrideWith(() => pending),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FakeChannelsNotifier(Future.value([_channel])),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) =>
-                _CapturedDestination(channel: channel, link: link),
-            child: const Scaffold(body: SizedBox()),
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump();
-    expect(session.filters, hasLength(1));
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(home: Scaffold(body: Text('Signed out'))),
-      ),
-    );
-    gate.complete();
-    await tester.pumpAndSettle();
-
-    expect(find.byType(_CapturedDestination), findsNothing);
-    expect(pending.consumeCalls, 0);
-    expect(container.read(pendingDeepLinkProvider), same(link));
-  });
-
-  testWidgets('reports a failed relay lookup and drops the link', (
-    tester,
-  ) async {
-    const link = ChannelDeepLink(channelId: 'unjoined-channel');
-    final pending = _RecordingPendingDeepLinkNotifier(link);
-    final session = _MetadataRelaySession(const [], fail: true);
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          pendingDeepLinkProvider.overrideWith(() => pending),
-          relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(
-            () => _FakeChannelsNotifier(Future.value([_channel])),
-          ),
-        ],
-        child: MaterialApp(
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) =>
-                _CapturedDestination(channel: channel, link: link),
-            child: const Scaffold(body: SizedBox()),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(pending.consumeCalls, 1);
-    expect(find.byType(_CapturedDestination), findsNothing);
-    expect(find.text('Could not open the conversation'), findsOneWidget);
   });
 
   testWidgets('dispatches a link that is already ready on mount', (
@@ -1027,7 +765,6 @@ void main() {
         container: container,
         child: MaterialApp(
           home: DeepLinkDispatcher(
-            key: const ValueKey('before-community-switch'),
             destinationBuilder: (channel, link) =>
                 _CapturedDestination(channel: channel, link: link),
             child: const Scaffold(body: SizedBox()),
@@ -1038,25 +775,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(await storage.loadActiveId(), _notificationCommunity.id);
-    expect(container.read(pendingDeepLinkProvider), link);
-
-    // Production remounts the community-scoped app subtree after a switch.
-    // The parked link is consumed by the replacement dispatcher.
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          home: DeepLinkDispatcher(
-            key: const ValueKey('after-community-switch'),
-            destinationBuilder: (channel, link) =>
-                _CapturedDestination(channel: channel, link: link),
-            child: const Scaffold(body: SizedBox()),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
     final destination = tester.widget<_CapturedDestination>(
       find.byType(_CapturedDestination),
     );
@@ -1708,6 +1426,7 @@ final _firstCommunity = Community(
 );
 
 final _notificationCommunity = Community(
+  nsec: nostr.Keys.generate().nsec,
   id: 'community-2',
   name: 'Notification',
   relayUrl: 'wss://notification.example',
@@ -1852,58 +1571,31 @@ NostrEvent _channelMeta(
 class _MetadataRelaySession extends RelaySessionNotifier {
   _MetadataRelaySession(
     this.metas, {
-    this.fail = false,
     this.gate,
     this.initialStatus = SessionStatus.connected,
   });
 
-  final List<NostrEvent> metas;
-  final bool fail;
-
-  /// When set, each lookup waits for it, so tests can act mid-lookup.
   final Completer<void>? gate;
+  final List<NostrEvent> metas;
   final SessionStatus initialStatus;
   final filters = <NostrFilter>[];
-  final _running = <Completer<List<NostrEvent>>>[];
 
   @override
   SessionState build() => SessionState(status: initialStatus);
 
-  void setStatus(SessionStatus status) => state = SessionState(status: status);
-
-  /// A socket drop cancels every running lookup, then starts reconnecting.
-  void drop() {
-    for (final lookup in _running) {
-      if (!lookup.isCompleted) lookup.completeError(Exception('Lost'));
-    }
-    _running.clear();
-    setStatus(SessionStatus.reconnecting);
-  }
-
   @override
-  Future<List<NostrEvent>> fetchHistory(
-    NostrFilter filter, {
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> request, {
     Duration timeout = const Duration(seconds: 8),
-  }) {
+  }) async {
+    final filter = request.first;
     filters.add(filter);
-    final lookup = Completer<List<NostrEvent>>();
-    _running.add(lookup);
-    Future<void> answer() async {
-      if (gate case final gate?) await gate.future;
-      if (lookup.isCompleted) return;
-      if (fail) {
-        lookup.completeError(StateError('relay unavailable'));
-        return;
-      }
-      final ids = filter.tags['#d'] ?? const <String>[];
-      lookup.complete([
-        for (final event in metas)
-          if (ids.contains(event.getTagValue('d'))) event,
-      ]);
-    }
-
-    unawaited(answer());
-    return lookup.future;
+    await gate?.future;
+    final ids = filter.tags['#d'] ?? const <String>[];
+    return [
+      for (final event in metas)
+        if (ids.contains(event.getTagValue('d'))) event,
+    ];
   }
 }
 

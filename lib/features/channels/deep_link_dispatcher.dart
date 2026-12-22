@@ -8,26 +8,17 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/agents/agents_surface.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/deeplink/pending_deep_link_provider.dart';
-import '../../shared/relay/relay.dart';
 import '../../shared/share/pending_share.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import '../invites/invite_join_provider.dart';
 import '../invites/invite_join_sheet.dart';
 import 'channel.dart';
-import 'channel_detail_page.dart';
 import 'channel_link_navigation.dart';
 import 'channels_provider.dart';
 import 'me/me_page.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'open_conversation.dart';
 
-/// Routes pending `buzz://message` deep links into the channel view.
-///
-/// Wraps the authenticated home subtree. Whenever a parsed link is parked in
-/// [pendingDeepLinkProvider] and the channel list is available, this pushes
-/// the target [ChannelDetailPage] on the enclosing [Navigator]. Links are
-/// held (not dropped) while channels are still loading, so cold-start links
-/// dispatch as soon as the first channel fetch completes.
 typedef DeepLinkDestinationBuilder =
     Widget Function(Channel channel, BuzzDeepLink link);
 
@@ -60,10 +51,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   /// Manifests of share links, read once the link reaches dispatch.
   final Map<ShareDeepLink, PendingShare> _shares = {};
   bool _handlingOnboarding = false;
-  bool _resolvingLink = false;
   bool _openingChannel = false;
-  bool _lookupInterrupted = false;
-  ProviderSubscription<SessionState>? _session;
 
   @override
   void initState() {
@@ -88,22 +76,15 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
   @override
   Widget build(BuildContext context) {
-    // Re-evaluate dispatch when either a new link arrives or channels load.
     ref.listen<BuzzDeepLink?>(pendingDeepLinkProvider, (_, link) {
       _maybeDispatch(link);
     });
-    if (widget.dispatchMessageLinks) {
-      ref.listen<AsyncValue<List<Channel>>>(channelsProvider, (_, _) {
-        _maybeDispatch(ref.read(pendingDeepLinkProvider));
-      });
-    }
-
     return widget.child;
   }
 
   void _maybeDispatch(BuzzDeepLink? link) {
     if (link == null || _preparingInvite || _handlingOnboarding) return;
-    if (_closingProfile) return;
+    if (_closingProfile || _openingChannel) return;
     final dismissal = dismissNativeProfilesForNavigation();
     if (dismissal != null) {
       _closingProfile = true;
@@ -145,7 +126,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       return;
     }
 
-    _dispatchNavigableLink(link);
+    unawaited(_dispatchNavigableLink(link));
   }
 
   Future<void> _dispatchAgentCreation(AgentCreationDeepLink link) async {
@@ -222,6 +203,15 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
   }
 
+  // Home can change communities in place. A replacement dispatcher takes
+  // the link in initState, otherwise recheck its community after the switch.
+  Future<void> _afterCommunitySwitch(BuzzDeepLink link) async {
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted && identical(ref.read(pendingDeepLinkProvider), link)) {
+      _maybeDispatch(link);
+    }
+  }
+
   Future<void> _dispatchNotificationLink(MessageDeepLink link) async {
     final preparation = await ref
         .read(pendingDeepLinkProvider.notifier)
@@ -229,11 +219,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (!mounted || !identical(ref.read(pendingDeepLinkProvider), link)) return;
     switch (preparation) {
       case DeepLinkCommunityPreparation.ready:
-        _dispatchNavigableLink(link);
+        unawaited(_dispatchNavigableLink(link));
       case DeepLinkCommunityPreparation.switched:
-        // The community-scoped app subtree remounts and consumes the parked
-        // target after its channels load.
-        return;
+        await _afterCommunitySwitch(link);
       case DeepLinkCommunityPreparation.unavailable:
         ref.read(pendingDeepLinkProvider.notifier).consume();
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
@@ -249,7 +237,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   }
 
   Future<void> _dispatchShare(ShareDeepLink link) async {
-    if (_preparingShare || _resolvingLink) return;
+    if (_preparingShare) return;
     _preparingShare = true;
     DeepLinkCommunityPreparation? preparation;
     try {
@@ -286,10 +274,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
     switch (preparation) {
       case DeepLinkCommunityPreparation.ready:
-        _dispatchNavigableLink(link);
+        unawaited(_dispatchNavigableLink(link));
       case DeepLinkCommunityPreparation.switched:
-        // The community-scoped subtree remounts and dispatches the link again.
-        return;
+        await _afterCommunitySwitch(link);
       case DeepLinkCommunityPreparation.unavailable:
         ref.read(pendingDeepLinkProvider.notifier).consume();
         _rejectShare(link);
@@ -313,124 +300,41 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     );
   }
 
-  void _dispatchNavigableLink(BuzzDeepLink link) {
-    if (_resolvingLink || _openingChannel || !widget.dispatchMessageLinks) {
-      return;
-    }
+  Future<void> _dispatchNavigableLink(BuzzDeepLink link) async {
+    if (!widget.dispatchMessageLinks) return;
     final channelId = switch (link) {
       MessageDeepLink(:final channelId) => channelId,
       ChannelDeepLink(:final channelId) => channelId,
       ShareDeepLink() => _shares[link]!.target!.channelId,
       _ => throw StateError('unsupported navigable deep link: $link'),
     };
-    if (reuseShownChannel(context, channelId, link)) {
-      ref.read(pendingDeepLinkProvider.notifier).consume();
-      return;
-    }
-    final channels = ref.read(channelsProvider).asData?.value;
-    // Channels not loaded yet — keep the link parked; the channelsProvider
-    // listener re-attempts once data arrives.
-    if (channels == null) return;
-
-    // Cached channels stay usable while the session reconnects.
-    final listed = channels.where((c) => c.id == channelId).firstOrNull;
-    if (listed != null) {
-      _pushChannel(listed, link);
-      ref.read(pendingDeepLinkProvider.notifier).consume();
-      return;
-    }
-    // Keep the link parked; the session listener re-attempts on connect.
-    if (_watchSession().status != SessionStatus.connected) return;
-    unawaited(_fetchAndPush(link, channelId));
-  }
-
-  /// An unlisted channel's lookup needs an authenticated session. A drop
-  /// cancels a running lookup; a connect retries the parked link.
-  SessionState _watchSession() {
-    _session ??= ref.listenManual<SessionState>(relaySessionProvider, (
-      previous,
-      next,
-    ) {
-      if (next.status != SessionStatus.connected) {
-        if (_resolvingLink) _lookupInterrupted = true;
-        return;
-      }
-      if (previous?.status != SessionStatus.connected) {
-        _maybeDispatch(ref.read(pendingDeepLinkProvider));
-      }
-    });
-    return _session!.read();
-  }
-
-  Future<void> _fetchAndPush(BuzzDeepLink link, String channelId) async {
-    _resolvingLink = true;
-    _lookupInterrupted = false;
-    Channel? channel;
-    Object? failure;
+    // A second overlay would cover the first lookup. Finish this one and
+    // let its destination register before dispatching the next arrival.
+    _openingChannel = true;
     try {
-      final notifier = ref.read(channelsProvider.notifier);
-      // The cached list can predate a channel the link names, such as a DM
-      // someone started while the app was closed, whose notification opened
-      // it. Membership reads first, since only they list private channels.
-      // Only memberships are needed, so listed channels' latest messages are
-      // not read again; a newly listed one still gets its latest message.
-      final members = await notifier.fetchFresh(fetchLastMessage: false);
-      channel =
-          members.where((c) => c.id == channelId).firstOrNull ??
-          await notifier.fetchOpenChannel(channelId);
-    } catch (error) {
-      failure = error;
-    } finally {
-      _resolvingLink = false;
-    }
-    // Dispatch can turn off during the lookup (hosted setup is showing).
-    // Keep the link parked; didUpdateWidget re-dispatches when it turns on.
-    if (!mounted || !widget.dispatchMessageLinks) return;
-    if (ref.read(pendingDeepLinkProvider) != link) {
-      // The guard above held back whatever replaced this link meanwhile.
-      _maybeDispatch(ref.read(pendingDeepLinkProvider));
-      return;
-    }
-    if (failure is StaleChannelRefresh) {
-      // A newer list request, such as the one a cold start makes on connect,
-      // owns the refresh. Retry against its list instead of dropping the link.
-      _maybeDispatch(link);
-      return;
-    }
-    if (failure != null) {
-      final connected = _watchSession().status == SessionStatus.connected;
-      if (!connected || _lookupInterrupted) {
-        // The session dropped and cancelled the lookup. Keep the link: retry
-        // now if it is already back, else the session listener retries.
-        if (connected) _maybeDispatch(link);
+      ref.read(pendingDeepLinkProvider.notifier).consume();
+      if (reuseShownChannel(context, channelId, link)) return;
+      final channel = await resolveChannelToOpen(
+        context,
+        channelId,
+        reportFailure: link is! ShareDeepLink,
+      );
+      if (!mounted || !widget.dispatchMessageLinks) {
+        if (link is ShareDeepLink) {
+          _shares.remove(link);
+          unawaited(deletePendingShare(link.shareId));
+        }
         return;
       }
-    }
-    if (channel != null) {
-      _pushChannel(channel, link);
-      ref.read(pendingDeepLinkProvider.notifier).consume();
-      return;
-    }
-    ref.read(pendingDeepLinkProvider.notifier).consume();
-    if (link is ShareDeepLink) {
-      debugPrint('share: channel $channelId unavailable: $failure');
-      _rejectShare(link);
-      return;
-    }
-    if (failure != null) {
-      debugPrint('deep-link: channel $channelId lookup failed: $failure');
-      ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
-        const SnackBar(content: Text('Could not open the conversation')),
-        kind: ToastKind.error,
-      );
-    } else {
-      debugPrint(
-        'deep-link: channel $channelId not found in workspace; dropping link',
-      );
-      ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
-        const SnackBar(content: Text('Conversation not found here')),
-        kind: ToastKind.error,
-      );
+      if (channel != null) {
+        _pushChannel(channel, link);
+      } else if (link is ShareDeepLink) {
+        _rejectShare(link);
+      }
+    } finally {
+      await WidgetsBinding.instance.endOfFrame;
+      _openingChannel = false;
+      if (mounted) _maybeDispatch(ref.read(pendingDeepLinkProvider));
     }
   }
 
@@ -478,14 +382,6 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         usePane: false,
       ),
     );
-    // A queued link can dispatch during consume(), before this route has
-    // mounted and registered. Resume after the destination gets that frame.
-    _openingChannel = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _openingChannel = false;
-      _maybeDispatch(ref.read(pendingDeepLinkProvider));
-    });
   }
 
   void _maybeDispatchInvite(InviteDeepLink link) {
@@ -504,6 +400,8 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         final status = inviteState.status;
         if (status == InviteJoinStatus.confirming ||
             inviteState.isStarterSetupRecovery) {
+          // Start loading the welcome channel while the invite is visible.
+          ref.read(channelsProvider);
           final sheet = showInviteJoinSheet(navigatorContext);
           if (status == InviteJoinStatus.claiming &&
               inviteState.isStarterSetupRecovery) {
