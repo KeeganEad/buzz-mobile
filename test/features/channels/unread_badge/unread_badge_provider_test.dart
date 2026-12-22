@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/shared/mentions/group_read.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
@@ -97,6 +98,8 @@ class _Fixture {
     container = ProviderContainer(
       retry: (_, _) => null,
       overrides: [
+        // A relay with no group read.
+        groupReadStatusProvider.overrideWithValue(GroupReadStatus.settled),
         savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(_RelayConfigNotifier.new),
         myPubkeyProvider.overrideWithValue('reader'),

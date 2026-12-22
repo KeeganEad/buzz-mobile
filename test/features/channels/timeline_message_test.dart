@@ -1588,6 +1588,26 @@ void main() {
       sig: '',
     );
 
+    test('an edit fetched again keeps the row of a message that names a '
+        'group', () {
+      final msgId = 'a' * 64;
+      final message = _textMsg(
+        id: msgId,
+        content: '@eng hello',
+        extraTags: [
+          ['g', '22222222-2222-4222-8222-222222222222'],
+        ],
+      );
+      NostrEvent edit() =>
+          editEvent(id: '1' * 64, targetId: msgId, content: '@eng hello again');
+      final formatter = TimelineFormatter();
+      final first = formatter.format([message, edit()]).single;
+      expect(first.tags.where((tag) => tag[0] == 'g'), hasLength(1));
+      // The same edit, read again as a new object.
+      final second = formatter.format([message, edit()]).single;
+      expect(identical(first, second), isTrue);
+    });
+
     test('reuses untouched TimelineMessage instances and invalidates on '
         'derived-field or authority changes', () {
       final msgAId = 'a' * 64;

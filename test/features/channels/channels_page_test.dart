@@ -68,6 +68,8 @@ import 'package:buzz/shared/community/community_membership_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:buzz/shared/mentions/group_read.dart'
+    show GroupReadStatus, groupReadStatusProvider;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/navigation_control_finders.dart';
@@ -186,7 +188,12 @@ void main() {
     ConversationStepperSlot? conversationStepper,
     SharedPreferences? prefs,
     TextDirection textDirection = TextDirection.ltr,
+    // A relay with no group read, unless a test says otherwise.
+    Override? groupRead,
   }) {
+    groupRead ??= groupReadStatusProvider.overrideWithValue(
+      GroupReadStatus.settled,
+    );
     final channelsPage = ChannelsPage(
       unreadsPageBuilder: ChannelUnreadsPage.new,
       settingsPageBuilder: _buildSettingsPage,
@@ -200,6 +207,7 @@ void main() {
     );
     return ProviderScope(
       overrides: [
+        groupRead,
         // Provide a fake profile and presence so the avatar doesn't hit the
         // network. [profile] swaps the current user for tests keyed to a
         // different identity (without a signing key the page falls back to it).

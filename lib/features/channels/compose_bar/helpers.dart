@@ -457,6 +457,7 @@ Widget _composerSuggestionPanel({
   required List<MentionCandidate> mentionSuggestions,
   required Set<String> unavailableMentions,
   required bool mentionSearchFailed,
+  bool mentionGroupsFailed = false,
   required bool reserveMentionHeight,
   required bool mentionSearching,
   required VoidCallback onMentionSearchRetry,
@@ -489,6 +490,7 @@ Widget _composerSuggestionPanel({
             suggestions: mentionSuggestions,
             unavailable: unavailableMentions,
             searchFailed: mentionSearchFailed,
+            groupsFailed: mentionGroupsFailed,
             reserveHeight: reserveMentionHeight,
             searching: mentionSearching,
             onRetry: onMentionSearchRetry,
@@ -676,8 +678,9 @@ Future<_NonMemberMentionChoice?> _promptNonMemberMention(
   BuildContext context, {
   required List<String> names,
   required bool canInvite,
+  bool plural = false,
 }) {
-  final verb = names.length == 1 ? 'is' : 'are';
+  final verb = names.length == 1 && !plural ? 'is' : 'are';
   return showBuzzDialog<_NonMemberMentionChoice>(
     context: context,
     builder: (dialogContext) => AlertDialog(
@@ -763,285 +766,6 @@ void _reportSendCancelledByCommunitySwitch(ScaffoldMessengerState? messenger) {
     const SnackBar(content: Text('Not sent. Community changed.')),
     kind: ToastKind.error,
   );
-}
-
-/// What an add attempt left undone: who is still a non-member, and why.
-@immutable
-class _NonMemberAddOutcome {
-  final List<String> notAdded;
-  final List<String> errors;
-
-  /// Adds stored as requests for the channel's membership authority.
-  final List<String> requests;
-
-  const _NonMemberAddOutcome({
-    required this.notAdded,
-    required this.errors,
-    this.requests = const [],
-  });
-
-  static const empty = _NonMemberAddOutcome(notAdded: [], errors: []);
-}
-
-/// Adds mentioned non-members to the channel before a send.
-///
-/// Agents are added silently with the `bot` role; humans are only passed here
-/// after they have been explicitly invited from the mention prompt.
-///
-/// A rejection is reported, never thrown: the send is fire-and-forget, so an
-/// escaping error would drop the message with nothing shown. [StateError] still
-/// propagates — a community switch must cancel the whole send.
-Future<_NonMemberAddOutcome> _addMentionedNonMembers(
-  ChannelActions channelActions, {
-  required String channelId,
-  required List<String> agentPubkeys,
-  required List<String> humanPubkeys,
-  required bool canAddMembers,
-}) async {
-  final pending = [
-    if (agentPubkeys.isNotEmpty) (agentPubkeys, 'bot'),
-    if (humanPubkeys.isNotEmpty) (humanPubkeys, 'member'),
-  ];
-  if (pending.isEmpty) return _NonMemberAddOutcome.empty;
-
-  // A non-member cannot add anyone to a private channel: skip the doomed
-  // kind:9000 rather than trading it for a relay rejection.
-  if (!canAddMembers) {
-    return _NonMemberAddOutcome(
-      notAdded: [for (final (pubkeys, _) in pending) ...pubkeys],
-      errors: const [privateChannelAddDeniedMessage],
-    );
-  }
-
-  final notAdded = <String>[];
-  final errors = <String>[];
-  final requests = <String>[];
-  for (final (pubkeys, role) in pending) {
-    try {
-      await channelActions.addMembers(
-        channelId: channelId,
-        pubkeys: pubkeys,
-        role: role,
-      );
-    } on StateError {
-      rethrow;
-    } on MembershipRequestPending catch (request) {
-      // Only the requested adds stay outside. Anyone the batch did add, such
-      // as a person who joined while the prompt was open, is a member now and
-      // keeps the notifying tag.
-      notAdded.addAll(request.requested);
-      requests.add(request.message);
-    } catch (error) {
-      if (error is AddMembersException) {
-        notAdded
-          ..addAll(error.failures.keys)
-          ..addAll(error.requested);
-        if (error.requested.isNotEmpty) {
-          requests.add(addRequestedMessage);
-        }
-      } else {
-        notAdded.addAll(pubkeys);
-      }
-      errors.add(_composeSendErrorMessage(error));
-    }
-  }
-  return _NonMemberAddOutcome(
-    notAdded: notAdded,
-    errors: errors,
-    requests: requests,
-  );
-}
-
-/// Mentioned identities that aren't in the channel yet, plus whether the sender
-/// is allowed to add them at all.
-@immutable
-class _NonMemberMentionScan {
-  final String channelId;
-
-  /// Mentioned people and agents outside the channel, in draft order.
-  final List<MentionCandidate> outside;
-  final bool canAddMembers;
-
-  /// Whether the destination is a DM. Nobody can be added to a DM, so its
-  /// outside people are sent as references without a prompt.
-  final bool isDm;
-
-  const _NonMemberMentionScan({
-    required this.channelId,
-    required this.outside,
-    required this.canAddMembers,
-    required this.isDm,
-  });
-}
-
-/// Resolves which mentioned identities are non-members, and whether this
-/// identity may add them (see [Channel.canAddMembers]). A DM's participant set
-/// is fixed at creation, so nobody outside it can be added.
-Future<_NonMemberMentionScan> _scanNonMemberMentions(
-  WidgetRef ref, {
-  required String channelId,
-  required List<MentionCandidate> selectedMentions,
-  required String? currentPubkey,
-  List<ChannelMember>? draftMembers,
-  bool queuesOffline = false,
-}) async {
-  if (draftMembers != null) {
-    return _NonMemberMentionScan(
-      channelId: channelId,
-      outside: selectedMentions
-          .where(
-            (candidate) => !draftMembers.any(
-              (member) => member.pubkey == candidate.pubkey,
-            ),
-          )
-          .toList(),
-      canAddMembers: false,
-      isDm: true,
-    );
-  }
-
-  final none = _NonMemberMentionScan(
-    channelId: channelId,
-    outside: const [],
-    canAddMembers: true,
-    isDm: false,
-  );
-  if (selectedMentions.isEmpty) return none;
-
-  // A DM opened ahead of a reloading list is found without waiting for it.
-  final channel =
-      ref.read(channelsProvider.notifier).channelById(channelId) ??
-      (await ref.read(
-        channelsProvider.future,
-      )).firstWhere((candidate) => candidate.id == channelId);
-
-  // A DM decides who is inside it the way its send does: by current
-  // membership, or by the channel metadata when membership is unavailable.
-  // A channel needs its membership; a failure here reaches the send, which
-  // reports it and keeps the draft.
-  List<ChannelMember> members;
-  if (channel.isDm) {
-    try {
-      members = await ref.read(channelMembersProvider(channelId).future);
-    } catch (_) {
-      members = const [];
-    }
-  } else {
-    members = await ref.read(channelMembersProvider(channelId).future);
-    // Offline without a saved roster, nobody is known to be outside. The
-    // queued send checks membership when it is delivered.
-    if (queuesOffline &&
-        members.isEmpty &&
-        ref.read(relaySessionProvider).status != SessionStatus.connected) {
-      return none;
-    }
-  }
-  final memberPubkeys = {
-    if (channel.isDm)
-      for (final pubkey in dmParticipantPubkeys(channel, members))
-        pubkey.toLowerCase()
-    else
-      for (final member in members) member.pubkey.toLowerCase(),
-  };
-  String? selfRole;
-  if (currentPubkey != null) {
-    final self = currentPubkey.toLowerCase();
-    for (final member in members) {
-      if (member.pubkey.toLowerCase() == self) {
-        selfRole = member.role;
-        break;
-      }
-    }
-  }
-
-  final outside = <MentionCandidate>[];
-  final seen = <String>{};
-  for (final candidate in selectedMentions) {
-    final pubkey = candidate.pubkey.toLowerCase();
-    if (memberPubkeys.contains(pubkey) || !seen.add(pubkey)) continue;
-    outside.add(candidate);
-  }
-
-  return _NonMemberMentionScan(
-    channelId: channelId,
-    outside: outside,
-    canAddMembers: channel.canAddMembers(selfRole),
-    isDm: channel.isDm,
-  );
-}
-
-/// The p-tags and `mention` reference tags an outgoing message should carry.
-///
-/// Anyone who ends up *not* added is demoted from a p-tag to a reference tag so
-/// their name still renders without notifying a non-member — mirrors desktop's
-/// `mergeOutgoingTagsWithReferenceMentions`.
-class _OutgoingMentions {
-  List<String> pubkeys;
-  final List<List<String>> referenceTags = [];
-  List<MentionCandidate> _invited = const [];
-
-  _OutgoingMentions(List<MentionCandidate> selectedMentions)
-    : pubkeys = LinkedHashSet<String>.from(
-        selectedMentions.map((candidate) => candidate.pubkey.toLowerCase()),
-      ).toList();
-
-  void demote(Iterable<String> demoted) {
-    final excluded = {for (final pubkey in demoted) pubkey.toLowerCase()};
-    if (excluded.isEmpty) return;
-    pubkeys = [
-      for (final pubkey in pubkeys)
-        if (!excluded.contains(pubkey)) pubkey,
-    ];
-    referenceTags.addAll([
-      for (final pubkey in excluded) ['mention', pubkey],
-    ]);
-  }
-
-  /// Applies the mention prompt's outcome: invite everyone outside, or send
-  /// with them as references. Agents and people are treated the same.
-  void resolveOutsideChoice(
-    _NonMemberMentionChoice choice,
-    List<MentionCandidate> outside,
-  ) {
-    switch (choice) {
-      case _NonMemberMentionChoice.invite:
-        _invited = outside;
-      case _NonMemberMentionChoice.sendWithoutInviting:
-        demote([for (final candidate in outside) candidate.pubkey]);
-    }
-  }
-
-  /// Adds the scanned non-members, demoting and reporting whatever didn't land.
-  Future<void> addNonMembers(
-    ChannelActions channelActions, {
-    required _NonMemberMentionScan scan,
-    required ScaffoldMessengerState? messenger,
-  }) async {
-    final outcome = await _addMentionedNonMembers(
-      channelActions,
-      channelId: scan.channelId,
-      agentPubkeys: [
-        for (final candidate in _invited)
-          if (candidate.isAgent) candidate.pubkey.toLowerCase(),
-      ],
-      humanPubkeys: [
-        for (final candidate in _invited)
-          if (!candidate.isAgent) candidate.pubkey.toLowerCase(),
-      ],
-      canAddMembers: scan.canAddMembers,
-    );
-    demote(outcome.notAdded);
-    // Say both outcomes: a refusal must not hide that someone else's add is
-    // only a request, which won't notify them either. Batches repeat the
-    // request sentence, so say it once.
-    final notices = [...outcome.errors, ...outcome.requests.toSet()];
-    if (notices.isNotEmpty) {
-      messenger?.showFeedbackSnackBar(
-        SnackBar(content: Text(notices.join(' '))),
-        kind: outcome.errors.isEmpty ? ToastKind.generic : ToastKind.error,
-      );
-    }
-  }
 }
 
 VoidCallback _composerEmojiAction(

@@ -78,6 +78,7 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
 import 'activity_provider.dart';
+import 'activity_reader_mentions.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
@@ -435,21 +436,38 @@ class ActivityPage extends HookConsumerWidget {
           (rootId == null ||
               (isThreadReply(e.tags) &&
                   threadReferenceOf(e.tags).rootId == rootId));
+      // The current list and marks, read at the tap: a menu can outlive the
+      // build, and the watermark stops short of what arrived meanwhile.
+      final loadedNow = loadedFor.value == ref.read(relayConfigProvider);
+      final current = ref.read(
+        loadedNow ? inboxItemsProvider : observedInboxItemsProvider,
+      );
+      final reads = ref.read(readStateProvider);
+      bool unseen(FeedItem e) =>
+          !shown.containsKey(e.id) &&
+          !isInboxEventRead(e, markerOf: reads.effectiveTimestamp);
       final events = {
         for (final e in [
-          ...allItems.expand((i) => i.groupItems),
+          ...current.expand((i) => i.groupItems),
           ...shown.values,
         ])
           if (inContext(e)) e.id: e,
       }.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
       int? cap;
       for (final e in events) {
-        if (!shown.containsKey(e.id) &&
-            !isInboxEventRead(e, markerOf: markerOf)) {
-          cap = e.createdAt - 1;
+        if (unseen(e)) {
+          // Never past where the scan had got to (ties included).
+          if (cap == null || cap >= e.createdAt) cap = e.createdAt - 1;
           break;
         }
         cap = e.createdAt;
+      }
+      // One the menu's list held that has since dropped out of the current
+      // list, still unread, only lowers the watermark.
+      for (final e in allItems.expand((i) => i.groupItems)) {
+        if (cap != null && e.createdAt <= cap && inContext(e) && unseen(e)) {
+          cap = e.createdAt - 1;
+        }
       }
       // With no shown event in context, the row holds only replies read by
       // their own marks, and no watermark is due.
@@ -491,7 +509,10 @@ class ActivityPage extends HookConsumerWidget {
       final feed = ref.read(activityProvider);
       if (!directory.hasCompleteUnreadWindow(id) ||
           feed.isLoading ||
-          feed.asData?.value.complete != true) {
+          feed.asData?.value.complete != true ||
+          // Nor while the group read is not current: an older group mention
+          // not yet shown could lie past the frontier.
+          !groupReadMarksMayReachPastFrom(ref)) {
         return null;
       }
       final current = ref.read(attentionGroups!);
@@ -557,6 +578,48 @@ class ActivityPage extends HookConsumerWidget {
       return frontier;
     }
 
+    // Whether the marker [item] would move reads an unread event the row
+    // didn't show, in the current inbox or Activity's feed, or the feed
+    // hasn't loaded. Main's behaviour without a group read.
+    bool outlivedRow(InboxItem item) {
+      if (!groupReadInPlayFrom(ref)) return false;
+      final feed = ref.read(activityProvider);
+      final loaded = feed.asData?.value;
+      if (loaded == null || feed.isLoading) return true;
+      final root = item.conversationId.startsWith('dm:')
+          ? null
+          : item.threadRootId;
+      final channelRead = root == null
+          ? null
+          : groupedChannelReadTimestamp(item);
+      final planned = <String, int>{
+        root != null ? threadContextKey(root) : item.item.channelId!:
+            item.latestActivityAt,
+        if (channelRead != null) channelRead.channelId: channelRead.timestamp,
+      };
+      final reads = ref.read(readStateProvider);
+      int? after(String context) {
+        final now = reads.effectiveTimestamp(context);
+        final next = planned[context];
+        return now == null || next == null ? now ?? next : max(now, next);
+      }
+
+      final shown = groupedInboxItemIds(item).toSet();
+      bool readUnseen(FeedItem e) =>
+          !shown.contains(e.id) &&
+          !isInboxEventRead(e, markerOf: reads.effectiveTimestamp) &&
+          isInboxEventRead(e, markerOf: after);
+      return ref
+              .read(inboxItemsProvider)
+              .any((row) => [row.item, ...row.groupItems].any(readUnseen)) ||
+          [
+            ...loaded.mentions,
+            ...loaded.needsAction,
+            ...loaded.activity,
+            ...loaded.agentActivity,
+          ].any(readUnseen);
+    }
+
     // Sticky tablet dates and Android's segmented stack own different exits.
     final segmented =
         !stickyDates && expressiveToolbar && segmentControl != null;
@@ -597,6 +660,18 @@ class ActivityPage extends HookConsumerWidget {
       }
       inbox.clearUnread(groupedInboxItemIds(item));
       notifier.clearCovered(displayed: groupedInboxItemIds(item));
+      // Until the group read is current, only what the row shows is read: a
+      // conversation or thread marker could read past a group mention not
+      // yet listed. So too when the row is older than the inbox or the feed
+      // (a swipe or menu outlived it). A row with no channel has no marker
+      // to reach past anything: it is marked done below.
+      if (item.item.channelId != null &&
+          (!groupReadMarksMayReachPastFrom(ref) || outlivedRow(item))) {
+        notifier.markMessagesRead({
+          for (final e in [item.item, ...item.groupItems]) e.id: e.createdAt,
+        });
+        return;
+      }
       final isDmRow = item.conversationId.startsWith('dm:');
       final partialChannelId = rowsArePartial ? item.item.channelId : null;
       if (partialChannelId != null) {
@@ -820,6 +895,8 @@ class ActivityPage extends HookConsumerWidget {
 
     Future<void> refresh() async {
       if (opened.value.isNotEmpty) opened.value = const {};
+      // The relay's mention rows too, on their own: nothing waits on them.
+      refreshGroupRead(ref);
       await Future.wait([
         ref.read(activityProvider.notifier).refresh(),
         ref.read(remindersProvider.notifier).refresh(),
@@ -895,6 +972,14 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = const _LoadingSkeleton();
     } else if (visibleItems.isEmpty && manualRows.isNotEmpty) {
       bodySliver = const SliverToBoxAdapter();
+    } else if (visibleItems.isEmpty &&
+        // Watched only here, where it changes what shows.
+        ref.watch(groupReadStatusProvider) != GroupReadStatus.settled) {
+      // Nothing shows, but group mentions may be missing: never an empty
+      // inbox or filter until the group read settles.
+      bodySliver = ref.read(groupReadStatusProvider) == GroupReadStatus.failed
+          ? _FillSurface(child: _ErrorView(onRetry: refresh))
+          : const _LoadingSkeleton();
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {

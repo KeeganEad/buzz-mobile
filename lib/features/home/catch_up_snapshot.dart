@@ -6,6 +6,7 @@ class _HomeSnapshot {
   final HomeFeedSnapshotStorage storage;
   final HomeFeedSnapshotToken token;
   bool handedOff = false;
+  bool groupsHandedOff = false;
   List<CatchUpEntry>? lastFeed;
 }
 
@@ -73,7 +74,10 @@ void useHomeFeedSnapshotCheckpoint(WidgetRef ref) {
 final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
   final snapshot = ref.watch(_homeSnapshotProvider);
   if (snapshot == null) return null;
-  if (ref.watch(catchUpCountReadyProvider)) snapshot.handedOff = true;
+  // Live cards take over once Home's own sources load, before the group read
+  // settles: a saved feed must not hide them (its group cards stay beside
+  // them, see [_homeSavedGroupCardsProvider]).
+  if (ref.watch(catchUpFeedReadyProvider)) snapshot.handedOff = true;
   if (snapshot.handedOff) return null;
   if (ref.watch(catchUpIncompleteProvider) &&
       ref.watch(
@@ -85,6 +89,37 @@ final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
     snapshot.handedOff = true;
     return null;
   }
+  return _restoreHomeCards(ref, snapshot);
+});
+
+/// The saved cards for group mentions, shown beside the live cards from when
+/// those take over until the group read settles: the live feed has no group
+/// mentions before then, and they must not vanish meanwhile.
+final _homeSavedGroupCardsProvider = Provider<List<CatchUpEntry>>((ref) {
+  final snapshot = ref.watch(_homeSnapshotProvider);
+  if (snapshot == null || snapshot.groupsHandedOff) return const [];
+  if (ref.watch(groupReadStatusProvider) == GroupReadStatus.settled) {
+    snapshot.groupsHandedOff = true;
+    return const [];
+  }
+  // While the whole saved feed shows, these are in it. Once it has handed
+  // off, they stay through a failed read or a disconnect, until settled.
+  if (ref.watch(homeCachedFeedProvider) != null) return const [];
+  return [
+    for (final card in _restoreHomeCards(ref, snapshot) ?? const [])
+      if (_mentionsGroup(card)) card,
+  ];
+});
+
+bool _mentionsGroup(CatchUpEntry card) =>
+    readGroupMentionTags(card.tags).isNotEmpty ||
+    card.channelMessages.any(
+      (event) =>
+          card.mentionIds.contains(event.id) &&
+          readGroupMentionTags(event.tags).isNotEmpty,
+    );
+
+List<CatchUpEntry>? _restoreHomeCards(Ref ref, _HomeSnapshot snapshot) {
   snapshot.storage.addListener(ref.invalidateSelf);
   ref.onDispose(() => snapshot.storage.removeListener(ref.invalidateSelf));
   final cards = snapshot.storage.read(snapshot.token);
@@ -104,11 +139,45 @@ final homeCachedFeedProvider = Provider<List<CatchUpEntry>?>((ref) {
         ?_restoreHomeCard(card, channel, directory, reads, local),
   ];
   return restored.isEmpty ? null : (restored..sort(_compareHomeCards));
-});
+}
 
-final homeVisibleFeedProvider = Provider<List<CatchUpEntry>>(
-  (ref) => ref.watch(homeCachedFeedProvider) ?? ref.watch(catchUpFeedProvider),
-);
+final homeVisibleFeedProvider = Provider<List<CatchUpEntry>>((ref) {
+  final cached = ref.watch(homeCachedFeedProvider);
+  if (cached != null) return cached;
+  final live = ref.watch(catchUpFeedProvider);
+  final saved = ref.watch(_homeSavedGroupCardsProvider);
+  if (saved.isEmpty) return live;
+  // A saved card goes once live cards hold every message of it. Until then
+  // it has an id of its own, apart from any live card's.
+  final shown = {
+    for (final e in live) ...[e.messageId, ...e.marks.keys],
+  };
+  final extra = [
+    for (final card in saved)
+      if (!{card.messageId, ...card.marks.keys}.every(shown.contains))
+        (
+          id: 'saved:${card.id}',
+          channel: card.channel,
+          messageId: card.messageId,
+          messageKind: card.messageKind,
+          threadId: card.threadId,
+          replyHeadId: card.replyHeadId,
+          replyRootId: card.replyRootId,
+          section: card.section,
+          source: card.source,
+          title: card.title,
+          channelMessages: card.channelMessages,
+          message: card.message,
+          tags: card.tags,
+          author: card.author,
+          kind: card.kind,
+          at: card.at,
+          marks: card.marks,
+          mentionIds: card.mentionIds,
+        ),
+  ];
+  return extra.isEmpty ? live : ([...live, ...extra]..sort(_compareHomeCards));
+});
 
 HomeFeedSnapshotCard _saveHomeCard(
   CatchUpEntry entry,

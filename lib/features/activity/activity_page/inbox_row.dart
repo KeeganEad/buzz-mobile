@@ -129,6 +129,7 @@ class _InboxRow extends HookConsumerWidget {
       channelName: channelName,
       isDm: isDm,
       senderLabel: senderLabel,
+      viewer: ref.watch(myPubkeyProvider),
     );
 
     final mutedColor = context.colors.onSurfaceVariant;

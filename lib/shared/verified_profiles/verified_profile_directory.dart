@@ -6,6 +6,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../relay/gif_capability.dart';
 import '../relay/relay.dart';
+import '../relay/nip11_document.dart';
+import '../relay/relay_document.dart';
 import 'verified_profile.dart';
 import 'verified_profile_discovery_fetch.dart';
 import 'verified_profile_proof.dart';
@@ -130,6 +132,14 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   int? _authorityConfirmedAt;
   bool _connected = false;
   bool _discoveryInFlight = false;
+
+  /// The NIP-11 document arrived on this connection, whether or not its
+  /// profile discovery parsed: [requestRelayDocument] has what it asked for.
+  bool _documentRead = false;
+
+  /// Something other than a tracked profile needs the NIP-11 document, so it
+  /// is read on each connection even when no one is tracked.
+  bool _documentWanted = false;
   Completer<void>? _discoveryDone;
   bool _scheduled = false;
   int _generation = 0;
@@ -162,13 +172,14 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     _discoveryOrigin = null;
     _authorityConfirmedAt = null;
     _discoveryInFlight = false;
+    _documentRead = false;
     ref.onDispose(() {
       _generation++;
       _stopBatches();
       _refreshTimer?.cancel();
       _refreshTimer = null;
     });
-    if (_connected && _wanted.isNotEmpty) {
+    if (_connected && (_wanted.isNotEmpty || _documentWanted)) {
       Future.microtask(() => _onConnected(generation));
     }
     return _snapshot();
@@ -265,10 +276,19 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
       added = true;
     }
     if (!added) return;
-    if (_authority == null && !_discoveryInFlight && _connected) {
+    // A fresh answer stands, though it named no authority: the document is
+    // read at connect, and again on the refresh timer, not for each person.
+    if (_authority == null &&
+        !_discoveryInFlight &&
+        !_discoveryFresh &&
+        _connected) {
       unawaited(_refreshDiscovery(_generation));
     } else {
       _schedule(_generation);
+      // The read that made it fresh found nothing tracked to arm a refresh
+      // for, and a disabled community never reaches the batch sync that arms
+      // one: arm it with the first profile tracked.
+      if (_discoveryFresh && _refreshTimer == null) _armRefresh(_generation);
     }
   }
 
@@ -291,6 +311,31 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     unawaited(_refreshDiscovery(_generation));
   }
 
+  /// Asks for the community's NIP-11 document to be read into
+  /// [relayDocumentProvider], now if connected and it has not been read on
+  /// this connection, and on every connection after. Shares the read that
+  /// profile discovery makes, so it costs no request of its own.
+  void requestRelayDocument() {
+    _documentWanted = true;
+    if (!_connected || _discoveryInFlight || _documentRead) return;
+    final generation = _generation;
+    scheduleMicrotask(() {
+      if (generation == _generation) unawaited(_refreshDiscovery(generation));
+    });
+  }
+
+  /// Reads the community's NIP-11 document now, for a caller that cannot wait
+  /// for the next scheduled read (a failed one is not tried again for five
+  /// minutes): starts the discovery read, or joins the one already out.
+  /// Completes when it has settled, read or not; the document is in
+  /// [relayDocumentProvider] if it was.
+  Future<void> refreshRelayDocument() {
+    _documentWanted = true;
+    if (!_connected) return Future.value();
+    if (_discoveryInFlight) return _discoveryDone?.future ?? Future.value();
+    return _refreshDiscovery(_generation);
+  }
+
   Future<void> _onConnected(int generation) async {
     if (generation != _generation) return;
     await _refreshDiscovery(generation);
@@ -310,11 +355,43 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     _discoveryInFlight = true;
     final done = _discoveryDone = Completer<void>();
     try {
-      final base = Uri.parse(ref.read(relayConfigProvider).baseUrl);
+      // The relay the document is fetched from, taken before the await: a
+      // community switch while it is out must not file the old relay's
+      // document under the new one.
+      final baseUrl = ref.read(relayConfigProvider).baseUrl;
+      final base = Uri.parse(baseUrl);
       final epoch = _factEpoch;
-      final discovery = await ref.read(verifiedProfileDiscoveryFetchProvider)();
+      final Nip11Document discovery;
+      try {
+        discovery = await ref.read(verifiedProfileDiscoveryFetchProvider)();
+      } catch (error) {
+        if (generation == _generation) {
+          final absent =
+              error is Nip11StatusException &&
+              (error.statusCode == 404 || error.statusCode == 410);
+          final known = ref.read(relayDocumentProvider) != null;
+          if (absent && !known) {
+            // A relay with no document has nothing in one: an answer, as
+            // buzz_v1 discovery reads it, not a failure to retry.
+            ref.read(relayDocumentProvider.notifier).update(baseUrl, null);
+          } else if (absent) {
+            // A document read before, now gone: it stands, with what it
+            // offers, and the read is a failure a refresh retries.
+            ref.read(relayDocumentLostProvider.notifier).set(baseUrl, true);
+          } else {
+            ref
+                .read(relayDocumentReadFailedProvider.notifier)
+                .set(baseUrl, true);
+          }
+        }
+        rethrow;
+      }
       if (generation != _generation) return;
       ref.read(gifCapabilityProvider(base)).update(discovery.document);
+      ref
+          .read(relayDocumentProvider.notifier)
+          .update(baseUrl, discovery.document);
+      _documentRead = true;
       final result = parseVerifiedProfileDiscovery(discovery.document);
       _discoveryFresh = true;
       // A redirect elsewhere, or a transport that hides the final URL, still

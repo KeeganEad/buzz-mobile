@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:clock/clock.dart';
 
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/activity/activity_reader_mentions.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/features/channels/channel.dart';
@@ -26,6 +27,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 
 /// Records subscriptions and DM history queries for Activity projection tests.
 class _RecordingSessionNotifier extends RelaySessionNotifier {
@@ -576,6 +578,57 @@ void main() {
 
     expect(feed.mentions.map((item) => item.id), ['mentions-owner']);
   });
+
+  // Activity built with the relay's mention rows already loaded asks for
+  // their senders, the relayed-from agent too, after its build, as it does
+  // for its own rows: the profiles it asks for go to another provider.
+  test(
+    'the relay’s mention rows ask for their senders after the build',
+    () async {
+      final session = _RecordingSessionNotifier();
+      final lookups = _LinkedLookups();
+      final tess = 'c' * 64;
+      final helper = 'd' * 64;
+      final container = _quietContainer(
+        session,
+        'a' * 64,
+        ['channel-1'],
+        userCache: () => lookups,
+        extra: [
+          readerMentionRowsProvider.overrideWith(
+            () => _LoadedMentionRows([
+              FeedItem(
+                id: 'group-reply',
+                kind: 9,
+                pubkey: tess,
+                content: '@eng relayed',
+                createdAt: 100,
+                channelId: 'channel-1',
+                channelName: '',
+                tags: [
+                  const ['h', 'channel-1'],
+                  const ['g', '22222222-2222-4222-8222-222222222222'],
+                  ['relayed-from', helper],
+                ],
+                category: 'mention',
+              ),
+            ]),
+          ),
+        ],
+      );
+      (container.read(quietAgentScopesProvider.notifier) as _QuietScopes).set(
+        QuietAgentScopes.of(const [
+          QuietAgentConversation.channel('channel-1'),
+        ]),
+      );
+      await container.read(channelsProvider.future);
+      container.listen(activityProvider, (_, _) {});
+      // Nothing during the build itself.
+      expect(lookups.requested, isEmpty);
+      await pumpEventQueue();
+      expect(lookups.requested, contains(helper));
+    },
+  );
 
   test('quiet agent messages never become Activity items', () async {
     NostrEvent mention(String id, {bool quiet = false, int at = 0}) =>
@@ -4499,9 +4552,12 @@ ProviderContainer _quietContainer(
   String agent,
   List<String> channelIds, {
   bool readReady = false,
+  UserCacheNotifier Function()? userCache,
+  List<Override> extra = const [],
 }) {
   final container = ProviderContainer(
     overrides: [
+      ...extra,
       if (readReady) readStateProvider.overrideWith(_ReadyReads.new),
       relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
       myPubkeyProvider.overrideWithValue('me_pk'),
@@ -4524,11 +4580,20 @@ ProviderContainer _quietContainer(
       ),
       quietAgentScopesProvider.overrideWith(_QuietScopes.new),
       knownAgentPubkeysProvider.overrideWithValue({agent}),
-      userCacheProvider.overrideWith(_NoProfiles.new),
+      userCacheProvider.overrideWith(userCache ?? _NoProfiles.new),
     ],
   );
   addTearDown(container.dispose);
   return container;
+}
+
+/// The relay's mention rows as a read already loaded them.
+class _LoadedMentionRows extends ReaderMentionRowsNotifier {
+  _LoadedMentionRows(this.rows);
+  final List<FeedItem> rows;
+
+  @override
+  ReaderMentionRows build() => (rows: rows, loaded: true, failed: false);
 }
 
 class _CaughtUpChannels extends _FixedChannelsNotifier {

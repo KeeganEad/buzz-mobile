@@ -102,7 +102,9 @@ class MessageMentionPill extends ConsumerWidget {
         TextStyle(color: ink, fontWeight: FontWeight.w500, height: 1);
     final fontSize = style.fontSize ?? 16;
 
-    final key = pubkey?.toLowerCase();
+    // A group's chip names the group: no person's picture or profile.
+    final group = pubkey != null && groupIdOfMentionKey(pubkey!) != null;
+    final key = group ? null : pubkey?.toLowerCase();
     final profile = key == null || !showPortrait
         ? null
         : ref.watch(userCacheProvider.select((cache) => cache[key]));
@@ -129,7 +131,9 @@ class MessageMentionPill extends ConsumerWidget {
     final hasAvatar = hasPicture || personAvatar;
     // The enclosing span already scales the chip.
     final size = fontSize;
-    final icon = !isAgent
+    final icon = group
+        ? Icon(BuzzIcons.users, size: size, color: ink)
+        : !isAgent
         ? Text('@', style: style)
         : composer
         ? Icon(BuzzIcons.bot, size: size, color: ink)
@@ -180,11 +184,13 @@ class MessageMentionPill extends ConsumerWidget {
                 ),
               ),
               const SizedBox(width: Grid.quarter),
-            ] else if (isAgent || !composer)
+            ] else if (isAgent || group || !composer)
               icon,
             Flexible(
               child: Text(
-                composer && !isAgent && !hasAvatar ? '@$label' : label,
+                composer && !isAgent && !group && !hasAvatar
+                    ? '@$label'
+                    : label,
                 style: style,
                 semanticsLabel: semanticsLabel,
               ),

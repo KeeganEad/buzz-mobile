@@ -127,6 +127,11 @@ class ComposeBar extends HookConsumerWidget {
       [iosAttachmentPopover],
     );
     final isSending = useState(false);
+    // What a send's checks are running for (the composer's draft revision, or
+    // a row's key): a second tap on the same meanwhile would read the groups
+    // again. A tap on a newer composer draft is another send, and the older
+    // one stops at its revision check.
+    final checkingSend = useRef(<Object>{});
     final uploadError = useState<String?>(null);
     final uploadingCount = useState(0);
     final uploadProgress = useState(0.0);
@@ -334,8 +339,12 @@ class ComposeBar extends HookConsumerWidget {
         );
         final pubkeys = [
           ...memberList.map((m) => m.pubkey),
+          // A group's key names no profile: the relay can't read it as an
+          // author, and the whole batch would time out.
           for (final m in controller.bindings)
-            if (m.candidate.requiresRevalidation) m.candidate.pubkey,
+            if (m.candidate.requiresRevalidation &&
+                groupIdOfMentionKey(m.candidate.pubkey) == null)
+              m.candidate.pubkey,
           ...?relayAgents?.map((a) => a.pubkey),
           ...?agentOwners?.values,
         ];
@@ -587,7 +596,7 @@ class ComposeBar extends HookConsumerWidget {
                 if (m.candidate.requiresRevalidation)
                   ?userCache[m.candidate.pubkey],
             ],
-          ),
+          )..addAll(_restoredGroupCandidates(ref.read, mentions)),
         );
       } on FormatException catch (error) {
         messenger?.showFeedbackSnackBar(
@@ -611,14 +620,24 @@ class ComposeBar extends HookConsumerWidget {
         text,
         fingerprint,
       );
-      final outgoing = _OutgoingMentions(selectedMentions);
       // Read before any await. These actions belong to this community and
       // refuse to run after a switch, so an Invite answered after a switch
       // cannot add people in the new community.
       final channelActions = ref.read(channelActionsProvider);
-      final _NonMemberMentionScan scan;
+      // A composer send is told by its draft's revision, a row's Retry by its
+      // row: one does not hold up the other, and each tap on the same one is
+      // dropped.
+      final Object checkSlot = retry?.key ?? submittedDraftRevision;
+      if (!checkingSend.value.add(checkSlot)) return;
+      // Whether this send still applies: the composer's draft is unchanged, or
+      // the row is still the saved one.
+      bool applies() => retry == null
+          ? draftRevision.value == submittedDraftRevision
+          : attachments.drafts.draftFor(retry.key) == retry;
+      final ({_NonMemberMentionScan scan, _OutgoingMentions outgoing})? checked;
       try {
-        scan = await _scanNonMemberMentions(
+        checked = await _scanAndChooseMentions(
+          context,
           ref,
           channelId: channelId,
           selectedMentions: selectedMentions,
@@ -626,38 +645,15 @@ class ComposeBar extends HookConsumerWidget {
           draftMembers: draftMembers,
           queuesOffline:
               retry == null && onQueueText != null && attachments.value.isEmpty,
+          retrySend: () => unawaited(send(retry)),
+          applies: applies,
         );
-      } catch (_) {
-        // Nothing was sent and the draft is untouched, so Retry sends it again.
-        if (context.mounted) {
-          showBuzzToast(
-            context,
-            'Not sent. Couldn’t check members.',
-            kind: ToastKind.error,
-            onRetry: () => unawaited(send(retry)),
-          );
-        }
-        return;
+      } finally {
+        checkingSend.value.remove(checkSlot);
       }
-
-      // Mentioning anyone outside the channel, person or agent, prompts
-      // "Invite" / "Do nothing" (portable mention rules, section 7). Nobody
-      // can be added to a DM, so a DM sends them as references without asking.
-      if (scan.outside.isNotEmpty && scan.isDm) {
-        outgoing.resolveOutsideChoice(
-          _NonMemberMentionChoice.sendWithoutInviting,
-          scan.outside,
-        );
-      } else if (scan.outside.isNotEmpty) {
-        if (!context.mounted) return;
-        final choice = await _promptNonMemberMention(
-          context,
-          names: [for (final candidate in scan.outside) candidate.label],
-          canInvite: scan.canAddMembers,
-        );
-        if (choice == null) return; // Dismissed — keep the draft, send nothing.
-        outgoing.resolveOutsideChoice(choice, scan.outside);
-      }
+      // Null: nothing is sent and the draft is untouched.
+      if (checked == null) return;
+      final (:scan, :outgoing) = checked;
 
       if (!context.mounted || !attachments.current) return;
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
@@ -972,13 +968,11 @@ class ComposeBar extends HookConsumerWidget {
             mentionSuggestions: chooserOpen ? suggestions : const [],
             unavailableMentions: mentionRows.unavailable,
             mentionSearchFailed: chooserOpen && mentionRows.searchFailed,
+            mentionGroupsFailed: mentionRows.groupsFailed,
             reserveMentionHeight: mentionRows.reserveHeight,
             mentionSearching: mentionRows.searching,
-            onMentionSearchRetry: () {
-              if (mentionChooser.query case final query?) {
-                ref.invalidate(mentionUserSearchProvider(query));
-              }
-            },
+            onMentionSearchRetry: () =>
+                _retryMentionSearch(ref, mentionChooser.query),
             userCache: userCache,
             currentPubkey: currentPubkey,
             onChannelSelect: insertChannel,

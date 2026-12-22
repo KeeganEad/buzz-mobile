@@ -35,6 +35,11 @@ class ChannelUnreadsPage extends ConsumerWidget {
     final ready =
         ref.watch(channelsProvider.select((state) => state.hasValue)) &&
         ref.watch(readStateProvider.select((state) => state.isReady));
+    // With no cards, caught up only once the reader's group mentions are
+    // known: loading while they are read, Retry after a failed read.
+    final groupRead = cards.isEmpty && ready
+        ? ref.watch(groupReadStatusProvider)
+        : GroupReadStatus.settled;
     final channel = ref.watch(
       channelsProvider.select(
         (state) => state.value?.where((c) => c.id == channelId).firstOrNull,
@@ -49,7 +54,9 @@ class ChannelUnreadsPage extends ConsumerWidget {
             names: ref.watch(identityNameSourcesProvider),
           )
         : channel.name;
-    final caughtUp = cards.isEmpty && ready;
+    final caughtUp =
+        cards.isEmpty && ready && groupRead == GroupReadStatus.settled;
+    final empty = cards.isEmpty && ready;
     void openChannel() {
       // Caught up, the channel takes this page's place, so Back skips it.
       openConversation(
@@ -100,7 +107,7 @@ class ChannelUnreadsPage extends ConsumerWidget {
               ),
         nativeTitle: 'Unreads',
       ),
-      body: caughtUp
+      body: empty
           ? SafeArea(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
@@ -109,10 +116,31 @@ class ChannelUnreadsPage extends ConsumerWidget {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          _caughtUpHeadline,
-                          style: context.textTheme.titleLarge,
-                        ),
+                        switch (groupRead) {
+                          GroupReadStatus.settled => Text(
+                            _caughtUpHeadline,
+                            style: context.textTheme.titleLarge,
+                          ),
+                          GroupReadStatus.pending => Semantics(
+                            label: 'Loading',
+                            child: const SizedBox.square(
+                              dimension: Grid.lg,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          ),
+                          GroupReadStatus.failed => Column(
+                            children: [
+                              Text(
+                                'Couldn’t check for mentions',
+                                style: context.textTheme.bodyMedium,
+                              ),
+                              TextButton(
+                                onPressed: () => refreshGroupRead(ref),
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        },
                         const SizedBox(height: Grid.md),
                         _SecondaryButton(
                           label: 'Go to channel',

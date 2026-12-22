@@ -1,6 +1,9 @@
 import 'package:flutter/rendering.dart';
 import 'dart:convert';
+import 'dart:math' show max;
 
+import 'package:buzz/app.dart';
+import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -18,6 +21,8 @@ import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
+import 'package:clock/clock.dart' as fake;
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -35,6 +40,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
+import '../../helpers/relay_document.dart';
 import '../../journeys/app_journey.dart';
 import '../../journeys/quiet_agent_journey_support.dart';
 
@@ -66,6 +72,88 @@ typedef _BurstCase = ({
 });
 
 void main() {
+  // The relay's mentions filter (NIP-11 `live_mentions.reader_groups`) in
+  // place of Activity's `#p` subscription: a live burst of group mentions
+  // from a channel the phone is not in republishes neither the channel list
+  // nor its observed Activity, and costs one debounced history read, as a
+  // burst of `p` mentions does. Nothing reads on a timer.
+  testWidgets('reader mentions: a live burst costs one Activity read', (
+    tester,
+  ) async {
+    const eng = '22222222-2222-4222-8222-222222222222';
+    const elsewhere = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    final avery = nostr.Keys.generate();
+    var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    int tick() =>
+        clock = max(clock + 1, fake.clock.now().millisecondsSinceEpoch ~/ 1000);
+    final app = await AppJourney.start(
+      tester,
+      channels: {_channelId: 'general'},
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: nostr.Keys.generate().public,
+              extensions: const {
+                'buzz-mentionable-groups',
+                'buzz-live-mentions',
+              },
+              readerGroupMentions: readerGroupMentions,
+            ),
+          ),
+        ),
+      ],
+      beforeLaunch: (app) => app.relay.readerGroups.add(eng),
+    );
+    await app.openTab('Messages');
+    await app.settle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    var channels = 0;
+    var observed = 0;
+    final subs = [
+      container.listen(channelsProvider, (_, _) => channels++),
+      container.listen(observedActivityItemsProvider, (_, _) => observed++),
+    ];
+    int pairReads() => [
+      for (final query in app.relay.queries)
+        for (final filter in query)
+          if ((filter['#t'] as List?)?.contains('buzz:mentions-groups') ??
+              false)
+            filter,
+    ].length;
+    final readsBefore = pairReads();
+
+    for (var i = 0; i < 12; i++) {
+      app.relay.deliver(
+        app.relay.sign(
+          kind: EventKind.streamMessage,
+          content: '@eng burst $i',
+          createdAt: tick(),
+          author: avery,
+          tags: [
+            ['h', elsewhere],
+            ['g', eng],
+          ],
+        ),
+      );
+    }
+    await app.settle(const Duration(seconds: 1));
+    expect(channels, 0);
+    expect(observed, 0);
+    expect(pairReads(), readsBefore + 1, reason: 'one history read');
+
+    // Quiet: no read on a timer.
+    await app.settle(const Duration(minutes: 6));
+    expect(pairReads(), readsBefore + 1);
+    for (final sub in subs) {
+      sub.close();
+    }
+    await app.quit();
+  });
+
   testWidgets(
     'loaded links and batched misses keep their bylines across scroll and reconnect',
     (tester) async {

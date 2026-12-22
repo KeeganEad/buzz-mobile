@@ -8,6 +8,9 @@ library;
 /// The most keys in one list.
 const maxMentionTagKeys = 32;
 
+/// The most distinct `g` tags one message may carry, as the relay allows.
+const maxMentionedGroups = 32;
+
 final _key = RegExp(r'^[0-9a-f]{64}$');
 
 /// Whether [key] is a lowercase 64-hex public key.
@@ -43,8 +46,31 @@ bool tagsAddress(Iterable<List<String>> tags, String pubkey) {
   return ownerAttribution && !workflow;
 }
 
+const _groupKeyPrefix = 'group:';
+
+/// The key a picked group is bound under in the composer, where every other
+/// pick is bound under a public key. It is never a valid public key, so no
+/// person path can mistake it for one.
+String groupMentionKey(String groupId) => '$_groupKeyPrefix$groupId';
+
+/// The group id [key] names, or null for a person's or agent's key.
+String? groupIdOfMentionKey(String key) => key.startsWith(_groupKeyPrefix)
+    ? key.substring(_groupKeyPrefix.length)
+    : null;
+
+/// The group ids a message's `["g", <id>]` tags name, in first-seen order.
+List<String> readGroupMentionTags(Iterable<List<String>> tags) {
+  final ids = <String>[];
+  for (final tag in tags) {
+    if (tag.length >= 2 && tag[0] == 'g' && tag[1].isNotEmpty) {
+      if (!ids.contains(tag[1])) ids.add(tag[1]);
+    }
+  }
+  return ids;
+}
+
 /// Why a writer refused a message's mention tags.
-enum MentionTagError { notMember, invalid, tooMany }
+enum MentionTagError { notMember, invalid, tooMany, tooManyGroups }
 
 class MentionTagException implements Exception {
   final MentionTagError error;
@@ -56,16 +82,20 @@ class MentionTagException implements Exception {
       'A mentioned person is not in this conversation',
     MentionTagError.invalid => 'A mention has an invalid key',
     MentionTagError.tooMany => 'A message can mention at most 32 people',
+    MentionTagError.tooManyGroups => 'A message can mention at most 32 groups',
   };
 }
 
-/// The ordered `p` and `mention` tags for one message. [members] must hold
-/// the channel members, including the sender. Throws [MentionTagException]
-/// instead of dropping or converting a bad key.
+/// The ordered `p`, `g` and `mention` tags for one message. [members] must
+/// hold the channel members, including the sender. [groups] are the ids of
+/// the mentioned groups, one `g` tag each; the people they reach are counted
+/// where their rosters are known, by [checkMentionReach]. Throws
+/// [MentionTagException] instead of dropping or converting a bad key.
 List<List<String>> writeMentionTags({
   required Iterable<String> recipients,
   required Iterable<String> references,
   required Set<String> members,
+  Iterable<String> groups = const [],
 }) {
   List<String> unique(Iterable<String> keys) {
     final list = <String>[];
@@ -86,10 +116,43 @@ List<List<String>> writeMentionTags({
   if (p.any((key) => !members.contains(key))) {
     throw const MentionTagException(MentionTagError.notMember);
   }
+  checkMentionedGroups(groups);
   return [
     for (final key in p) ['p', key],
+    for (final id in {...groups}) ['g', id],
     for (final key in mention) ['mention', key],
   ];
+}
+
+/// Throws [MentionTagException] when [groups] name more than
+/// [maxMentionedGroups] distinct groups, which the relay refuses. Checked
+/// before any roster is read.
+void checkMentionedGroups(Iterable<String> groups) {
+  if ({...groups}.length > maxMentionedGroups) {
+    throw const MentionTagException(MentionTagError.tooManyGroups);
+  }
+}
+
+/// Throws [MentionTagException] when [recipients] and the members of the
+/// mentioned groups, [groupMembers], are more than [maxMentionTagKeys]
+/// people together. Each person counts once. As the relay expands a group
+/// for push, the [sender] is left out of it: the sender counts only when
+/// [recipients] name them explicitly.
+void checkMentionReach(
+  Iterable<String> recipients,
+  Iterable<Set<String>> groupMembers, {
+  required String? sender,
+}) {
+  final self = sender?.toLowerCase();
+  final reached = {
+    for (final key in recipients) key.toLowerCase(),
+    for (final group in groupMembers)
+      for (final member in group)
+        if (member.toLowerCase() != self) member.toLowerCase(),
+  };
+  if (reached.length > maxMentionTagKeys) {
+    throw const MentionTagException(MentionTagError.tooMany);
+  }
 }
 
 /// The keys a message addresses ([mentions]) and names without notifying
@@ -116,3 +179,9 @@ Set<String> mentionedPubkeysFromTags(Iterable<List<String>> tags) {
   final read = readMentionTags(tags);
   return {...read.mentions, ...read.references};
 }
+
+/// A Home card's heading for a mention by [author]: "mentioned you" when the
+/// message addresses the viewer itself ([direct], a `p` tag), even if it
+/// names a group too, else "mentioned a group you're in".
+String mentionTitle(String author, {required bool direct}) =>
+    direct ? '$author mentioned you' : "$author mentioned a group you're in";

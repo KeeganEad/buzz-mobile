@@ -87,9 +87,10 @@ class AppJourney {
       ProviderScope(
         key: UniqueKey(),
         overrides: [
-          if (useSavedCommunities)
-            relaySessionProvider.overrideWith(() => relay.session)
-          else
+          if (useSavedCommunities) ...[
+            relaySessionProvider.overrideWith(() => relay.session),
+            relay.documentOverride,
+          ] else
             ...relay.overrides,
           savedPrefsProvider.overrideWithValue(_prefs),
           ageSignalProvider.overrideWith(_AllowedAge.new),
@@ -108,7 +109,9 @@ class AppJourney {
     await settle();
     _semantics?.dispose();
     _semantics = null;
-    final next = FakeRelay(keys: relay.keys)..seed(relay.stored);
+    final next = FakeRelay(keys: relay.keys)
+      ..seed(relay.stored)
+      ..inheritReaderGroups(relay);
     relay = next;
   }
 

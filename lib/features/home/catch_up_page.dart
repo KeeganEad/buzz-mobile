@@ -77,6 +77,12 @@ import '../../shared/relay/relay.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
+import '../activity/activity_reader_mentions.dart'
+    show
+        GroupReadStatus,
+        groupReadMarksMayReachPastFrom,
+        groupReadStatusProvider,
+        refreshGroupRead;
 import '../activity/inbox_local_state_provider.dart';
 
 part 'catch_up_page/held_position.dart';
@@ -177,23 +183,29 @@ class CatchUpPage extends HookConsumerWidget {
     final viewer = ref.watch(myPubkeyProvider);
     // While hidden, hold what Home last showed instead of rebuilding for
     // each post that arrives, and catch up when it shows again.
-    final (liveRows, total, ready, incomplete, cached) = _useWhileVisible(
-      ref,
-      visible,
-      (get) {
-        final ready = get(catchUpCountReadyProvider);
-        final cached = get(
-          homeCachedFeedProvider.select((entries) => entries != null),
-        );
-        return (
-          get(_feedLayoutProvider).rows,
-          get(catchUpCountProvider),
-          ready,
-          !ready && !cached && get(catchUpIncompleteProvider),
-          cached,
-        );
-      },
-    );
+    final (
+      liveRows,
+      total,
+      ready,
+      incomplete,
+      cached,
+      feedReady,
+    ) = _useWhileVisible(ref, visible, (get) {
+      final ready = get(catchUpCountReadyProvider);
+      final cached = get(
+        homeCachedFeedProvider.select((entries) => entries != null),
+      );
+      return (
+        get(_feedLayoutProvider).rows,
+        get(catchUpCountProvider),
+        ready,
+        !ready && !cached && get(catchUpIncompleteProvider),
+        cached,
+        // Home's own sources, apart from the group read: enough to show
+        // ordinary cards, though not to call the count final.
+        ready || get(catchUpFeedReadyProvider),
+      );
+    });
     // Hold the feed for the first load only. After that, a reconnect or
     // refresh keeps showing what Home already has.
     final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
@@ -233,13 +245,15 @@ class CatchUpPage extends HookConsumerWidget {
       },
     );
     final settledScope = useRef<(String?, String)?>(null);
-    if (ready || incomplete) settledScope.value = scope;
+    if (feedReady || incomplete) settledScope.value = scope;
     final feedPending =
         viewer != null &&
-        !ready &&
         !incomplete &&
         !cached &&
-        (settledScope.value != scope || digest.isEmpty);
+        ((!feedReady && (settledScope.value != scope || digest.isEmpty)) ||
+            // Nothing to show and the count not final (the group read is
+            // out): the loader, not a blank Home.
+            (!ready && digest.isEmpty));
     final reveal = useAnimationController(
       duration: _feedRevealDuration,
       initialValue: feedPending ? 0 : 1,
@@ -722,7 +736,12 @@ class CatchUpPage extends HookConsumerWidget {
                                   )
                                 : caughtUpTitle
                                 ? Text(headline, style: heading)
-                                : countInTabs || feedPending || total == null
+                                : countInTabs ||
+                                      feedPending ||
+                                      total == null ||
+                                      // No "0 updates" before the count is
+                                      // final.
+                                      (total == 0 && !ready)
                                 ? const SizedBox.shrink()
                                 : Wrap(
                                     spacing: Grid.xxs,

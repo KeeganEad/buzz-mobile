@@ -27,6 +27,7 @@ import 'package:buzz/features/agents/agents_page.dart';
 import 'package:buzz/features/channels/me/me_section.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/shared/mentions/group_read.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/bestie_conversation.dart';
@@ -194,6 +195,8 @@ void main() {
     return ProviderScope(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
+        // No relay here, so no group read: settled, as main.
+        groupReadStatusProvider.overrideWithValue(GroupReadStatus.settled),
         if (inboxUnreadUpdates == null)
           attentionDotProvider.overrideWithValue(inboxUnread)
         else

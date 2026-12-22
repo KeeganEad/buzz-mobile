@@ -42,6 +42,13 @@ import '../../shared/mentions/bound_mentions.dart';
 import '../../shared/mentions/mention_bindings.dart';
 import '../../shared/mentions/mention_identity_links.dart';
 import '../../shared/mentions/mention_rules.dart';
+import '../../shared/mentions/mention_tags.dart'
+    show
+        MentionTagException,
+        checkMentionReach,
+        checkMentionedGroups,
+        groupIdOfMentionKey;
+import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
 import '../../shared/huddle/huddle_session.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/shortcuts/keyboard_shortcuts.dart';
@@ -81,6 +88,9 @@ import 'message_content/markdown_link_mentions.dart';
 import 'mentions/mention_candidates.dart';
 import 'mentions/mention_candidates_provider.dart';
 import 'mentions/mention_ranking.dart';
+import 'mentions/mentionable_groups_provider.dart';
+import '../../shared/verified_profiles/verified_profile_directory.dart'
+    show verifiedProfilesProvider;
 import 'mentions/stable_mention_rows.dart';
 import 'photo_library.dart';
 import 'voice_note_attachment.dart';
@@ -90,6 +100,7 @@ import 'voice_note_recording.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 
 part 'compose_bar/helpers.dart';
+part 'compose_bar/non_member_mentions.dart';
 part 'compose_bar/composer_mentions.dart';
 part 'compose_bar/mention_chip_qualifiers.dart';
 part 'compose_bar/agent_mention_prefill.dart';

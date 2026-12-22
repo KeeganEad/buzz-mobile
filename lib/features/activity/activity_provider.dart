@@ -12,6 +12,7 @@ import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
+import 'activity_reader_mentions.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
@@ -141,8 +142,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       generation,
     );
 
-    ref.listen(quietAgentMessagesProvider, (_, _) => requiet());
-    ref.listen(channelsProvider.select(_channelTypesKey), (_, _) => requiet());
+    _followQuietSenders(generation, requiet);
 
     // The read can page, so live delivery replays from the start of the
     // read: nothing that arrives while it runs is missed.

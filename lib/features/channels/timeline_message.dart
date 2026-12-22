@@ -572,7 +572,7 @@ List<TimelineMessage> _formatTimeline(
         );
         continue;
       }
-      final effectiveTags = edit?.tags ?? event.tags;
+      final effectiveTags = _appliedTags(event, edit);
       // Include both notify (`p`) and reference-only (`mention`) tags —
       // mirrors desktop's resolveMentionNames, so names in messages sent
       // "without inviting" still render as mentions.
@@ -606,12 +606,24 @@ List<TimelineMessage> _formatTimeline(
   return result;
 }
 
+/// [event]'s tags as [edit] leaves them. An edit carries no `g` tags, so a
+/// group mentioned when the message was sent stays mentioned through edits,
+/// as its handle stays in the text.
+List<List<String>> _appliedTags(NostrEvent event, NostrEvent? edit) {
+  if (edit == null) return event.tags;
+  final groups = [
+    for (final tag in event.tags)
+      if (tag.length >= 2 && tag[0] == 'g') tag,
+  ];
+  return groups.isEmpty ? edit.tags : [...edit.tags, ...groups];
+}
+
 bool _sameAppliedEdit(_FormattedTimelineEntry previous, NostrEvent? edit) {
   if (edit == null) return !previous.message.edited;
   if (!previous.message.edited) return false;
   if (identical(previous.editEvent, edit)) return true;
   return previous.message.content == edit.content &&
-      _sameTags(previous.message.tags, edit.tags);
+      _sameTags(previous.message.tags, _appliedTags(previous.event, edit));
 }
 
 bool _sameTags(List<List<String>> a, List<List<String>> b) {

@@ -1,3 +1,5 @@
+// The notifier's own ref, used from _ReaderMentionSenders below.
+// ignore_for_file: invalid_use_of_protected_member
 part of '../activity_provider.dart';
 
 /// Activity items for the DM messages, mentions and eligible thread replies
@@ -63,7 +65,11 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
     for (final item in ref.watch(observedActivityItemsProvider)) item.id: item,
     // The addressed feed owns category precedence for overlapping events.
     // The channel list applies live deletions; the feed does not see them.
-    for (final item in feed?.all ?? const <FeedItem>[])
+    // The relay's mention rows join it first, under the same filters.
+    for (final item in withReaderMentions(
+      feed?.all ?? const <FeedItem>[],
+      ref.watch(readerMentionRowsProvider.select((pair) => pair.rows)),
+    ))
       if (!quieted(item) &&
           !channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
         item.id: item,
@@ -128,4 +134,42 @@ List<InboxItem> _inboxRows(Ref ref, Iterable<FeedItem> items) {
     ),
     isDmChannel: (id) => dmChannelIds.contains(id) || hidden.contains(id),
   );
+}
+
+/// The relay's mention rows ask who their senders are too, as the feed's
+/// rows do: when they change, and again when the quiet classifier or the
+/// channel types change (see `requiet` in [ActivityNotifier.build]). After the
+/// current build, as [ActivityNotifier._requestUnknownSenders] asks, since
+/// the profiles it asks for are written to another provider.
+extension _ReaderMentionSenders on ActivityNotifier {
+  /// Follows what makes items quiet: [requiet] asks for the feed's unknown
+  /// senders, and the relay's mention rows ask for theirs, from one listener
+  /// each on the quiet messages and the channel types.
+  void _followQuietSenders(int generation, void Function() requiet) {
+    void ask() {
+      final rows = ref.read(readerMentionRowsProvider).rows;
+      if (rows.isEmpty) return;
+      scheduleMicrotask(() {
+        if (ref.mounted && generation == _subscriptionGeneration) {
+          requestReaderMentionSenders(ref, rows);
+        }
+      });
+    }
+
+    void both() {
+      requiet();
+      ask();
+    }
+
+    ref.listen(quietAgentMessagesProvider, (_, _) => both());
+    ref.listen(
+      channelsProvider.select(ActivityNotifier._channelTypesKey),
+      (_, _) => both(),
+    );
+    ref.listen(
+      readerMentionRowsProvider.select((pair) => pair.rows),
+      (_, _) => ask(),
+      fireImmediately: true,
+    );
+  }
 }

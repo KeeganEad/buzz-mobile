@@ -35,6 +35,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/activity/activity_reader_mentions.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -145,6 +146,7 @@ Future<void> _openHome(
   bool groupDm = false,
   Future<HomeFeedResponse> Function()? activityLoad,
   bool useLiveRows = false,
+  GroupReadStatus groupRead = GroupReadStatus.settled,
   List<InboxItem>? observedRows,
   List<InboxItem>? inbox,
   ValueNotifier<List<InboxItem>>? liveInbox,
@@ -274,6 +276,14 @@ Future<void> _openHome(
             ref.onDispose(() => liveReady.removeListener(ref.invalidateSelf));
             return liveReady.value;
           }),
+        // Home's own sources follow the same readiness here.
+        if (historyReady != null)
+          catchUpFeedReadyProvider.overrideWith((ref) {
+            if (liveReady == null) return historyReady;
+            liveReady.addListener(ref.invalidateSelf);
+            ref.onDispose(() => liveReady.removeListener(ref.invalidateSelf));
+            return liveReady.value;
+          }),
         if (liveIncomplete != null)
           catchUpIncompleteProvider.overrideWith((ref) {
             liveIncomplete.addListener(ref.invalidateSelf);
@@ -324,6 +334,8 @@ Future<void> _openHome(
             ),
           ),
         readStateProvider.overrideWith(reads ?? _Reads.new),
+        // A relay with no group read: Activity's own sources decide.
+        groupReadStatusProvider.overrideWithValue(groupRead),
         userCacheProvider.overrideWith(_Profiles.new),
         if (activityLoad != null)
           activityProvider.overrideWithBuild((ref, notifier) {

@@ -14,6 +14,7 @@ typedef _MentionRows = ({
   List<MentionCandidate> rows,
   Set<String> unavailable,
   bool searchFailed,
+  bool groupsFailed,
   bool reserveHeight,
   bool searching,
 });
@@ -23,15 +24,28 @@ _MentionRows _useMentionRows(
   required String channelId,
   required String? query,
   required int opening,
+  required bool offerGroups,
 }) {
   final args = query == null
       ? null
       : (channelId: channelId, query: query, opening: opening);
+  // Groups are left out before the rows are capped, so a surface that offers
+  // none never loses a person to one that takes a place.
   final ranked = args == null
       ? const <MentionCandidate>[]
-      : ref.watch(mentionCandidatesProvider(args));
+      : [
+          for (final candidate in ref.watch(mentionCandidatesProvider(args)))
+            if (offerGroups || !candidate.isGroup) candidate,
+        ];
   final searchFailed =
       args != null && ref.watch(mentionSearchFailedProvider(args));
+  // The read of the community's groups failed: said beside the rows, with
+  // the same Retry, as a failed people search is.
+  final groupsFailed =
+      args != null &&
+      offerGroups &&
+      ref.watch(channelByIdProvider(channelId))?.isDm == false &&
+      ref.watch(mentionableGroupsFailedProvider);
   final pending = args != null && ref.watch(mentionSearchPendingProvider(args));
   final shown = useStableMentionRows(
     ranked,
@@ -44,6 +58,7 @@ _MentionRows _useMentionRows(
       rows: const [],
       unavailable: const {},
       searchFailed: false,
+      groupsFailed: false,
       reserveHeight: false,
       searching: false,
     );
@@ -51,7 +66,8 @@ _MentionRows _useMentionRows(
   return (
     rows: shown.rows,
     unavailable: shown.unavailable,
-    searchFailed: searchFailed,
+    searchFailed: searchFailed || groupsFailed,
+    groupsFailed: groupsFailed && !searchFailed,
     reserveHeight: shown.reserveHeight,
     searching: pending,
   );
@@ -66,14 +82,18 @@ MentionCandidate? _spaceMention(
   required int opening,
   required _MentionRows shown,
   required String? viewer,
+  required bool offerGroups,
 }) {
-  final ranked = ref.read(
-    mentionCandidatesProvider((
-      channelId: channelId,
-      query: query,
-      opening: opening,
-    )),
-  );
+  final ranked = [
+    for (final candidate in ref.read(
+      mentionCandidatesProvider((
+        channelId: channelId,
+        query: query,
+        opening: opening,
+      )),
+    ))
+      if (offerGroups || !candidate.isGroup) candidate,
+  ];
   final key = exactMention([
     for (final candidate in ranked) mentionChoiceOf(candidate, viewer),
   ], query);
@@ -85,6 +105,7 @@ const _noMentionRows = (
   rows: <MentionCandidate>[],
   unavailable: <String>{},
   searchFailed: false,
+  groupsFailed: false,
   reserveHeight: false,
   searching: false,
 );
@@ -133,6 +154,9 @@ _MentionChooser _useMentionChooser(
   required FocusNode focusNode,
   required ObjectRef<bool> isModifyingText,
   required String? viewer,
+  // The edit sheet adds no tags, so it offers no group, which only its `g`
+  // tag names: neither as a row nor through Space.
+  bool offerGroups = true,
 }) {
   final query = useState<String?>(null);
   final startIdx = useState(-1);
@@ -200,6 +224,7 @@ _MentionChooser _useMentionChooser(
               opening: opening.value,
               shown: shown.value,
               viewer: viewerRef.value,
+              offerGroups: offerGroups,
             )
           : null;
       if (chosen != null) {
@@ -221,12 +246,14 @@ _MentionChooser _useMentionChooser(
   }
 
   // Ranked rows; shown rows hold still while the query stays.
-  final rows = _useMentionRows(
+  final ranked = _useMentionRows(
     ref,
     channelId: channelId,
     query: query.value,
     opening: opening.value,
+    offerGroups: offerGroups,
   );
+  final rows = ranked;
   shown.value = rows;
 
   // Resolve owner names for the visible "managed by …" subtitles.
@@ -246,4 +273,11 @@ _MentionChooser _useMentionChooser(
     close: () => query.value = null,
     track: track,
   );
+}
+
+/// The chooser's Retry: the people search for [query] and, when it failed,
+/// the read of the community's groups.
+void _retryMentionSearch(WidgetRef ref, String? query) {
+  if (query != null) ref.invalidate(mentionUserSearchProvider(query));
+  if (ref.read(mentionableGroupsFailedProvider)) retryMentionableGroups(ref);
 }

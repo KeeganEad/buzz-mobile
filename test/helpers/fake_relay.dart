@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math';
 
@@ -6,12 +7,21 @@ import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/read_state_snapshot.dart';
 import 'package:buzz/shared/relay/relay_query_response.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
+
+/// What the relay says when a `g` tag names a group that is not mentionable.
+const groupTagRefusal = 'invalid: g tag must name a mentionable group';
+
+/// `#t` of the mentions-of-me filter: the NIP-LM marker, then the opt-in
+/// to the reader's groups (`live_mentions.reader_groups`).
+const readerMentionsMarkers = ['buzz:mentions', 'buzz:mentions-groups'];
 
 /// An in-memory relay behind the real [RelaySessionNotifier].
 ///
@@ -56,6 +66,39 @@ class FakeRelay {
   /// The subscription ids clients closed, in order.
   final closes = <String>[];
   final unanswerable = <String>[];
+
+  /// The groups the app user is in now, as the relay's membership cache holds
+  /// them. The mentions-of-me filter (`#p` exactly the user, `#t` with both
+  /// [readerMentionsMarkers]) returns the events that `p`-tag the user and
+  /// those that `g`-tag one of these, stored and live, but only those the
+  /// relay received while the user was in the group: joining starts the
+  /// count, and leaving and joining again starts it afresh. Leaving stops its
+  /// mentions from the next read or delivery.
+  late final readerGroups = _ReaderGroups(() => _receipts);
+
+  /// What the relay answers a read of its NIP-11 document with, and how many
+  /// it has answered.
+  int documentStatus = 200;
+  int documentReads = 0;
+
+  /// More of the NIP-11 document, such as the extensions it offers.
+  Map<String, Object?> document = const {};
+
+  /// The order the relay received each event in, for [readerGroups].
+  final _receivedAt = <String, int>{};
+  var _receipts = 0;
+
+  void _noteReceipt(NostrEvent event) =>
+      _receivedAt.putIfAbsent(event.id, () => ++_receipts);
+
+  /// Carries [other]'s receipts and group joins over, as the same relay seen
+  /// again after the app restarts.
+  void inheritReaderGroups(FakeRelay other) {
+    _receivedAt.addAll(other._receivedAt);
+    _receipts = max(_receipts, other._receipts);
+    readerGroups._joinedAt.addAll(other.readerGroups._joinedAt);
+  }
+
   final _rejections =
       <
         ({bool Function(NostrEvent) match, String message, Future<void>? after})
@@ -67,13 +110,25 @@ class FakeRelay {
       <({bool Function(Map<String, dynamic>) match, String message})>[];
   final _stalls = <({bool Function(Map<String, dynamic>) match, int after})>[];
   final _queryFailures =
-      <({bool Function(Map<String, dynamic>) match, String body})>[];
+      <
+        ({
+          bool Function(Map<String, dynamic>) match,
+          String body,
+          Future<void>? after,
+        })
+      >[];
   Completer<void>? _okHold;
   Completer<void>? _echoHold;
   Completer<void>? _reqHold;
+  bool Function(Map<String, dynamic> filter)? _reqHoldMatch;
   Completer<void>? _authHold;
   Completer<void>? _queryHold;
   bool Function(Map<String, dynamic>)? _holdMatching;
+  List<NostrEvent>? _replica;
+  final _queryDelays =
+      <
+        ({bool Function(Map<String, dynamic>) match, Completer<void> release})
+      >[];
   final DateTime Function()? _now;
   final Duration Function()? _elapsed;
 
@@ -102,7 +157,18 @@ class FakeRelay {
     relaySessionProvider.overrideWith(() => session),
     relayConfigProvider.overrideWith(() => _FixedRelayConfig(keys.nsec)),
     authProvider.overrideWith(_SignedInAuth.new),
+    documentOverride,
   ];
+
+  /// The relay's NIP-11 document comes from this relay too, as from a real
+  /// one: without it, nothing would know the relay has no group read.
+  Override get documentOverride =>
+      verifiedProfileHttpClientProvider.overrideWithValue(
+        MockClient(
+          (request) =>
+              (otherHosts[request.url.host] ?? this)._handleHttp(request),
+        ),
+      );
 
   /// Answers the next REQ with a filter [match] accepts with CLOSED [message]
   /// instead of admitting it.
@@ -148,16 +214,21 @@ class FakeRelay {
   }
 
   /// Fails the next HTTP query with a filter [match] accepts, answering 503
-  /// with [body].
+  /// with [body], once [after] completes when given.
   void failQuery(
     bool Function(Map<String, dynamic> filter) match, {
     String body = 'unavailable',
-  }) => _queryFailures.add((match: match, body: body));
+    Future<void>? after,
+  }) => _queryFailures.add((match: match, body: body, after: after));
 
-  void seed(Iterable<NostrEvent> events) => stored.addAll(events);
+  void seed(Iterable<NostrEvent> events) {
+    events.forEach(_noteReceipt);
+    stored.addAll(events);
+  }
 
   /// Another client published [event]: store it and fan it out.
   void deliver(NostrEvent event) {
+    _noteReceipt(event);
     stored.add(event);
     _fanOut(event);
   }
@@ -209,7 +280,28 @@ class FakeRelay {
   /// Holds new REQs until the completer completes, as a relay's access checks
   /// would: they read stored events, start live fan-out and reach EOSE only
   /// once admitted. Events committed meanwhile reach them only through replay.
-  Completer<void> holdReq() => _reqHold = Completer<void>();
+  /// With [match], only the REQs with a filter it accepts are held.
+  Completer<void> holdReq([bool Function(Map<String, dynamic> filter)? match]) {
+    _reqHoldMatch = match;
+    return _reqHold = Completer<void>();
+  }
+
+  /// Answers the next HTTP query a filter [match] accepts from the relay's
+  /// state as of now, but delivers the answer only once the completer
+  /// completes: a slow response, which may describe what has changed since.
+  Completer<void> delayQuery(bool Function(Map<String, dynamic> filter) match) {
+    final release = Completer<void>();
+    _queryDelays.add((match: match, release: release));
+    return release;
+  }
+
+  /// From now on, HTTP queries that do not ask for `consistency: strong` are
+  /// answered from the events stored at this moment, as a lagging replica
+  /// would, until [catchUpReplica]. A strong query reads the writer.
+  void lagReplica() => _replica = List.of(stored);
+
+  /// The replica has caught up with everything stored.
+  void catchUpReplica() => _replica = null;
 
   /// Holds HTTP queries until the completer completes, as a slow relay would.
   Completer<void> holdQuery({bool Function(Map<String, dynamic>)? matching}) {
@@ -280,7 +372,25 @@ class FakeRelay {
             return;
           }
           if (!socket._authenticated) return;
-          final history = _query(filters);
+          // A WebSocket REQ reads a replica, as an HTTP query without
+          // `consistency: strong` does; the relay's member notices come from
+          // the writer, which is where they are made.
+          final notices = filters.any(
+            (f) =>
+                (f['kinds'] as List?)?.any(
+                  (kind) => kind == 44100 || kind == 44101,
+                ) ==
+                true,
+          );
+          // NIP-LM: a marked filter is the only filter of its REQ.
+          if (filters.length > 1 &&
+              filters.any(
+                (f) => (f['#t'] as List?)?.contains('buzz:mentions') == true,
+              )) {
+            unanswerable.add('marked filter beside another in one REQ');
+            return;
+          }
+          final history = _query(filters, from: notices ? null : _replica);
           if (history == null) return;
           socket._live[subId] = filters;
           final stall = _stalls.indexWhere((d) => filters.any(d.match));
@@ -295,7 +405,10 @@ class FakeRelay {
         }
 
         final hold = _reqHold;
-        hold == null ? admit() : hold.future.then((_) => admit());
+        final held =
+            hold != null &&
+            (_reqHoldMatch == null || filters.any(_reqHoldMatch!));
+        held ? hold.future.then((_) => admit()) : admit();
       case 'CLOSE':
         closes.add(message[1] as String);
         socket._live.remove(message[1]);
@@ -309,8 +422,13 @@ class FakeRelay {
     }
   }
 
+  /// Called with every event a client publishes, before the relay answers:
+  /// a test uses it to apply the event's effect, as a real relay would.
+  void Function(NostrEvent event)? onPublish;
+
   void _publish(FakeRelaySocket socket, NostrEvent event) {
     published.add(event);
+    onPublish?.call(event);
     final index = _rejections.indexWhere((r) => r.match(event));
     if (index >= 0) {
       final (:message, :after, match: _) = _rejections.removeAt(index);
@@ -353,15 +471,19 @@ class FakeRelay {
   /// Stored events for [filters], or null after recording why it cannot
   /// answer. Each filter applies its own limit before the union, as the
   /// relay does.
-  List<NostrEvent>? _query(List<Map<String, dynamic>> filters) {
+  List<NostrEvent>? _query(
+    List<Map<String, dynamic>> filters, {
+    List<NostrEvent>? from,
+  }) {
     if (!_answerable(filters)) return null;
     final result = <String, NostrEvent>{};
     for (final filter in filters) {
       final limit = filter['limit'] as int?;
       // Buzz offset pagination: `page` N (from 1) skips N-1 pages of `limit`.
       final page = filter['page'] as int?;
-      final matches = stored.where((e) => _matches(filter, e)).toList()
-        ..sort(_newestFirst);
+      final matches =
+          (from ?? stored).where((e) => _matches(filter, e)).toList()
+            ..sort(_newestFirst);
       final skipped = page == null || limit == null
           ? matches
           : matches.skip((page - 1) * limit);
@@ -381,9 +503,24 @@ class FakeRelay {
           (key) => !_filterKeys.contains(key) && !key.startsWith('#'),
         ),
     };
-    if (unknown.isEmpty) return true;
-    unanswerable.add('filter keys ${unknown.toList()}');
-    return false;
+    if (unknown.isNotEmpty) {
+      unanswerable.add('filter keys ${unknown.toList()}');
+      return false;
+    }
+    for (final filter in filters) {
+      final markers = (filter['#t'] as List?)?.cast<String>() ?? const [];
+      if (!markers.contains(readerMentionsMarkers.last)) continue;
+      // The relay takes the groups opt-in only beside the NIP-LM marker, for
+      // exactly the authenticated reader, with no `#g` or `#h`.
+      if (!markers.contains(readerMentionsMarkers.first) ||
+          filter['#g'] != null ||
+          filter['#h'] != null ||
+          !listEquals(filter['#p'] as List?, [pubkey])) {
+        unanswerable.add('mentions filter $filter');
+        return false;
+      }
+    }
+    return true;
   }
 
   /// NIP-01 matching for a filter [_answerable] accepted.
@@ -411,6 +548,21 @@ class FakeRelay {
         event.id.compareTo(beforeId) <= 0) {
       return false;
     }
+    if (!_reachesGroupState(filter, event)) return false;
+    final markers = (filter['#t'] as List?)?.cast<String>() ?? const [];
+    if (markers.contains(readerMentionsMarkers.last)) {
+      // The markers are stripped: what is left is mentions of the reader.
+      return event.tags.any(
+        (tag) =>
+            tag.length > 1 &&
+            ((tag[0] == 'p' && tag[1] == pubkey) ||
+                (tag[0] == 'g' &&
+                    readerGroups.receivedWhileIn(
+                      tag[1],
+                      _receivedAt[event.id],
+                    ))),
+      );
+    }
     for (final MapEntry(:key, :value) in filter.entries) {
       if (!key.startsWith('#')) continue;
       final name = key.substring(1);
@@ -424,15 +576,80 @@ class FakeRelay {
     return true;
   }
 
+  /// `POST /profiles/search`: stored kind:0 profiles whose `name` or
+  /// `display_name` contains the query, ignoring case, newest first.
+  http.Response _searchProfiles(Map<String, dynamic> body) {
+    final query = (body['query'] as String).toLowerCase();
+    final limit = body['limit'] as int;
+    bool names(NostrEvent event) {
+      try {
+        final profile = jsonDecode(event.content);
+        if (profile is! Map) return false;
+        return [
+          profile['name'],
+          profile['display_name'],
+        ].any((name) => name is String && name.toLowerCase().contains(query));
+      } on FormatException {
+        return false;
+      }
+    }
+
+    final found = [
+      for (final event in stored)
+        if (event.kind == 0 && names(event)) event,
+    ]..sort(_newestFirst);
+    return http.Response(
+      jsonEncode([for (final e in found.take(limit)) e.toJson()]),
+      200,
+    );
+  }
+
+  /// A group's state (kind:39000-39003) and membership notices
+  /// (kind:44100/44101) reach only a filter that opts in to groups
+  /// (`#t: ["group"]`, or `["mentionable"]` for group metadata) or names
+  /// the group (`#d`), as on the relay (NIP-CL named-only channels).
+  static bool _reachesGroupState(
+    Map<String, dynamic> filter,
+    NostrEvent event,
+  ) {
+    final kind = event.kind;
+    if (!(kind >= 39000 && kind <= 39003) && kind != 44100 && kind != 44101) {
+      return true;
+    }
+    final type = event.tags
+        .where((tag) => tag.length >= 2 && tag[0] == 't')
+        .map((tag) => tag[1])
+        .firstOrNull;
+    if (type != 'group') return true;
+    final types = (filter['#t'] as List?)?.cast<String>() ?? const [];
+    if (types.contains('group') ||
+        (kind == 39000 && types.contains('mentionable'))) {
+      return true;
+    }
+    final named = (filter['#d'] as List?)?.cast<String>() ?? const [];
+    return named.contains(event.getTagValue('d'));
+  }
+
   Future<http.Response> _handleHttp(http.Request request) async {
     const community = 'abcdabcd-eeee-abcd-abcd-abcdefabcdef';
-    if (request.method == 'GET' && request.url.path == '/') {
+    if (request.method == 'GET' &&
+        (request.url.path == '/' || request.url.path.isEmpty)) {
+      documentReads++;
+      if (documentStatus != 200) {
+        return http.Response('unavailable', documentStatus);
+      }
       return http.Response(
         jsonEncode({
           'read_state_snapshot': {'version': 1, 'community_id': community},
+          ...document,
         }),
         200,
       );
+    }
+    if (request.method == 'POST' &&
+        request.url.path == '/profiles/search' &&
+        request.headers['Authorization'] != null) {
+      return _searchProfiles(jsonDecode(request.body) as Map<String, dynamic>);
     }
     if (request.method != 'POST' ||
         request.url.path != '/query' ||
@@ -451,7 +668,9 @@ class FakeRelay {
     }
     final failure = _queryFailures.indexWhere((f) => filters.any(f.match));
     if (failure >= 0) {
-      return http.Response(_queryFailures.removeAt(failure).body, 503);
+      final (:body, :after, match: _) = _queryFailures.removeAt(failure);
+      if (after != null) await after;
+      return http.Response(body, 503);
     }
     if (filters.length == 1 && filters.single['read_state_snapshot'] == 1) {
       // Recorded, not `expect`ed: this runs inside a `pump`, where the test
@@ -496,9 +715,20 @@ class FakeRelay {
         ? _threadPage(filters.single)
         : filters.length == 1 && filters.single['resolve_thread_roots'] == true
         ? _threadRoots(filters.single)
-        : _query(filters);
+        : _query(
+            filters,
+            from: filters.any((f) => f['consistency'] == 'strong')
+                ? null
+                : _replica,
+          );
     if (events == null) return http.Response('unanswerable', 501);
-    return http.Response(jsonEncode([for (final e in events) e.toJson()]), 200);
+    final response = http.Response(
+      jsonEncode([for (final e in events) e.toJson()]),
+      200,
+    );
+    final delay = _queryDelays.indexWhere((d) => filters.any(d.match));
+    if (delay >= 0) await _queryDelays.removeAt(delay).release.future;
+    return response;
   }
 
   /// The NIP-CW top-level channel window: one page of top-level rows plus its
@@ -709,6 +939,9 @@ const _filterKeys = {
   'limit',
   'before_id',
   'page',
+  // `strong` reads the writer pool; the fake answers it from its one store, and
+  // a lagging replica only when a test asks (see `lagReplica`).
+  'consistency',
 };
 const _windowKeys = {
   'top_level',
@@ -757,4 +990,46 @@ class _SignedInAuth extends AuthNotifier {
   @override
   Future<AuthState> build() async =>
       const AuthState(status: AuthStatus.authenticated);
+}
+
+/// The groups the app user is in, each with when it joined (in the relay's
+/// receipt order), for [FakeRelay.readerGroups].
+class _ReaderGroups extends SetBase<String> {
+  _ReaderGroups(this._now);
+  final int Function() _now;
+  final _joinedAt = <String, int>{};
+
+  /// Whether the user is in [group] and the relay received an event at
+  /// [receivedAt] since the user joined it. An event the relay was handed
+  /// without [FakeRelay.seed] or [FakeRelay.deliver] counts as received now.
+  bool receivedWhileIn(String group, int? receivedAt) {
+    final joined = _joinedAt[group];
+    return joined != null && (receivedAt == null || receivedAt > joined);
+  }
+
+  @override
+  bool add(String value) {
+    if (_joinedAt.containsKey(value)) return false;
+    _joinedAt[value] = _now();
+    return true;
+  }
+
+  @override
+  bool contains(Object? element) => _joinedAt.containsKey(element);
+
+  @override
+  Iterator<String> get iterator => _joinedAt.keys.iterator;
+
+  @override
+  int get length => _joinedAt.length;
+
+  @override
+  String? lookup(Object? element) =>
+      _joinedAt.containsKey(element) ? element as String : null;
+
+  @override
+  bool remove(Object? value) => _joinedAt.remove(value) != null;
+
+  @override
+  Set<String> toSet() => _joinedAt.keys.toSet();
 }

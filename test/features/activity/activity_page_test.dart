@@ -20,6 +20,7 @@ import 'package:flutter/foundation.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/activity/activity_reader_mentions.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/shared/activity/thread_participation.dart';
@@ -199,6 +200,8 @@ void main() {
         readStateProvider.overrideWith(
           () => _FakeReadStateNotifier(readContexts, forced),
         ),
+        // A relay with no group read: Activity's own sources decide.
+        groupReadStatusProvider.overrideWithValue(GroupReadStatus.settled),
         composeDraftsProvider.overrideWith(
           () => _FakeComposeDraftsNotifier(drafts),
         ),

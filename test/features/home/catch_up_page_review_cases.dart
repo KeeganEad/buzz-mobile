@@ -136,6 +136,31 @@ void _reviewRegressionTests() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.runAsync(() => disk.written);
     await tester.pumpWidget(const SizedBox.shrink());
+
+    // Again, with the group read still pending: once Home's own sources
+    // load, its live cards take over from the saved ones all the same.
+    final again = _HomeSnapshotWrites(path, io);
+    await tester.runAsync(() => again.load(again.capture(root, relayUrl)));
+    final held = Completer<List<NostrEvent>>();
+    await _openHome(
+      tester,
+      relay: _HistoryRelay(hold: held.future),
+      homeSnapshots: again,
+      restoreChannels: true,
+      historyReady: null,
+      useLiveRows: true,
+      relayUrl: relayUrl,
+      viewer: root,
+      page: shell(),
+      groupRead: GroupReadStatus.pending,
+    );
+    expect(scope().read(homeCachedFeedProvider), isNotNull);
+    held.complete(events);
+    await tester.pumpAndSettle();
+    expect(scope().read(homeCachedFeedProvider), isNull);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.runAsync(() => again.written);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(
