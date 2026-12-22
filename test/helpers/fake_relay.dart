@@ -303,7 +303,14 @@ class FakeRelay {
   /// From now on, HTTP queries that do not ask for `consistency: strong` are
   /// answered from the events stored at this moment, as a lagging replica
   /// would, until [catchUpReplica]. A strong query reads the writer.
-  void lagReplica() => _replica = List.of(stored);
+  /// Unless [reqs], a REQ's replay is current all the same, as when another
+  /// replica answers it.
+  void lagReplica({bool reqs = true}) {
+    _replica = List.of(stored);
+    _reqsLag = reqs;
+  }
+
+  bool _reqsLag = true;
 
   /// The replica has caught up with everything stored.
   void catchUpReplica() => _replica = null;
@@ -395,7 +402,10 @@ class FakeRelay {
             unanswerable.add('marked filter beside another in one REQ');
             return;
           }
-          final history = _query(filters, from: notices ? null : _replica);
+          final history = _query(
+            filters,
+            from: notices || !_reqsLag ? null : _replica,
+          );
           if (history == null) return;
           socket._live[subId] = filters;
           final stall = _stalls.indexWhere((d) => filters.any(d.match));

@@ -157,6 +157,10 @@ class ReaderMentionRowsNotifier extends Notifier<ReaderMentionRows> {
   int? _readGeneration;
   bool _readQueued = false;
 
+  /// The relay closed the live stream and it is being retried. What was lost
+  /// is unknown until the read made on its return ends.
+  bool _liveInterrupted = false;
+
   /// A failed read was not reported, for the read queued behind it.
   bool _failureDeferred = false;
 
@@ -217,11 +221,13 @@ class ReaderMentionRowsNotifier extends Notifier<ReaderMentionRows> {
       _active != null &&
       _reread == null &&
       _readInFlight == null &&
+      !_liveInterrupted &&
       !state.failed;
 
   void _stop() {
     _generation++;
     _failureDeferred = false;
+    _liveInterrupted = false;
     _active = null;
     _unsubscribe?.call();
     _unsubscribe = null;
@@ -257,6 +263,12 @@ class ReaderMentionRowsNotifier extends Notifier<ReaderMentionRows> {
 
   /// The live REQ, alone as NIP-LM requires. A mention reads the rows again,
   /// debounced as Activity's own live refresh is.
+  ///
+  /// A stream the relay closes and the session retries resumes from about the
+  /// newest event it saw, but the relay takes events signed up to 15 minutes
+  /// earlier, so a lost one may never come back live. The rows are read again
+  /// at once, and again when the stream is back or refused for good, for what
+  /// was lost in between.
   Future<void> _subscribe(
     int generation,
     String myPk,
@@ -272,14 +284,22 @@ class ReaderMentionRowsNotifier extends Notifier<ReaderMentionRows> {
     try {
       final unsubscribe = await ref
           .read(relaySessionProvider.notifier)
-          .subscribe(filter, (_) {
-            if (generation != _generation) return;
-            _reread?.cancel();
-            _reread = Timer(const Duration(milliseconds: 50), () {
-              _reread = null;
-              unawaited(_queueRead(generation));
-            });
-          });
+          .subscribeWithStatus(
+            filter,
+            (_) {
+              if (generation != _generation) return;
+              _reread?.cancel();
+              _reread = Timer(const Duration(milliseconds: 50), () {
+                _reread = null;
+                unawaited(_queueRead(generation));
+              });
+            },
+            onStatusChanged: (status) => _noteInterrupted(
+              generation,
+              status == RelaySubscriptionStatus.retrying,
+            ),
+            onClosed: (_) => _noteInterrupted(generation, false),
+          );
       if (generation != _generation) {
         unsubscribe();
         return;
@@ -288,6 +308,16 @@ class ReaderMentionRowsNotifier extends Notifier<ReaderMentionRows> {
     } catch (error) {
       debugPrint('[ReaderMentions] live subscription failed: $error');
     }
+  }
+
+  /// Reads the rows as an interruption of the live stream begins and ends, not
+  /// at each retry between.
+  void _noteInterrupted(int generation, bool interrupted) {
+    if (generation != _generation || interrupted == _liveInterrupted) return;
+    _liveInterrupted = interrupted;
+    // A read already due for what the stream delivered is this one: its delay
+    // gives history the time to have it that any live mention gets.
+    if (_reread == null) unawaited(_queueRead(generation));
   }
 
   /// One HTTP history read of the relay's filter over [_lookBack], paged past
