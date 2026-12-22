@@ -381,13 +381,15 @@ class MessageContent extends HookConsumerWidget {
     );
     // The keys this message notified, so the names it didn't notify draw as
     // such. An edit's tags don't carry the original recipients, untagged
-    // text isn't a message's, and a thread reply's channel copy names
-    // everyone as a reference, so none of them can say.
+    // text isn't a message's, a thread reply's channel copy names everyone
+    // as a reference, and a forward quotes the original without its
+    // recipients, so none of them can say.
     final notified =
         marksUnnotified &&
             !edited &&
             tags.isNotEmpty &&
-            !isThreadChannelCopy(tags)
+            !isThreadChannelCopy(tags) &&
+            !isForwardedMessage(tags)
         ? loadedMentions.addressed
         : null;
     final mentionPresentationKey = [

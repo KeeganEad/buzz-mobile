@@ -67,6 +67,9 @@ void _wesRegressionTests() {
             .quiet,
         isFalse,
       );
+      // The pill's profile lookup opens a live subscription; let its
+      // ready window close before the tree is disposed.
+      await tester.pump(const Duration(milliseconds: 500));
     },
   );
   // The newest edit can reach either source first: Home's own history for

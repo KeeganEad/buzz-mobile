@@ -122,3 +122,9 @@ Set<String> mentionedPubkeysFromTags(Iterable<List<String>> tags) {
 /// one is notified twice, so its tags can't say whom the reply notified.
 bool isThreadChannelCopy(Iterable<List<String>> tags) =>
     tags.any((tag) => tag.isNotEmpty && tag[0] == 'buzz:sent-from-thread');
+
+/// Whether [tags] mark a forwarded message (`buzz:forward`). A forward
+/// quotes the original without its recipients, so its tags can't say whom
+/// the original notified.
+bool isForwardedMessage(Iterable<List<String>> tags) =>
+    tags.any((tag) => tag.isNotEmpty && tag[0] == 'buzz:forward');

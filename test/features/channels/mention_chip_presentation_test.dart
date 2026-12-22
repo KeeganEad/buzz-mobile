@@ -338,6 +338,18 @@ void main() {
           true,
         ),
         (
+          // A forward quotes the original without its recipients.
+          'a forward',
+          [
+            ['h', 'room'],
+            ['buzz:forward', 'f' * 64],
+          ],
+          true,
+          false,
+          false,
+          false,
+        ),
+        (
           "a thread reply's channel copy",
           [
             ['h', 'room'],

@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
@@ -1047,6 +1048,53 @@ void main() {
       await tester.tap(find.byTooltip('Reply actions'));
       await tester.pumpAndSettle();
       expect(find.text('Copy text'), findsOneWidget);
+    });
+
+    testWidgets('post and reply draw a name they only reference as not '
+        'notified', (tester) async {
+      final sam = 'c' * 64;
+      await tester.pumpWidget(
+        _buildThreadPage(
+          threadResponse: ForumThreadResponse(
+            post: _makePost(
+              content: 'Plan for @Sam Lee',
+              tags: [
+                ['h', _channelId],
+                ['mention', sam],
+              ],
+            ),
+            replies: [
+              ThreadReply(
+                eventId: 'r1',
+                pubkey: 'bob',
+                content: 'cc @Sam Lee',
+                kind: 45003,
+                createdAt: 2000,
+                channelId: _channelId,
+                tags: [
+                  ['h', _channelId],
+                  ['mention', sam],
+                ],
+                depth: 1,
+              ),
+            ],
+            totalReplies: 1,
+          ),
+          users: {
+            'alice': _aliceProfile,
+            'bob': const UserProfile(pubkey: 'bob', displayName: 'Bob'),
+            sam: UserProfile(pubkey: sam, displayName: 'Sam Lee'),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final pills = tester.widgetList<MessageMentionPill>(
+        find.byWidgetPredicate(
+          (w) => w is MessageMentionPill && w.pubkey == sam,
+        ),
+      );
+      expect(pills, hasLength(2));
+      expect(pills.map((pill) => pill.quiet), everyElement(isTrue));
     });
 
     testWidgets('constrains post and reply timestamps at large text sizes', (
