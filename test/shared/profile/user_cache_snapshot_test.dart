@@ -10,7 +10,6 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
-import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -610,11 +609,7 @@ void main() {
     expect(cache2.needsLinkedLookup(known), isFalse);
     expect(cache2.needsSeenTracking(known), isTrue);
     expect(cache2.needsSeenTracking(other), isTrue);
-    cache2.trackSeen([known]);
-    expect(
-      launch2.read(verifiedProfilesProvider.notifier).needsTracking(known),
-      isFalse,
-    );
+    // Still unseen when this launch writes the snapshot.
     launch2.dispose();
     await pumpEventQueue();
 

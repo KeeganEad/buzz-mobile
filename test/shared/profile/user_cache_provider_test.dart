@@ -429,6 +429,56 @@ void main() {
     expect(cache.state.keys, containsAll(['a', 'b', 'c']));
   });
 
+  test('a key rechecked while its batch is on the wire is asked again, and '
+      'one rechecked before is not', () async {
+    final firstBatch = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(
+      results: [
+        firstBatch.future,
+        Future.value([
+          _profileEvent(id: 'a2', pubkey: 'a', createdAt: 2, name: 'A2'),
+        ]),
+      ],
+    );
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    // b's mark is older than its batch, which answers it.
+    cache.recheck(['b']);
+    final first = cache.preload(['a', 'b']);
+    await session.firstRequest.future;
+    // a's mark comes after its batch went out, so that answer is stale.
+    cache.recheck(['a']);
+    firstBatch.complete([
+      _profileEvent(id: 'a1', pubkey: 'a', createdAt: 1, name: 'A1'),
+      _profileEvent(id: 'b1', pubkey: 'b', createdAt: 1, name: 'B1'),
+    ]);
+    expect(await first, isTrue);
+    await _untilCached(container, 'a');
+
+    expect(await cache.preload(['a', 'b']), isTrue);
+    await session.secondRequest.future.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => fail('a, rechecked mid-batch, was not asked again'),
+    );
+    expect(session.requestedFilter?.authors, ['a']);
+    final updated = Completer<void>();
+    final sub = container.listen(userCacheProvider, (_, next) {
+      if (next['a']?.displayName == 'A2' && !updated.isCompleted) {
+        updated.complete();
+      }
+    }, fireImmediately: true);
+    await updated.future.timeout(const Duration(seconds: 5));
+    sub.close();
+
+    // Answered after its mark, a is not asked for again.
+    expect(await cache.preload(['a', 'b']), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 2);
+  });
+
   test('rows naming the same people share one profile query', () async {
     final batch = Completer<List<NostrEvent>>();
     final session = _RecordingProfileSession(results: [batch.future]);

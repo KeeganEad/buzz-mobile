@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/crypto/nip_oa.dart';
 import 'package:buzz/shared/extensions/extension_registry.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
@@ -22,10 +23,35 @@ List<Override> quietAgentOverrides(BuzzExtension extension) => [
   profileEventBatchParserProvider.overrideWithValue(
     (events) async => events.map(parseProfileEvent).toList(),
   ),
+  // Profiles admitted from a directory keep their id, signature and owner
+  // checks too, so a lookup never waits behind one fake async can't parse.
+  admittedProfileParserProvider.overrideWithValue(
+    (events) async => [
+      for (final event in events)
+        if (event.kind == 0 && _signed(event)) ?_parsedOrNull(event),
+    ],
+  ),
   ownerEvidenceVerifierProvider.overrideWithValue(
     (evidence) async => evidence.map(verifiedProfileOaOwnerPubkey).toList(),
   ),
 ];
+
+bool _signed(NostrEvent event) {
+  try {
+    verifiedNostrEventFromJson(jsonEncode(event.toJson()));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+ParsedProfileEvent? _parsedOrNull(NostrEvent event) {
+  try {
+    return parseProfileEvent(event, verified: true);
+  } catch (_) {
+    return null;
+  }
+}
 
 /// An extension that names quiet agent conversations when the test says so.
 final class QuietTestExtension extends BuzzExtension {

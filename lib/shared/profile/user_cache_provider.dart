@@ -674,6 +674,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       var remaining = pubkeys.length;
       for (final batch in _profileQueryBatches(pubkeys)) {
         if (!_isCurrent(generation)) break;
+        final started = _rechecks;
         final events = await session.fetchHistory(
           NostrFilters.profilesBatch(batch),
         );
@@ -687,11 +688,18 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           break;
         }
         // Confirmed by the relay, whether or not it still has a profile; a
-        // restored name whose record couldn't be read is checked again.
-        _unrevalidated.removeAll(
-          batch.where((key) => !malformed.contains(key)),
+        // restored name whose record couldn't be read is checked again, and
+        // so is one rechecked after this page went out, as in [admit].
+        final rechecked = {
+          for (final key in batch)
+            if ((_rechecked[key] ?? -1) >= started) key,
+        };
+        _unrevalidated
+          ..removeAll(batch.where((key) => !malformed.contains(key)))
+          ..addAll(rechecked);
+        _rechecked.removeWhere(
+          (key, mark) => batch.contains(key) && mark < started,
         );
-        batch.forEach(_rechecked.remove);
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
         _background.removeAll(batch);
