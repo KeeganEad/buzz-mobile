@@ -48,6 +48,7 @@ class MessagesNavigationBar extends HookWidget {
 
   /// The vertical tab group and Compose share a width on the iOS Duo rail.
   static const railWidth = 50.0;
+  static const androidRailHeight = _tabWidth * 3 + Grid.half * 2;
   static const railHeight = 170.0;
 
   const MessagesNavigationBar({
@@ -98,9 +99,8 @@ class MessagesNavigationBar extends HookWidget {
     void selectDestination(MobileTab tab) =>
         selectTab(tab == MobileTab.activity ? activityDestination : tab);
     final vertical = axis == Axis.vertical;
-    final expressive = expressiveToolbar && !vertical;
-    final androidBar =
-        !vertical && defaultTargetPlatform == TargetPlatform.android;
+    final expressive = expressiveToolbar;
+    final androidBar = defaultTargetPlatform == TargetPlatform.android;
     Widget tab(
       String label,
       Widget icon,

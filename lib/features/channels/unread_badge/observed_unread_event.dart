@@ -8,6 +8,11 @@ class ObservedUnreadEvent {
   final int createdAt;
   final String? rootId;
   final bool highPriority;
+
+  /// A compact offline marker. Relay delivery upgrades it with the actual
+  /// event, even if its id has already been restored.
+  final bool? restoredBypassesMute;
+  bool get restored => restoredBypassesMute != null;
   final bool countsTowardBadge;
 
   /// `activity:<channel>` reads this event (see `readByChannelCatchUp`).
@@ -31,6 +36,7 @@ class ObservedUnreadEvent {
     required this.rootId,
     required this.highPriority,
     required this.countsTowardBadge,
+    this.restoredBypassesMute,
     this.channelCatchUp = false,
     this.activityEvent,
     this.recapEvent,
@@ -42,6 +48,7 @@ class ObservedUnreadEvent {
 /// readers can reuse work derived from an unchanged channel.
 class ObservedUnreadRevisions {
   int _next = 0;
+  void Function(String)? onTouch;
   int _floor = 0;
   final Map<String, int> _byChannel = {};
 
@@ -55,6 +62,7 @@ class ObservedUnreadRevisions {
   void touch(String channelId) {
     _byChannel[channelId] = ++_next;
     derived.remove(channelId);
+    onTouch?.call(channelId);
   }
 
   void touchAll() {

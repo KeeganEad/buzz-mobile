@@ -582,6 +582,11 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     // Refresh and reconnect replay history the registry already holds. Only
     // an insertion changes the channel's events, so only it stamps them.
     if (inserted) {
+      final markers = _restoredMarkers[channel.id];
+      markers?.remove(event.id);
+      if (markers != null && markers.isEmpty) {
+        _restoredMarkers.remove(channel.id);
+      }
       _observedUnreadRevisions.touch(channel.id);
       if (_observedUnreadEventsByChannel[channel.id]!.length >=
           _unreadCatchUpLimit) {
@@ -706,6 +711,59 @@ class _SavedDirectory {
 /// Lives in this part file because `channels_provider.dart` sits against the
 /// repository-wide 1200-line file ceiling enforced by `just file-size-check`.
 extension _ChannelsNotifierDirectory on ChannelsNotifier {
+  /// Build a [Channel] from a kind:39000 metadata event.
+  ///
+  /// [displayNames] maps lowercase participant pubkey → resolved label and is
+  /// used to populate [Channel.participants] for DMs so [Channel.displayLabel]
+  /// can render real names instead of the relay-canonical "DM" name.
+  Channel _channelFromMeta(
+    NostrEvent event,
+    ChannelData data,
+    MembershipAuthorityStore authorities, {
+    required bool isMember,
+    Map<String, String> displayNames = const {},
+  }) {
+    final participants = data.channelType == 'dm'
+        ? [
+            for (final pk in data.participantPubkeys)
+              displayNames[pk.toLowerCase()] ?? shortPubkey(pk),
+          ]
+        : const <String>[];
+    return Channel(
+      id: data.id,
+      name: data.name,
+      channelType: data.channelType,
+      labels: data.labels,
+      visibility: data.visibility,
+      description: data.description,
+      topic: data.topic,
+      createdBy: data.creator ?? event.pubkey,
+      createdAt: data.createdAt,
+      memberCount: 0,
+      lastMessageAt: null,
+      // `archivedAt` doubles as both the archived-state flag and the timestamp.
+      // The kind:39000 metadata only carries `["archived", "true"]`, not the
+      // moment of archival, so we stamp the event's `createdAt` — that's when
+      // the relay republished the metadata, which is the closest signal we have.
+      archivedAt: data.isArchived
+          ? DateTime.fromMillisecondsSinceEpoch(
+              event.createdAt * 1000,
+              isUtc: true,
+            )
+          : null,
+      participants: participants,
+      participantPubkeys: data.participantPubkeys,
+      isMember: isMember,
+      ttlSeconds: data.ttlSeconds,
+      ttlDeadline: data.ttlDeadline,
+      isUnlisted: data.isUnlisted,
+      joinsAsGuest: data.joinsAsGuest,
+      authorityScope: authorities.scope,
+      membershipAuthority: data.membershipAuthority,
+      metadataRevision: (createdAt: event.createdAt, id: event.id),
+    );
+  }
+
   // The directory may have finished before the tap while the list failed.
   // Its revision can win, but only the relay response can authorize the open.
   void _seedOpenFromDirectory(String id, MembershipAuthorityStore authorities) {

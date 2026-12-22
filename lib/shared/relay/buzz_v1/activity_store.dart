@@ -212,6 +212,38 @@ class _ActivityList {
   }
 }
 
+/// Exponential backoff with jitter after [failures] in a row, or the relay's
+/// `Retry-After` when that is longer.
+Duration buzzV1RetryDelay(Object? error, int failures, math.Random random) {
+  final exponent = math.min(failures - 1, 20);
+  final backoff = math.min(
+    _backoffMax.inMilliseconds,
+    _backoffBase.inMilliseconds * (1 << exponent),
+  );
+  final jittered = (backoff * (0.5 + random.nextDouble() / 2)).round();
+  final asked = error is BuzzV1Exception
+      ? math.min(
+          error.retryAfter?.inMilliseconds ?? 0,
+          _retryAfterMax.inMilliseconds,
+        )
+      : 0;
+  return Duration(milliseconds: math.max(asked, jittered));
+}
+
+/// A failure that may clear by itself: the network, a timeout (including
+/// 408), the relay busy (429) or failing (5xx), or sign-in that couldn't
+/// reach its server. Any other refusal, an account signed out or denied,
+/// or a malformed answer won't, so it waits for the next start, resume,
+/// reconnect or join instead.
+bool buzzV1Transient(Object error) => switch (error) {
+  BuzzV1Exception(:final status) =>
+    status == 408 || status == 429 || status >= 500,
+  AccountFailure.unavailable => true,
+  AccountFailure() || FormatException() => false,
+  // Includes a request not asked for while paused: the fill resumes after it.
+  _ => true,
+};
+
 /// Thrown in place of a request asked for while the store is paused.
 class _Paused implements Exception {
   const _Paused();
@@ -227,12 +259,69 @@ class _Paused implements Exception {
 class ActivityStore extends ChangeNotifier {
   ActivityStore({
     required ActivityRead read,
+    this.onRead,
+    this.onReadIdle,
+    this.onRefused,
     required ActivityStorage storage,
     math.Random? random,
   }) : _read = read,
        _storage = storage,
        _random = random ?? math.Random() {
     loaded = _load();
+  }
+
+  final VoidCallback? onRead;
+
+  /// Once after the last successful pass, including an automatic retry.
+  final VoidCallback? onReadIdle;
+
+  // A ready list may still be from a previous pass or from disk.
+  bool _readSucceeded = false;
+  bool get readyForFollows =>
+      _reading == null &&
+      _readSucceeded &&
+      !paused &&
+      _retryAt == null &&
+      _status == ActivityStatus.ready;
+
+  final void Function(int)? onRefused;
+  DateTime? _blockedUntil;
+  DateTime? get blockedUntil => _blockedUntil;
+  bool get canSend =>
+      !paused &&
+      (_blockedUntil == null || !clock.now().isBefore(_blockedUntil!));
+
+  /// A relay wait applies to both routes, including requests awaiting auth.
+  void requestFailed(BuzzV1Exception error) {
+    if (error.status == 401 ||
+        error.status == 403 ||
+        error.status == 404 ||
+        error.status == 410) {
+      _epoch++;
+      _again = false;
+      _resume = null;
+      _retryAt = null;
+      _retryTimer?.cancel();
+      onRefused?.call(error.status);
+    } else {
+      _respectWait(error);
+    }
+  }
+
+  void _respectWait(BuzzV1Exception error) {
+    if (buzzV1Transient(error) && error.retryAfter != null) {
+      final until = clock.now().add(
+        Duration(
+          milliseconds: math.min(
+            error.retryAfter!.inMilliseconds,
+            _retryAfterMax.inMilliseconds,
+          ),
+        ),
+      );
+      if (_blockedUntil == null || until.isAfter(_blockedUntil!)) {
+        _blockedUntil = until;
+      }
+    }
   }
 
   final ActivityRead _read;
@@ -268,6 +357,14 @@ class ActivityStore extends ChangeNotifier {
 
   int _readsStarted = 0;
   int get readsStarted => _readsStarted;
+
+  // Only the latest successful delta can cover a follow read.
+  ({int after, int next})? _unchangedFollows;
+  ({int after, int next})? get unchangedFollows => _unchangedFollows;
+
+  /// Whether the store holds a valid `since` marker from cache or a completed
+  /// read, so cached rows are already available and a `since` read suffices.
+  bool get hasMarker => _list.marker != null;
 
   /// When this run last saved the list; null before its first save.
   DateTime? _savedAt;
@@ -397,7 +494,7 @@ class ActivityStore extends ChangeNotifier {
   /// paused is dropped unsent ([HostedRequestExpired]), and counts as paused
   /// too.
   Future<ActivityPage> _request({String? since, String? before}) async {
-    if (_paused) throw const _Paused();
+    if (!canSend) throw const _Paused();
     try {
       if (before == null) _readsStarted++;
       return await _readPage(since, before);
@@ -443,7 +540,7 @@ class ActivityStore extends ChangeNotifier {
         page = await _request(before: next);
       } on Object catch (error) {
         if (dropped()) rethrow;
-        if (_transient(error)) {
+        if (buzzV1Transient(error)) {
           _resume = (list: list, cursor: next, pages: pages, at: started);
         } else if (resume != null && _refusedCursor(error)) {
           // The relay no longer takes the cursor: start over now.
@@ -462,7 +559,7 @@ class ActivityStore extends ChangeNotifier {
       try {
         delta = await _request(since: list.marker);
       } on Object catch (error) {
-        if (!dropped() && _transient(error)) {
+        if (!dropped() && buzzV1Transient(error)) {
           _resume = (list: list, cursor: null, pages: pages, at: started);
         }
         rethrow;
@@ -482,46 +579,18 @@ class ActivityStore extends ChangeNotifier {
   /// page one), and whether its rows or totals changed.
   Future<({_ActivityList list, ActivityChanges? changes, bool changed})>
   _readOnce(_ActivityList list, bool Function() dropped) async {
+    _unchangedFollows = null;
     // A fill stopped part way resumes before anything is read `since`.
     if (list.marker case final marker? when _resume == null) {
       final page = await _request(since: marker);
-      if (!page.reset) return list.after(page);
+      if (!page.reset) {
+        final result = await list.after(page);
+        if (!dropped()) _unchangedFollows = page.unchangedFollows;
+        return result;
+      }
     }
     return (list: await _fill(dropped), changes: null, changed: true);
   }
-
-  /// Exponential backoff with jitter, or the relay's `Retry-After` when
-  /// that is longer.
-  Duration _retryDelay(Object error) {
-    final exponent = math.min(_failures - 1, 20);
-    final backoff = math.min(
-      _backoffMax.inMilliseconds,
-      _backoffBase.inMilliseconds * (1 << exponent),
-    );
-    final jittered = (backoff * (0.5 + _random.nextDouble() / 2)).round();
-    final asked = error is BuzzV1Exception
-        ? math.min(
-            error.retryAfter?.inMilliseconds ?? 0,
-            _retryAfterMax.inMilliseconds,
-          )
-        : 0;
-    return Duration(milliseconds: math.max(asked, jittered));
-  }
-
-  /// A failure that may clear by itself: the network, a timeout (including
-  /// 408), the relay busy (429) or failing (5xx), or sign-in that couldn't
-  /// reach its server. Any other refusal, an account signed out or denied,
-  /// or a malformed answer won't, so it waits for the next start, resume,
-  /// reconnect or join instead.
-  static bool _transient(Object error) => switch (error) {
-    BuzzV1Exception(:final status) =>
-      status == 408 || status == 429 || status >= 500,
-    AccountFailure.unavailable => true,
-    AccountFailure() || FormatException() => false,
-    // A request not asked for while paused: the fill resumes after it.
-    _Paused() => true,
-    _ => true,
-  };
 
   void _failed(Object error) {
     final known = _list.rows.isNotEmpty || _list.marker != null;
@@ -530,13 +599,13 @@ class ActivityStore extends ChangeNotifier {
     // A refusal sets no wait, even with `Retry-After`: the next start,
     // foreground, reconnect or join is what reads again, and access that
     // came back is read at once.
-    if (!_transient(error)) {
+    if (!buzzV1Transient(error)) {
       _retryAt = null;
       _failures = 0;
       return;
     }
     _failures++;
-    _retryAt = clock.now().add(_retryDelay(error));
+    _retryAt = clock.now().add(buzzV1RetryDelay(error, _failures, _random));
     _armRetry();
   }
 
@@ -544,7 +613,8 @@ class ActivityStore extends ChangeNotifier {
   /// no timer runs: [unpause] arms it for what is left.
   void _armRetry() {
     final retryAt = _retryAt;
-    if (_paused || retryAt == null) return;
+    if (paused || retryAt == null) return;
+    _retryTimer?.cancel();
     _retryTimer = Timer(retryAt.difference(clock.now()), () {
       _retryAt = null;
       unawaited(sync());
@@ -565,16 +635,24 @@ class ActivityStore extends ChangeNotifier {
       _retryAt = null;
       _status = ActivityStatus.ready;
       if (changed || _markerDue) _persist(changes);
+      if (changed || before != _status) _state = null;
+      _readSucceeded = !paused;
+      onRead?.call();
       return changed || before != _status;
     } on Object catch (error) {
-      if (dropped()) return false;
+      if (dropped()) {
+        if (!_closed && error is BuzzV1Exception) _respectWait(error);
+        return false;
+      }
       if (error is _Paused) {
-        // The state stays as it was: a fill not finished still loads.
+        // A simultaneous write may have blocked a later page during auth.
+        if (!paused && !canSend) _deferRead();
         _again = false;
         return false;
       }
       debugPrint('buzz_v1 activity read failed: $error');
       _failed(error);
+      if (error is BuzzV1Exception) requestFailed(error);
       _again = false;
       return before != _status;
     }
@@ -593,8 +671,14 @@ class ActivityStore extends ChangeNotifier {
         _status = ActivityStatus.loading;
         _emit();
       }
+      _readSucceeded = false;
       if (await _readAndApply()) _emit();
     } while (_again && !_closed && !_paused);
+  }
+
+  void _deferRead() {
+    _retryAt = _blockedUntil;
+    _armRetry();
   }
 
   /// Reads `since` (or page one with no marker). Concurrent calls share one
@@ -602,7 +686,11 @@ class ActivityStore extends ChangeNotifier {
   Future<void> sync() {
     final retryAt = _retryAt;
     final waiting = retryAt != null && clock.now().isBefore(retryAt);
-    if (_closed || _paused || waiting) return Future.value();
+    if (paused || waiting) return Future.value();
+    if (!canSend) {
+      _deferRead();
+      return Future.value();
+    }
     if (_reading case final reading?) {
       _again = true;
       return reading;
@@ -616,6 +704,7 @@ class ActivityStore extends ChangeNotifier {
       _run().whenComplete(() {
         _reading = null;
         done.complete();
+        if (readyForFollows) onReadIdle?.call();
       }),
     );
     return done.future;
@@ -626,6 +715,7 @@ class ActivityStore extends ChangeNotifier {
   /// its rows and cursor for the next read after [unpause].
   void pause() {
     _paused = true;
+    _readSucceeded = false;
     _retryTimer?.cancel();
   }
 

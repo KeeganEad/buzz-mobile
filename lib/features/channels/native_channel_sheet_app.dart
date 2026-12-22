@@ -95,6 +95,7 @@ class ChannelSheetContent extends HookWidget {
         )
         .toList();
     final title = data['title'] as String? ?? '';
+    final profileAction = data['profileAction'] as String?;
     final avatarUrl = data['heroAvatarUrl'] as String? ?? '';
     final avatarBytes = data['heroAvatarBytes'] as Uint8List?;
     VoidCallback? select(Map<String, dynamic> row) =>
@@ -114,10 +115,16 @@ class ChannelSheetContent extends HookWidget {
                 icon: solo ? BuzzIcons.messageCircle : null,
                 nameKey: nameKey,
                 displayName: title,
-                avatar: avatarUrl.isEmpty && avatarBytes == null
+                onAvatarTap: profileAction == null
+                    ? null
+                    : () => onSelect(profileAction),
+                avatar:
+                    avatarUrl.isEmpty &&
+                        avatarBytes == null &&
+                        profileAction == null
                     ? null
                     : AvatarImage(
-                        imageUrl: avatarUrl,
+                        imageUrl: avatarUrl.isEmpty ? null : avatarUrl,
                         imageBytes: avatarBytes,
                         radius: 40,
                         isAgent: data['heroIsAgent'] == true,

@@ -549,25 +549,26 @@ void main() {
         // A pass with less than a rerun's time plus the read's cap left keeps
         // the rerun's time, so a wake that joins it still gets its pass.
         const minimumPass = Duration(seconds: 1);
-        final started = Completer<void>();
+        var passes = 0;
         final runner = PushWakeRunner((timeouts) {
-          if (!started.isCompleted) started.complete();
-          return fixture.wake(timeouts: timeouts);
+          if (++passes > 1) return fixture.wake(timeouts: timeouts);
+          // Model a first pass already near its deadline. Keep the runner's
+          // real file I/O outside the 100 ms margin being exercised here.
+          return fixture.wake(
+            timeouts: PushWakeTimeouts(
+              total: minimumPass + pushWakeAnswerMargin,
+              reserve: timeouts.reserve,
+            ),
+          );
         }, minimumPass: minimumPass);
         relay.message(dm, friend, 'three');
-        final fetch = relay.hold = Completer<void>();
-        // No generic notification is coming, so only the reserve keeps the
-        // held read from taking the rerun's time.
-        final first = runner.wake(
-          remaining: minimumPass + pushWakeAnswerMargin,
-        );
-        await started.future.timeout(const Duration(seconds: 1));
+        final first = runner.wake();
         final four = relay.message(dm, friend, 'four');
         final joined = runner.wake();
-        relay.hold = null;
-        fetch.complete();
         final run = await first;
         expect(await joined, same(run));
+        expect(passes, 2);
+        expect(fixture.cacheReads, reads);
         expect(run.notifications.map((n) => n.body), ['four', 'three']);
         expect(run.notifications.first.eventId, four.id);
         expect(run.incomplete, isFalse);

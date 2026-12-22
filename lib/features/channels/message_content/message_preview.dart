@@ -308,7 +308,7 @@ TextStyle? _emphasisStyle(PreviewEmphasis? emphasis) => switch (emphasis) {
 };
 
 /// Opens [link] as the thread view does: channels through [onChannelTap],
-/// message and invite links through the dispatcher, and web links outside.
+/// conversation links in place, invites through the dispatcher.
 Future<void> _openLink(
   WidgetRef ref,
   PreviewLink link,
@@ -316,10 +316,11 @@ Future<void> _openLink(
 ) async {
   final uri = _navigationUri(ref, Uri.parse(link.url));
   if (uri.scheme == 'buzz') {
-    if (parseBuzzDeepLink(uri) case ChannelDeepLink(
-      :final channelId,
-    ) when onChannelTap != null) {
-      onChannelTap(channelId);
+    final target = parseBuzzDeepLink(uri);
+    if (target is ChannelDeepLink && onChannelTap != null) {
+      onChannelTap(target.channelId);
+    } else if (target is ChannelDeepLink || target is MessageDeepLink) {
+      await ref.read(conversationLinkOpenerProvider)(ref.context, ref, target!);
     } else {
       ref.read(pendingDeepLinkProvider.notifier).open(uri);
     }

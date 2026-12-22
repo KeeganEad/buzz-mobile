@@ -59,9 +59,15 @@ void main() {
     expect(app.relay.sockets.length, greaterThan(1), reason: 'reconnected');
     expect(app.badges, isEmpty, reason: 'the mention was deleted offline');
 
+    // Read the channel window before a live subscription can replay deletions.
+    app.relay.seed([post('the launch is confirmed')]);
+    final replay = app.relay.holdReq();
     await app.tapText('general');
+    app.expectSees(['the launch is confirmed']);
     expect(app.sees('can you check the launch plan?'), isFalse);
     expect(app.sees('wrong channel, ignore'), isFalse);
+    replay.complete();
+    await app.settle();
     await app.back();
     expect(app.badges, isEmpty);
     await app.quit();

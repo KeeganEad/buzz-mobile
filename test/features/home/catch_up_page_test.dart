@@ -5,6 +5,7 @@ import 'dart:ui' as ui show Tristate;
 
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
+import 'package:buzz/shared/widgets/unread_exit.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 
@@ -29,6 +30,7 @@ import 'package:buzz/features/channels/message_footer_layout.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
+import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:buzz/features/activity/activity_page.dart';
@@ -3207,6 +3209,746 @@ void main() {
     await tester.tap(message);
   }
 
+  testWidgets('iPad holds an unread-only group through the opening frame', (
+    tester,
+  ) async {
+    final visible = ValueNotifier(true);
+    addTearDown(visible.dispose);
+    final groups = Provider<List<AttentionGroup>?>((ref) {
+      if (ref.watch(readStateProvider).contexts.containsKey('msg:only')) {
+        return [];
+      }
+      return [
+        (
+          events: [
+            const FeedItem(
+              id: 'only',
+              kind: 9,
+              pubkey: author,
+              content: 'Only in Updates',
+              createdAt: 101,
+              channelId: 'mobile',
+              channelName: 'mobile',
+              tags: [],
+              category: 'mention',
+            ),
+          ],
+          soloMarks: const <String, int>{},
+        ),
+      ];
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1180, 820);
+    addTearDown(tester.view.reset);
+    final pane = ConversationPaneController();
+    addTearDown(pane.dispose);
+    await _openHome(
+      tester,
+      page: AdaptiveConversationPane(
+        controller: pane,
+        list: ValueListenableBuilder<bool>(
+          valueListenable: visible,
+          builder: (_, show, _) =>
+              ActivityPage(visible: show, attentionGroups: groups),
+        ),
+      ),
+      timeline: const [],
+    );
+    final row = find.byKey(const ValueKey('inbox-row-only'));
+    final scope = ProviderScope.containerOf(tester.element(row), listen: false);
+    final before = tester.getTopLeft(row);
+    await tester.tap(row);
+    expect(pane.selectedId, 'only');
+    scope.read(readStateProvider.notifier).markMessagesRead({'only': 101});
+    await tester.pumpAndSettle();
+    expect(scope.read(groups), isEmpty);
+    expect(tester.getTopLeft(row), before);
+    expect(
+      find.byKey(const ValueKey('activity-selection-only')),
+      findsOneWidget,
+    );
+    final reply = find.byKey(const ValueKey('inbox-row-reply'));
+    final replyTop = tester.getTopLeft(reply);
+    await tester.tap(reply);
+    await tester.pump();
+    expect(pane.selectedId, 'reply');
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(tester.getTopLeft(row), before);
+    expect(tester.getTopLeft(reply), replyTop);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(row), before);
+    await tester.tap(reply);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(tester.getTopLeft(reply), replyTop);
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(
+      tester.getTopLeft(reply).dy,
+      inExclusiveRange(before.dy, replyTop.dy),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    scope
+        .read(readStateProvider.notifier)
+        .markContextRead(threadContextKey(root), 100);
+    await tester.pumpAndSettle();
+    expect(find.text('Unread'), findsOneWidget);
+    visible.value = false;
+    await tester.pumpAndSettle();
+    visible.value = true;
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    expect(
+      tester.getTopLeft(reply).dy,
+      greaterThan(
+        tester.getTopLeft(find.byKey(const ValueKey('inbox-row-mention'))).dy,
+      ),
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets(
+    'Updates keeps the last read card in place without a zero headline',
+    (tester) async {
+      final pane = await _openDuoInbox(tester, inbox: const []);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+        listen: false,
+      );
+      final item = scope.read(homeVisibleFeedProvider).single;
+      final card = find.byKey(ValueKey(('card-body', item.id)));
+      final top = tester.getTopLeft(card);
+      await tapDuoUpdate(tester, 'Update in Walkthrough prep');
+      // A read receipt may land before the first selected frame.
+      expect(pane.selectedId, item.messageId);
+      scope.read(readStateProvider.notifier).markMessagesRead(item.marks);
+      await tester.pumpAndSettle();
+      expect(scope.read(catchUpCountProvider), 0);
+      expect(scope.read(homeVisibleFeedProvider), isEmpty);
+      expect(find.text('0 updates.'), findsNothing);
+      expect(tester.getTopLeft(card), top);
+      final height = tester.getSize(card).height;
+      final title = find.text('You’re all caught up.');
+      expect(title, findsNothing);
+      pane.clear();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      final mid = tester.getTopLeft(title).dy;
+      await tester.pump(const Duration(milliseconds: 185));
+      final almost = tester.getTopLeft(title).dy;
+      await tester.pumpAndSettle();
+      final end = tester.getTopLeft(title).dy;
+      expect(
+        mid,
+        closeTo(end + height * (1 - Curves.easeOutCubic.transform(1 / 3)), 2),
+      );
+      expect(almost, closeTo(end, 1));
+      expect(card, findsNothing);
+      expect(find.text('You’re all caught up.'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final (layout, reduce) in [
+    for (final layout in ['phone', 'folded', 'unfolded'])
+      for (final reduce in [false, true]) (layout, reduce),
+  ]) {
+    testWidgets(
+      '$layout last Updates swipe fades into caught up (reduce motion $reduce)',
+      (tester) async {
+        if (reduce) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(reduceMotion: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+        }
+        await _openDuoInbox(tester, layout: layout, inbox: const []);
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(CatchUpPage)),
+          listen: false,
+        );
+        final item = scope.read(homeVisibleFeedProvider).single;
+        final card = find.byKey(ValueKey(('card-body', item.id)));
+        final height = tester.getSize(card).height;
+        await tester.drag(card, const Offset(-320, 0));
+        for (var i = 0; i < 30 && scope.read(catchUpCountProvider) != 0; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        // A slow first layout must not consume the start of the slide.
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(scope.read(catchUpCountProvider), 0);
+        expect(find.text('0 updates.'), findsNothing);
+        final title = find.text('You’re all caught up.');
+        final start = tester.getTopLeft(title).dy;
+        final feedback = find.text('Mark read');
+        if (!reduce) {
+          expect(feedback, findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 100));
+          final mid = tester.getTopLeft(title).dy;
+          expect(
+            mid,
+            closeTo(start - height * Curves.easeOutCubic.transform(1 / 3), 2),
+          );
+          expect(
+            tester
+                .widgetList<Opacity>(
+                  find.ancestor(of: feedback, matching: find.byType(Opacity)),
+                )
+                .map((o) => o.opacity),
+            contains(inExclusiveRange(0, 1)),
+          );
+          expect(
+            tester
+                .widgetList<SliverFadeTransition>(
+                  find.ancestor(
+                    of: title,
+                    matching: find.byType(SliverFadeTransition),
+                  ),
+                )
+                .map((o) => o.opacity.value),
+            contains(inExclusiveRange(0, 1)),
+          );
+          await tester.pump(const Duration(milliseconds: 210));
+        }
+        expect(feedback, findsNothing);
+        final end = tester.getTopLeft(title).dy;
+        expect(end, closeTo(reduce ? start : start - height, 1));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(title).dy, end);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets(
+    'Updates holds, fades and collapses a read card after selection changes',
+    (tester) async {
+      final pane = await _openDuoInbox(tester);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+        listen: false,
+      );
+      final entries = scope.read(homeVisibleFeedProvider);
+      final first = entries.first;
+      final next = entries[1];
+      final last = entries[2];
+      Finder slot(CatchUpEntry entry) =>
+          find.byKey(ValueKey(('slot', entry.id)));
+      final top = tester.getTopLeft(slot(first)).dy;
+      final below = tester.getTopLeft(slot(next)).dy;
+      void select(CatchUpEntry entry) =>
+          pane.open(entry.messageId, (_) => Text('Open ${entry.messageId}'));
+      void read(CatchUpEntry entry) {
+        final reads = scope.read(readStateProvider.notifier);
+        reads.markMessagesRead(entry.marks);
+        if (entry.threadId case final thread?) {
+          reads.markContextRead(threadContextKey(thread), entry.at);
+        }
+      }
+
+      select(first);
+      await tester.pumpAndSettle();
+      read(first);
+      await tester.pumpAndSettle();
+      expect(
+        scope.read(homeVisibleFeedProvider).any((e) => e.id == first.id),
+        isFalse,
+      );
+      expect(tester.getTopLeft(slot(first)).dy, top);
+      select(next);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(tester.getTopLeft(slot(next)).dy, below);
+      select(first);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(slot(next)).dy, below);
+      select(next);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      // Tap again before the second read receipt. Each card should keep its
+      // own delay, even while the first gap is closing.
+      final height = tester.getSize(slot(next)).height;
+      select(last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      read(next);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 230));
+      expect(tester.getSize(slot(next)).height, height);
+      expect(tester.getTopLeft(slot(next)).dy, inExclusiveRange(top, below));
+      expect(
+        tester
+            .widgetList<Opacity>(
+              find.descendant(of: slot(first), matching: find.byType(Opacity)),
+            )
+            .any((opacity) => opacity.opacity > 0 && opacity.opacity < 1),
+        isTrue,
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      expect(slot(first), findsNothing);
+      expect(tester.getSize(slot(next)).height, inExclusiveRange(0, height));
+      await tester.pumpAndSettle();
+      expect(slot(next), findsNothing);
+      expect(tester.getTopLeft(slot(last)).dy, closeTo(top, .1));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final updates in [true, false]) {
+    testWidgets(
+      '${updates ? "Updates" : "Activity"} drops a deleted preview after it leaves the live feed',
+      (tester) async {
+        final relay = _SnapshotDeletionRelay();
+        final inbox = ValueNotifier(
+          inboxRows(
+            'Selected preview',
+          ).where((i) => updates || i.id == 'mention').toList(),
+        );
+        final pane = await _openDuoInbox(
+          tester,
+          deletionRelay: relay,
+          liveInbox: inbox,
+          liveCount: ValueNotifier(1),
+          page: updates
+              ? CatchUpPage(
+                  segmentControl: const SizedBox(height: 48),
+                  showAllActivity: () {},
+                )
+              : const ActivityPage(),
+        );
+        final page = find.byType(updates ? CatchUpPage : ActivityPage);
+        final scope = ProviderScope.containerOf(
+          tester.element(page),
+          listen: false,
+        );
+        final preview = find.descendant(
+          of: page,
+          matching: find.text('Selected preview', findRichText: true),
+        );
+        if (updates) {
+          await tapDuoUpdate(tester, 'Keep the wide shot.');
+          await tester.pumpAndSettle();
+          inbox.value = inbox.value.where((i) => i.id == 'mention').toList();
+          await tester.pumpAndSettle();
+          await tapDuoUpdate(tester, 'Selected preview');
+        } else {
+          await tester.tap(find.byKey(const ValueKey('inbox-row-mention')));
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(pane.selectedId, 'mention');
+        // An unrelated manual unread still belongs in All Activity.
+        inbox.value = [];
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(preview, findsOneWidget);
+        if (updates) {
+          expect(scope.read(homeVisibleFeedProvider), isEmpty);
+        }
+        void remove(String id) => relay.deliverChannelEvent!(
+          NostrEvent(
+            id: 'remove-$id',
+            pubkey: id == 'reply' ? 'reply-author' : author,
+            kind: EventKind.deletion,
+            createdAt: 102,
+            tags: [
+              ['h', 'mobile'],
+              ['e', id],
+            ],
+            content: '',
+            sig: '',
+          ),
+        );
+        if (updates) {
+          // Delete the exiting card and the selected card on separate frames.
+          final previous = find.descendant(
+            of: page,
+            matching: find.text('Keep the wide shot.'),
+          );
+          expect(previous, findsOneWidget);
+          remove('reply');
+          await tester.pump();
+          await tester.pump();
+          expect(find.text('View 1 more in All Activity'), findsOneWidget);
+          expect(previous, findsNothing);
+          expect(preview, findsOneWidget);
+        }
+        remove('mention');
+        await tester.pumpAndSettle();
+        expect(
+          scope
+              .read(channelsProvider.notifier)
+              .isUnreadDeleted('mention', channelId: 'mobile'),
+          isTrue,
+        );
+        expect(preview, findsNothing);
+        expect(pane.selectedId, 'mention');
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  for (final summary in [false, true]) {
+    testWidgets(
+      'split selection holds a read ${summary ? "card until the exit completes" : "row until the exit completes"}',
+      (tester) async {
+        final pane = await _openDuoInbox(
+          tester,
+          page: summary
+              ? const CatchUpPage(segmentControl: SizedBox(height: 48))
+              : const ActivityPage(),
+        );
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(AdaptiveConversationPane).first),
+          listen: false,
+        );
+        final target = summary
+            ? find.byKey(
+                ValueKey((
+                  'card-body',
+                  scope
+                      .read(homeVisibleFeedProvider)
+                      .singleWhere((entry) => entry.messageId == 'reply')
+                      .id,
+                )),
+              )
+            : find.byKey(const ValueKey('inbox-row-reply'));
+        if (summary) {
+          await tapDuoUpdate(tester, 'Keep the wide shot.');
+        } else {
+          await tester.tap(target);
+        }
+        await tester.pumpAndSettle();
+        final top = tester.getTopLeft(target).dy;
+        scope
+            .read(readStateProvider.notifier)
+            .markContextRead(threadContextKey(root), 100);
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(target).dy, top);
+        pane.open('mention', (_) => const Text('Next conversation'));
+        await tester.pumpAndSettle();
+        if (summary) {
+          expect(target, findsNothing);
+        } else {
+          expect(tester.getTopLeft(target).dy, greaterThan(top));
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  for (final (layout, menu, complete) in [
+    ('phone', false, true),
+    ('phone', true, true),
+    ('phone', false, false),
+    ('folded', false, true),
+    ('unfolded', false, true),
+  ]) {
+    testWidgets(
+      '$layout Activity last Solo read moves history up (menu $menu, complete $complete)',
+      (tester) async {
+        const channel = 'Walkthrough prep';
+        await _openDuoInbox(
+          tester,
+          layout: layout,
+          page: ActivityPage(attentionGroups: attentionGroupsProvider),
+          inbox: inboxRows(
+            'Earlier mention',
+          ).where((row) => row.id == 'mention').toList(),
+          activityLoad: () async => HomeFeedResponse(
+            mentions: [],
+            needsAction: [],
+            activity: [],
+            agentActivity: [],
+            complete: complete,
+          ),
+        );
+        final row = find.byKey(const ValueKey('inbox-row-$channel'));
+        final scope = ProviderScope.containerOf(
+          tester.element(row),
+          listen: false,
+        );
+        scope.read(readStateProvider.notifier).markContextRead('mobile', 99);
+        await tester.pumpAndSettle();
+        final history = find.byKey(const ValueKey('inbox-row-mention'));
+        final heading = find.byKey(const ValueKey('activity-section-Unread'));
+        final top = tester.getTopLeft(history).dy;
+        final left = tester.getTopLeft(heading).dx;
+        expect(scope.read(attentionBadgeProvider), 1);
+        if (menu) {
+          await tester.longPress(row);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Mark as read'));
+        } else {
+          await tester.drag(row, const Offset(-320, 0));
+        }
+        for (
+          var frame = 0;
+          frame < 30 && scope.read(attentionBadgeProvider) != 0;
+          frame++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump();
+        expect(scope.read(attentionBadgeProvider), 0);
+        expect(scope.read(readStateProvider).contexts, {
+          'mobile': 99,
+          if (complete)
+            activityContextKey(channel): 100
+          else ...{
+            msgContextKey('earlier'): 90,
+            msgContextKey(channel): 100,
+          },
+        });
+        // Lay out the first frame. A slow menu rebuild must not consume
+        // the start of the slide before any motion can be painted.
+        await tester.pump(
+          menu ? const Duration(milliseconds: 80) : Duration.zero,
+        );
+        expect(tester.getTopLeft(history).dy, closeTo(top, 1));
+        await tester.pump(const Duration(milliseconds: 100));
+        final mid = tester.getTopLeft(history).dy;
+        expect(mid, lessThan(top));
+        expect(tester.getTopLeft(heading).dx, left);
+        expect(menu ? row : find.text('Mark read'), findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(row, findsNothing);
+        expect(heading, findsNothing);
+        final end = tester.getTopLeft(history).dy;
+        expect(
+          mid,
+          closeTo(top + (end - top) * Curves.easeOutCubic.transform(1 / 3), 2),
+        );
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  for (final layout in ['phone', 'folded', 'unfolded']) {
+    testWidgets(
+      '$layout Activity last unread swipe fades the check and heading together',
+      (tester) async {
+        await _openDuoInbox(
+          tester,
+          layout: layout,
+          page: const ActivityPage(),
+          inbox: inboxRows(
+            'Which frame?',
+          ).where((row) => row.id == 'reply').toList(),
+        );
+        final heading = find.byKey(const ValueKey('activity-section-Unread'));
+        final row = find.byKey(const ValueKey('inbox-row-reply'));
+        final check = find.text('Mark read');
+        final scope = ProviderScope.containerOf(
+          tester.element(row),
+          listen: false,
+        );
+        await tester.drag(row, const Offset(-320, 0));
+        for (
+          var i = 0;
+          i < 30 && scope.read(readStateProvider).contexts.isEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump();
+        expect(scope.read(readStateProvider).contexts, isNotEmpty);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        final gap = find.ancestor(of: check, matching: find.byType(UnreadExit));
+        expect(
+          tester.getBottomLeft(check).dy,
+          lessThanOrEqualTo(tester.getBottomLeft(gap).dy + 1),
+        );
+        for (final element in [heading, check]) {
+          expect(element, findsOneWidget);
+          expect(
+            tester
+                .widgetList<Opacity>(
+                  find.ancestor(of: element, matching: find.byType(Opacity)),
+                )
+                .map((o) => o.opacity),
+            contains(inExclusiveRange(0, 1)),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(heading, findsNothing);
+        expect(check, findsNothing);
+        expect(row, findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+    if (layout == 'unfolded') continue;
+    for (final updates in [true, false]) {
+      testWidgets(
+        '$layout ${updates ? "Updates" : "Activity"} shows the settled list on compact Back',
+        (tester) async {
+          final pane = await _openDuoInbox(
+            tester,
+            layout: layout,
+            page: updates
+                ? const CatchUpPage(segmentControl: SizedBox(height: 48))
+                : const ActivityPage(),
+          );
+          final scope = ProviderScope.containerOf(
+            tester.element(find.byType(AdaptiveConversationPane).first),
+            listen: false,
+          );
+          final feed = scope.read(homeVisibleFeedProvider);
+          final target = updates
+              ? find.byKey(
+                  ValueKey((
+                    'slot',
+                    feed.singleWhere((e) => e.messageId == 'reply').id,
+                  )),
+                )
+              : find.byKey(const ValueKey('inbox-row-reply'));
+          if (updates) {
+            await tester.scrollUntilVisible(
+              find.text('Keep the wide shot.'),
+              180,
+              scrollable: find.byType(Scrollable).first,
+            );
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Keep the wide shot.'));
+          } else {
+            await tester.tap(target);
+          }
+          await tester.pumpAndSettle();
+          scope
+              .read(readStateProvider.notifier)
+              .markContextRead(threadContextKey(root), 100);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 1));
+          if (pane.selectedId == null) {
+            await tester.binding.handlePopRoute();
+          } else {
+            expect(pane.popCompactConversation(), isTrue);
+          }
+          await tester.pump();
+          if (updates) {
+            expect(target, findsNothing);
+          } else {
+            final unread = find.byKey(const ValueKey('inbox-row-mention'));
+            final top = tester.getTopLeft(target).dy;
+            expect(top, greaterThan(tester.getTopLeft(unread).dy));
+            await tester.pumpAndSettle();
+            expect(tester.getTopLeft(target).dy, top);
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
+
+  for (final (layout, updates, menu, reduce) in [
+    for (final layout in ['phone', 'folded', 'unfolded']) ...[
+      (layout, true, false, false),
+      (layout, false, false, false),
+      (layout, false, true, false),
+      (layout, true, false, true),
+      (layout, false, false, true),
+    ],
+  ]) {
+    testWidgets(
+      '$layout ${updates ? "Updates" : "Activity"} marks read above the next item (${menu ? "menu" : "swipe"}, reduce motion $reduce)',
+      (tester) async {
+        if (reduce) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(reduceMotion: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+        }
+        final pane = await _openDuoInbox(
+          tester,
+          layout: layout,
+          page: updates
+              ? const CatchUpPage(segmentControl: SizedBox(height: 48))
+              : const ActivityPage(),
+        );
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(AdaptiveConversationPane).first),
+          listen: false,
+        );
+        final feed = scope.read(homeVisibleFeedProvider);
+        final first = updates
+            ? find.byKey(ValueKey(('card-body', feed.first.id)))
+            : find.byKey(const ValueKey('inbox-row-reply'));
+        final below = updates
+            ? find.byKey(ValueKey(('card-body', feed[1].id)))
+            : find.byKey(const ValueKey('inbox-row-mention'));
+        final active = updates ? feed[1].messageId : 'mention';
+        if (layout == 'unfolded') {
+          pane.open(active, (_) => const Text('Still open'));
+        }
+        await tester.pumpAndSettle();
+        final start = tester.getTopLeft(below).dy;
+        final end = tester.getTopLeft(first).dy;
+        expect(start, greaterThan(end));
+        if (menu) {
+          await tester.longPress(first);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Mark as read'));
+        } else if (updates) {
+          final drag = await tester.startGesture(tester.getCenter(first));
+          await drag.moveBy(const Offset(-30, 0));
+          await tester.pump();
+          await drag.moveBy(Offset(-tester.getSize(first).width * .72, 0));
+          await tester.pump();
+          final card = find.descendant(of: first, matching: find.byType(Card));
+          final fade = find.ancestor(of: card, matching: find.byType(Opacity));
+          expect(
+            tester
+                .widgetList<Opacity>(fade)
+                .any((o) => o.opacity > 0 && o.opacity < 1),
+            !reduce,
+          );
+          await drag.up();
+        } else {
+          await tester.drag(first, const Offset(-320, 0));
+        }
+        for (
+          var frame = 0;
+          frame < 30 && scope.read(readStateProvider).contexts.isEmpty;
+          frame++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(scope.read(readStateProvider).contexts, isNotEmpty);
+        await tester.pump(
+          updates ? const Duration(milliseconds: 80) : Duration.zero,
+        );
+        if (!reduce) {
+          if (!updates) await tester.pump();
+          expect(tester.getTopLeft(below).dy, closeTo(start, 1));
+          await tester.pump(const Duration(milliseconds: 100));
+          final mid = tester.getTopLeft(below).dy;
+          expect(
+            mid,
+            closeTo(
+              start + (end - start) * Curves.easeOutCubic.transform(1 / 3),
+              2,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 210));
+        }
+        expect(tester.getTopLeft(below).dy, closeTo(end, 1));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(below).dy, closeTo(end, 1));
+        if (layout == 'unfolded') {
+          expect(pane.selectedId, active);
+          expect(find.text('Still open'), findsOneWidget);
+        } else {
+          expect(pane.selectedId, isNull);
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets('Duo Activity uses the standard read action on the open thread', (
     tester,
   ) async {
@@ -3243,7 +3985,8 @@ void main() {
     ('See all replies', 'reply'),
   ]) {
     testWidgets('Duo Summary opens $text beside its cards', (tester) async {
-      final pane = await _openDuoInbox(tester);
+      final dark = text == 'Which frame?';
+      final pane = await _openDuoInbox(tester, dark: dark);
       final scope = ProviderScope.containerOf(
         tester.element(find.byType(CatchUpPage)),
         listen: false,
@@ -3252,6 +3995,14 @@ void main() {
           .read(homeVisibleFeedProvider)
           .singleWhere((e) => e.messageId == id);
       final card = find.byKey(ValueKey(('card-body', entry.id)));
+      final surface = find.descendant(of: card, matching: find.byType(Card));
+      await tester.scrollUntilVisible(
+        card,
+        260,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      final original = tester.widget<Card>(surface).color!;
       await tapDuoUpdate(tester, text);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -3278,14 +4029,30 @@ void main() {
         tester.getSemantics(card).flagsCollection.isSelected,
         ui.Tristate.isTrue,
       );
-      final shape =
-          tester
-                  .widget<Card>(
-                    find.descendant(of: card, matching: find.byType(Card)),
-                  )
-                  .shape!
-              as RoundedRectangleBorder;
-      expect(shape.side.width, 2);
+      BorderSide outline() =>
+          (tester.widget<Card>(surface).shape! as RoundedRectangleBorder).side;
+      expect(outline().width, 2);
+      expect(outline().style, BorderStyle.solid);
+      expect(tester.widget<Card>(surface).color, original);
+      expect(outline().color.a, closeTo(.3, .001));
+      final marker = find.byKey(ValueKey('update-marker-${entry.id}'));
+      expect(marker, findsNothing);
+
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(highContrast: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await tester.pumpAndSettle();
+      expect(marker, findsNothing);
+      expect(outline().width, 2);
+      for (final background in [
+        original,
+        Theme.of(tester.element(surface)).scaffoldBackgroundColor,
+      ]) {
+        final stroke = Color.alphaBlend(outline().color, background);
+        expect(profileContrast(stroke, background), greaterThanOrEqualTo(3));
+      }
       await tester.drag(card, const Offset(-320, 0));
       await tester.pumpAndSettle();
       expect(card, findsNothing);
@@ -4398,18 +5165,37 @@ void main() {
 
 Future<ConversationPaneController> _openDuoInbox(
   WidgetTester tester, {
+  String layout = 'unfolded',
+  Future<HomeFeedResponse> Function()? activityLoad,
+  List<InboxItem>? inbox,
+  _SnapshotDeletionRelay? deletionRelay,
+  ValueNotifier<List<InboxItem>>? liveInbox,
+  ValueNotifier<int>? liveCount,
   bool showPlaceholder = false,
+  bool dark = false,
   Widget page = const CatchUpPage(segmentControl: SizedBox(height: 48)),
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(951, 669);
-  tester.view.viewPadding = const FakeViewPadding(right: 76);
+  tester.view.physicalSize = switch (layout) {
+    'phone' => const Size(402, 874),
+    'folded' => const Size(466, 678),
+    _ => const Size(951, 669),
+  };
+  tester.view.viewPadding = FakeViewPadding(right: layout == 'phone' ? 0 : 76);
   tester.view.padding = tester.view.viewPadding;
   addTearDown(tester.view.reset);
   final pane = ConversationPaneController();
   addTearDown(pane.dispose);
   await _openHome(
     tester,
+    inbox: inbox,
+    activityLoad: activityLoad,
+    relay: deletionRelay,
+    restoreChannels: deletionRelay != null,
+    liveInbox: liveInbox,
+    liveCount: liveCount,
+    viewer: deletionRelay == null ? 'reader' : root,
+    dark: dark,
     page: Builder(
       builder: (context) => AdaptiveConversationPane(
         strip: FoldGeometry.of(context).strip,

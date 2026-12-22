@@ -208,7 +208,7 @@ class _MessageTile extends ConsumerWidget {
         listedChannel ??
         (channelId == null
             ? null
-            : await resolveChannelToOpen(context, ref, channelId));
+            : await resolveChannelToOpen(context, channelId));
     if (channel == null || !context.mounted) return;
 
     if (hit.kind == 45001) {

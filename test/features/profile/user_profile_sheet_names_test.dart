@@ -73,6 +73,40 @@ void main() {
     }
   });
 
+  testWidgets('native detent changes reuse the profile content', (
+    tester,
+  ) async {
+    final expanded = ValueNotifier(false);
+    final offset = ValueNotifier(0.0);
+    addTearDown(expanded.dispose);
+    addTearDown(offset.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: expanded,
+              builder: (_, large, child) => NativeProfileSheet(
+                id: 1,
+                expanded: large,
+                offset: offset,
+                child: child!,
+              ),
+              child: UserProfileSheet(pubkey: scout),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    ProfileSheetLayout content() =>
+        tester.widget(find.byType(ProfileSheetLayout));
+    final compact = content();
+    expanded.value = true;
+    await tester.pumpAndSettle();
+    expect(content(), same(compact));
+  });
+
   testWidgets('native bottom bounce survives a profile relayout', (
     tester,
   ) async {

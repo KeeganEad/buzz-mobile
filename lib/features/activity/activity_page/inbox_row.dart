@@ -25,7 +25,7 @@ class _InboxRow extends HookConsumerWidget {
   final bool isDone;
   final bool? selected;
   final VoidCallback onTap;
-  final VoidCallback onMarkRead;
+  final ValueChanged<_ReadAction> onMarkRead;
   final VoidCallback onMarkUnread;
 
   const _InboxRow({
@@ -132,9 +132,18 @@ class _InboxRow extends HookConsumerWidget {
     );
 
     final mutedColor = context.colors.onSurfaceVariant;
-    final labelColor = item.isActionRequired && !isDone
+    // Increase Contrast emphasizes the existing destination label.
+    final emphasize = selected == true && MediaQuery.highContrastOf(context);
+    final labelColor = emphasize
+        ? context.colors.surface
+        : item.isActionRequired && !isDone
         ? context.colors.tertiary
         : mutedColor;
+    final labelFill = emphasize
+        ? context.colors.onSurface
+        : selected == true && context.theme.brightness == Brightness.light
+        ? InboxSelection.detailFill(context)
+        : context.colors.surfaceContainerHighest;
 
     final splitDuo = selected != null;
     final radius = BorderRadius.circular(Radii.container);
@@ -147,7 +156,8 @@ class _InboxRow extends HookConsumerWidget {
       id: 'inbox-swipe-read-${item.id}',
       isRead: isDone,
       staysInPlace: chronological,
-      onAction: isDone ? onMarkUnread : onMarkRead,
+      fadeOnRead: !chronological,
+      onAction: isDone ? onMarkUnread : () => onMarkRead(_ReadAction.swipe),
       backgroundKey: ValueKey('inbox-swipe-background-${item.id}'),
       child: Material(
         color: segmentRadius == null
@@ -167,11 +177,7 @@ class _InboxRow extends HookConsumerWidget {
                   child: DecoratedBox(
                     key: ValueKey('activity-selection-${item.id}'),
                     decoration: BoxDecoration(
-                      color: context.colors.primaryContainer,
-                      border: Border.all(
-                        color: context.colors.onSurface,
-                        width: 2,
-                      ),
+                      color: InboxSelection.fill(context),
                       borderRadius: radius,
                     ),
                   ),
@@ -234,9 +240,7 @@ class _InboxRow extends HookConsumerWidget {
                                             vertical: Grid.quarter / 2,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: context
-                                                .colors
-                                                .surfaceContainerHighest,
+                                            color: labelFill,
                                             borderRadius: BorderRadius.circular(
                                               Grid.half,
                                             ),
@@ -326,7 +330,12 @@ class _InboxRow extends HookConsumerWidget {
         ),
       ),
     );
-    return splitDuo ? Semantics(selected: selected, child: row) : row;
+    return splitDuo
+        ? Semantics(
+            selected: selected,
+            child: InboxSelection(selected: selected == true, child: row),
+          )
+        : row;
   }
 
   /// Messages, not other inbox activity, can start a Solo chat.
@@ -386,7 +395,7 @@ class _InboxRow extends HookConsumerWidget {
                     title: Text(isDone ? 'Mark unread' : 'Mark as read'),
                     onTap: () {
                       Navigator.of(sheetContext).pop();
-                      isDone ? onMarkUnread() : onMarkRead();
+                      isDone ? onMarkUnread() : onMarkRead(_ReadAction.menu);
                     },
                   ),
                   if (followRootId != null)
@@ -543,7 +552,9 @@ class _RowAvatar extends StatelessWidget {
       imageUrl: profile?.avatarUrl,
       radius: activityAvatarSize / 2,
       notificationSender: pubkey,
-      backgroundColor: context.controlSurface,
+      backgroundColor: InboxSelection.of(context)
+          ? InboxSelection.detailFill(context)
+          : context.controlSurface,
       fallback: Text(
         initial,
         style: TextStyle(
@@ -614,7 +625,9 @@ class _ActivityAvatarBadge extends StatelessWidget {
             child: DecoratedBox(
               decoration: ShapeDecoration(
                 shape: shape,
-                color: context.colors.surface,
+                color: InboxSelection.of(context)
+                    ? InboxSelection.fill(context)
+                    : context.colors.surface,
               ),
               child: Padding(
                 padding: const EdgeInsets.all(activityBadgeGap),
@@ -624,7 +637,9 @@ class _ActivityAvatarBadge extends StatelessWidget {
                   height: activityBadgeSize,
                   decoration: ShapeDecoration(
                     shape: shape,
-                    color: context.colors.surfaceContainerHighest,
+                    color: InboxSelection.of(context)
+                        ? InboxSelection.detailFill(context)
+                        : context.colors.surfaceContainerHighest,
                   ),
                   child: icon,
                 ),

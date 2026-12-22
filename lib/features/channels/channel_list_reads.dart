@@ -33,17 +33,18 @@ Future<Map<String, String>> _resolveDmDisplayNames(
         .read(userCacheProvider.notifier)
         .resolve(dmParticipants.toList(), refreshCached: refreshCached),
   );
-  final displayNames = <String, String>{};
-  for (final profile in profiles.values) {
-    final label = profile.displayName?.trim().isNotEmpty == true
-        ? profile.displayName!.trim()
-        : profile.nip05Handle?.trim().isNotEmpty == true
-        ? profile.nip05Handle!.trim()
-        : shortPubkey(profile.pubkey);
-    displayNames[profile.pubkey.toLowerCase()] = label;
-  }
-  return displayNames;
+  return {
+    for (final profile in profiles.values)
+      profile.pubkey.toLowerCase(): _dmDisplayName(profile),
+  };
 }
+
+String _dmDisplayName(UserProfile profile) =>
+    profile.displayName?.trim().isNotEmpty == true
+    ? profile.displayName!.trim()
+    : profile.nip05Handle?.trim().isNotEmpty == true
+    ? profile.nip05Handle!.trim()
+    : shortPubkey(profile.pubkey);
 
 Map<String, NostrEvent> _latestChannelEvents(
   Iterable<NostrEvent> events, {

@@ -423,14 +423,22 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     resumeSince: resumeSince,
   );
 
-  Future<void Function()> _subscribe(
+  /// Registers a live subscription immediately and returns both its [cancel]
+  /// callback (usable before [ready] completes) and a [ready] future that
+  /// settles on EOSE, terminal CLOSED, or the startup timeout.
+  ({Future<void> ready, void Function() cancel}) subscribeLive(
     NostrFilter filter,
     void Function(NostrEvent) onEvent, {
     void Function(String message)? onClosed,
     void Function(RelaySubscriptionStatus status)? onStatusChanged,
     bool resumeSince = true,
-  }) async {
-    if (_disposed) throw StateError('Relay session is disposed');
+  }) {
+    if (_disposed) {
+      return (
+        ready: Future<void>.error(StateError('Relay session is disposed')),
+        cancel: () {},
+      );
+    }
     final subId = _nextSubId('l');
     final readyCompleter = Completer<void>();
 
@@ -448,22 +456,32 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     // The replay on connect sends it instead.
     if (_socketConnected) _sendLiveReq(subId, subscription);
 
-    try {
-      await readyCompleter.future.timeout(
-        const Duration(milliseconds: 500),
-        onTimeout: () {},
-      );
-    } catch (_) {
-      _liveSubscriptions.remove(subId);
-      _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
-      rethrow;
-    }
-    final liveSub = _liveSubscriptions[subId];
-    if (liveSub != null && liveSub.readyCompleter == readyCompleter) {
-      liveSub.readyCompleter = null;
+    var cancelled = false;
+    void cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      if (!readyCompleter.isCompleted) readyCompleter.complete();
+      _unsubscribe(subId);
     }
 
-    return () => _unsubscribe(subId);
+    final ready = () async {
+      try {
+        await readyCompleter.future.timeout(
+          const Duration(milliseconds: 500),
+          onTimeout: () {},
+        );
+      } catch (_) {
+        _liveSubscriptions.remove(subId);
+        _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
+        rethrow;
+      }
+      final liveSub = _liveSubscriptions[subId];
+      if (liveSub != null && liveSub.readyCompleter == readyCompleter) {
+        liveSub.readyCompleter = null;
+      }
+    }();
+
+    return (ready: ready, cancel: cancel);
   }
 
   /// Capture a fence for work whose authority must not cross a reconnect.
@@ -980,8 +998,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
           liveSub.callSite,
         );
       }
-      liveSub.onClosed?.call(message);
+      // Forget it first, so a cleanup run from onClosed sends no CLOSE.
       _removeLiveSubscription(subId, liveSub);
+      liveSub.onClosed?.call(message);
       return;
     }
     if (readyCompleter != null && !readyCompleter.isCompleted) {
@@ -1107,75 +1126,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
           ),
         );
       }
-    }
-  }
-
-  String _nextSubId(String prefix) {
-    _subIdCounter++;
-    return '$prefix-$_subIdCounter';
-  }
-
-  void _sendLiveReq(String subId, _LiveSubscription subscription) {
-    if (subscription.reqGeneration == _connectionGeneration) {
-      subscription.ambiguousGeneration = _connectionGeneration;
-    }
-    subscription.reqGeneration = _connectionGeneration;
-    _sendReq(subId, subscription.replayFilter);
-  }
-
-  void _sendReq(String subId, NostrFilter filter) {
-    _socket?.send(['REQ', subId, ...filter.toReqFilters()]);
-  }
-
-  void _sendHeldHistory() {
-    for (final MapEntry(key: subId, value: sub)
-        in _historySubscriptions.entries) {
-      final filter = sub.heldFilter;
-      if (filter == null) continue;
-      sub.heldFilter = null;
-      _sendReq(subId, filter);
-    }
-  }
-
-  void _sendClose(String subId) {
-    _socket?.send(['CLOSE', subId]);
-  }
-
-  void _unsubscribe(String subId) {
-    final subscription = _liveSubscriptions[subId];
-    if (subscription != null) {
-      _removeLiveSubscription(subId, subscription);
-    }
-    _sendClose(subId);
-  }
-
-  void _removeLiveSubscription(String subId, _LiveSubscription subscription) {
-    if (_liveSubscriptions[subId] != subscription) return;
-    _liveSubscriptions.remove(subId);
-    _pendingClosedRetries.remove(subId);
-    subscription.closedRetryTimer?.cancel();
-    subscription.closedRetryTimer = null;
-    _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
-  }
-
-  void _resetClosedRetry(_LiveSubscription subscription) {
-    subscription.closedRetryAttempt = 0;
-    subscription.closedRetryTimer?.cancel();
-    subscription.closedRetryTimer = null;
-  }
-
-  void _cancelAllClosedRetries() {
-    _pendingClosedRetries.clear();
-    for (final subscription in _liveSubscriptions.values) {
-      subscription.closedRetryTimer?.cancel();
-      subscription.closedRetryTimer = null;
-    }
-  }
-
-  void _resetAllClosedRetries() {
-    _pendingClosedRetries.clear();
-    for (final subscription in _liveSubscriptions.values) {
-      _resetClosedRetry(subscription);
     }
   }
 

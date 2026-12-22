@@ -34,6 +34,7 @@ import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import '../profile/user_profile_sheet.dart';
 import 'channel_member_profile_actions.dart';
@@ -232,7 +233,7 @@ void _markChannelReadNow(WidgetRef ref, String channelId) {
     channels.channelById(channelId)?.lastMessageAt,
   );
   for (final event
-      in channels.observedUnreadEventsByChannel[channelId]?.values ??
+      in channels.unreadForDisplayAndMarkRead[channelId]?.values ??
           const <ObservedUnreadEvent>[]) {
     if (timestamp == null || event.createdAt > timestamp) {
       timestamp = event.createdAt;

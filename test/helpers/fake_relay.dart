@@ -73,6 +73,7 @@ class FakeRelay {
   Completer<void>? _reqHold;
   Completer<void>? _authHold;
   Completer<void>? _queryHold;
+  bool Function(Map<String, dynamic>)? _holdMatching;
   final DateTime Function()? _now;
   final Duration Function()? _elapsed;
 
@@ -211,7 +212,10 @@ class FakeRelay {
   Completer<void> holdReq() => _reqHold = Completer<void>();
 
   /// Holds HTTP queries until the completer completes, as a slow relay would.
-  Completer<void> holdQuery() => _queryHold = Completer<void>();
+  Completer<void> holdQuery({bool Function(Map<String, dynamic>)? matching}) {
+    _holdMatching = matching;
+    return _queryHold = Completer<void>();
+  }
 
   /// Keeps the next connection unauthenticated until the completer completes.
   /// Like the relay, it answers a REQ sent before AUTH with CLOSED.
@@ -440,7 +444,8 @@ class FakeRelay {
         .cast<Map<String, dynamic>>();
     queries.add(filters);
     final hold = _queryHold;
-    if (hold != null) {
+    if (hold != null &&
+        (_holdMatching == null || filters.any(_holdMatching!))) {
       await hold.future;
       if (identical(_queryHold, hold)) _queryHold = null;
     }
@@ -497,8 +502,7 @@ class FakeRelay {
   }
 
   /// The NIP-CW top-level channel window: one page of top-level rows plus its
-  /// kind:39006 bounds. Thread summaries and aux events are not synthesized
-  /// yet; a journey that needs them adds them here.
+  /// kind:39006 bounds, plus requested summaries and page deletions.
   List<NostrEvent>? _channelWindow(Map<String, dynamic> filter) {
     final channel = ((filter['#h'] as List).single as String).toLowerCase();
     final beforeId = filter['before_id'] as String?;
@@ -541,6 +545,19 @@ class FakeRelay {
     return [
       ...page,
       ...summaries,
+      if (filter['include_aux'] == true)
+        ...stored.where(
+          (event) =>
+              (event.kind == EventKind.deletion ||
+                  event.kind == EventKind.nip29DeleteEvent) &&
+              event.channelId?.toLowerCase() == channel &&
+              event.tags.any(
+                (tag) =>
+                    tag.length > 1 &&
+                    tag.first == 'e' &&
+                    pageIds.contains(tag[1]),
+              ),
+        ),
       NostrEvent(
         id: 'bounds-$channel-$cursor',
         pubkey: 'relay',

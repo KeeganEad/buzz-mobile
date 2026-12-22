@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show memberChannelsProvider;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:fake_async/fake_async.dart';
@@ -316,6 +318,8 @@ void main() {
         });
         expect(offline.membershipRequests, 0);
 
+        container.listen(memberChannelsProvider, (_, _) {});
+        expect(container.read(memberChannelsProvider), isNull);
         offline.fail = true;
         offline.connect();
         clock.flushMicrotasks();
@@ -339,6 +343,7 @@ void main() {
         expect(container.read(channelsProvider).hasError, isFalse);
         expect(container.read(channelsProvider).requireValue, hasLength(2));
 
+        expect(container.read(memberChannelsProvider), isNull);
         offline.fail = false;
         offline.ids = ['bravo'];
         clock.elapse(const Duration(minutes: 7));
@@ -347,6 +352,7 @@ void main() {
           container.read(channelsProvider).requireValue.single.id,
           'bravo',
         );
+        expect(container.read(memberChannelsProvider), {'bravo': false});
         expect(offline.listeners, isNotEmpty);
         final latestReads = offline.latestReads;
         expect(latestReads, greaterThan(0));
