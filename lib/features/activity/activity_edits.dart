@@ -97,6 +97,12 @@ class ActivityEditsNotifier extends Notifier<Map<String, List<NostrEvent>>> {
   final _messageOfEdit = <String, String>{};
   final _deleted = <String>{};
   final _read = <String>{};
+
+  /// Messages whose last read may have left out older edits.
+  final _partial = <String>{};
+
+  /// Messages the running reads failed to read.
+  final _failed = <String>{};
   final _changed = <String>{};
   var _reading = false;
 
@@ -109,6 +115,8 @@ class ActivityEditsNotifier extends Notifier<Map<String, List<NostrEvent>>> {
     _messageOfEdit.clear();
     _deleted.clear();
     _read.clear();
+    _partial.clear();
+    _failed.clear();
     _changed.clear();
     _reading = false;
     ref.onDispose(
@@ -143,6 +151,7 @@ class ActivityEditsNotifier extends Notifier<Map<String, List<NostrEvent>>> {
 
   Future<void> _readShown() async {
     if (_reading) return;
+    _failed.clear();
     final shown = _shown;
     bool current() =>
         ref.mounted &&
@@ -150,7 +159,12 @@ class ActivityEditsNotifier extends Notifier<Map<String, List<NostrEvent>>> {
         ref.read(_editScopeProvider) == _scope;
     while (current() &&
         ref.read(relaySessionProvider).status == SessionStatus.connected) {
-      final ids = shown.values.toSet().difference(_read).take(_batch).toList();
+      final ids = shown.values
+          .toSet()
+          .difference(_read)
+          .difference(_failed)
+          .take(_batch)
+          .toList();
       if (ids.isEmpty) return;
       _reading = true;
       _read.addAll(ids);
@@ -158,9 +172,9 @@ class ActivityEditsNotifier extends Notifier<Map<String, List<NostrEvent>>> {
         await _readEdits(ids, current);
       } catch (error) {
         debugPrint('[Activity] reading edits failed: $error');
-        // Read again on the next refresh, reconnect or shown row.
-        if (current()) _read.removeAll(ids);
-        return;
+        // Read again on the next refresh, reconnect or shown row. A refresh
+        // during this read has cleared [_read], so those ids go again now.
+        if (current()) _failed.addAll(ids.where(_read.remove).toList());
       } finally {
         if (identical(shown, _shown)) _reading = false;
       }
@@ -195,17 +209,22 @@ class ActivityEditsNotifier extends Notifier<Map<String, List<NostrEvent>>> {
       ]);
     }
     if (!current()) return;
-    // A full page holds the newest edits. A message without one may have
-    // older ones, so it stays unread.
-    if (page.length >= NostrFilters.channelAuxLimit) {
-      final found = {for (final edit in page) editTargetId(edit.tags)};
-      final rest = ids.toSet().difference(found);
-      if (rest.length < ids.length) _read.removeAll(rest);
-    }
     _publish({
       for (final edit in page) ?_add(edit),
       for (final deletion in deletions) ..._delete(deletion),
     });
+    _partial.removeAll(ids);
+    if (page.length < NostrFilters.channelAuxLimit) return;
+    // A full page holds the newest edits. A message without one may have
+    // older ones, so it stays unread. The others may too, which matters once
+    // an edit they show is deleted.
+    final found = {
+      for (final edit in page)
+        if (!_deleted.contains(edit.id)) editTargetId(edit.tags),
+    };
+    final rest = ids.toSet().difference(found);
+    if (rest.length < ids.length) _read.removeAll(rest);
+    _partial.addAll(ids);
   }
 
   void _onLiveEvent(NostrEvent event) {
@@ -245,14 +264,17 @@ class ActivityEditsNotifier extends Notifier<Map<String, List<NostrEvent>>> {
   /// Drops the known edits [deletion] targets and returns their messages.
   List<String> _delete(NostrEvent deletion) {
     final edits = deletedEventIds([deletion]);
-    // A read under way can still return an edit deleted since it was sent.
-    if (_reading) _deleted.addAll(edits);
+    // A read under way or another subscription can still bring them.
+    _deleted.addAll(edits);
     final changed = <String>[];
     for (final edit in edits) {
       final id = _messageOfEdit.remove(edit);
       if (id == null) continue;
       _messages[id]!.edits.remove(edit);
       changed.add(id);
+      if (_partial.contains(id) && _read.remove(id)) {
+        scheduleMicrotask(_readShown);
+      }
     }
     return changed;
   }

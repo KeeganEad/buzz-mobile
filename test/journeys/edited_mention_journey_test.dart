@@ -49,6 +49,9 @@ void main() {
       await app.settle();
     }
 
+    bool readsEdits(Map<String, dynamic> filter) =>
+        '${filter['kinds']}' == '[${EventKind.streamMessageEdit}]';
+
     // Activity's reads: edits alone, or the deletions of an edit.
     var counted = 0;
     List<List<Map<String, dynamic>>> newReads() {
@@ -75,7 +78,7 @@ void main() {
     Future<void> reconnect() async {
       final sockets = app.relay.sockets.length;
       app.relay.drop();
-      await app.settle(const Duration(seconds: 9));
+      await app.settle(const Duration(seconds: 30));
       expect(app.relay.sockets.length, greaterThan(sockets));
     }
 
@@ -146,12 +149,7 @@ void main() {
     // A failed refresh keeps the text, and so does one while disconnected,
     // which reads once the connection is back.
     app.relay.seed([edit(plan, 'launch plan is final')]);
-    app.relay.failQuery(
-      (filter) =>
-          (filter['kinds'] as List?)?.contains(EventKind.streamMessageEdit) ==
-              true &&
-          (filter['kinds'] as List).length == 1,
-    );
+    app.relay.failQuery(readsEdits);
     await pull('launch plan moved to May');
     app.expectSees(['launch plan moved to May', 'budget is done, thanks']);
     newReads();
@@ -170,10 +168,7 @@ void main() {
     // withdrawn.
     final cancelled = edit(plan, 'launch plan is cancelled');
     app.relay.seed([cancelled]);
-    final read = app.relay.holdQuery(
-      matching: (filter) =>
-          '${filter['kinds']}' == '[${EventKind.streamMessageEdit}]',
-    );
+    final read = app.relay.holdQuery(matching: readsEdits);
     await pull('launch plan is final');
     final withdrawal = withdraw(cancelled);
     await arrives(withdrawal);
@@ -187,6 +182,58 @@ void main() {
     app.relay.seed([edit(plan, 'launch plan shipped')]);
     await pull('launch plan is final');
     app.expectSees(['launch plan shipped']);
+
+    // A mention arrives while the read of another is held. That one fails,
+    // and the new mention is still read.
+    final failing = app.relay.holdQuery(matching: readsEdits);
+    app.relay.failQuery(readsEdits);
+    await arrives(mention('first of two'));
+    newReads();
+    final late = mention('second of two');
+    app.relay.seed([edit(late, 'second, edited')]);
+    await arrives(late);
+    expect(newReads(), isEmpty);
+    failing.complete();
+    await app.settle();
+    app.expectSees(['first of two', 'second, edited']);
+    expect(newReads(), hasLength(1));
+
+    // More edits than one read returns: withdrawing the newest reads the one
+    // before it.
+    final noisy = mention('noisy plan', _launch);
+    final before = edit(noisy, 'noisy plan, second draft');
+    final busy = mention('busy plan');
+    final draft = edit(busy, 'busy draft');
+    final newest = edit(noisy, 'noisy plan, third draft');
+    app.relay.seed([
+      before,
+      for (var i = 0; i < 1000; i++)
+        NostrEvent(
+          id: '$i'.padLeft(64, '0'),
+          pubkey: draft.pubkey,
+          createdAt: draft.createdAt,
+          kind: draft.kind,
+          tags: draft.tags,
+          content: draft.content,
+          sig: '',
+        ),
+      newest,
+    ]);
+    // Both rows show at once, so one read covers them.
+    await app.openTab('Messages');
+    app.relay.deliver(noisy);
+    await arrives(busy);
+    await app.openTab('Activity');
+    app.expectSees(['noisy plan, third draft', 'busy draft']);
+    newReads();
+    await arrives(withdraw(newest));
+    app.expectSees(['noisy plan, second draft']);
+    expect(newReads(), hasLength(1));
+
+    // A later subscription delivers the withdrawn edit again.
+    await reconnect();
+    await arrives(newest);
+    app.expectSees(['noisy plan, second draft']);
 
     // Row actions use the text shown. A private channel's chat quotes it.
     await tester.longPress(find.text('launch plan shipped'));
