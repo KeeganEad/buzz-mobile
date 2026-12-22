@@ -128,6 +128,7 @@ void main() {
       await app.settle(const Duration(milliseconds: 400));
       app.expectSees(['Checking for unread messages…']);
       await app.settle(const Duration(seconds: 6));
+      expect(app.sees('Checking for unread messages…'), isFalse);
       if (launch == 0) {
         expect(app.badges, {'general': 'Unread'});
         await tester.longPress(find.text('general'));
