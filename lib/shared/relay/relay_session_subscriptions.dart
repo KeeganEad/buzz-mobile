@@ -1,6 +1,24 @@
 part of 'relay_session.dart';
 
 extension _RelaySessionLiveSubscriptions on RelaySessionNotifier {
+  /// Records when each subscription that was live on the closing connection
+  /// stopped being live, so the next replay can resume from there.
+  ///
+  /// Liveness ends at the last frame received, not at the close: after a
+  /// device sleep the loss is only noticed on wake, and nothing arrived in
+  /// between.
+  void _markLiveSubscriptionsClosed() {
+    final now = _now();
+    final inbound = _lastInboundAt;
+    final end = inbound == null || inbound.isAfter(now) ? now : inbound;
+    final closedAt = end.millisecondsSinceEpoch ~/ 1000;
+    for (final subscription in _liveSubscriptions.values) {
+      if (!subscription.liveOnConnection) continue;
+      subscription.liveOnConnection = false;
+      subscription.liveUntil = closedAt;
+    }
+  }
+
   Future<void Function()> _subscribe(
     NostrFilter filter,
     void Function(NostrEvent) onEvent, {

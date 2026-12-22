@@ -10,6 +10,8 @@ import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import 'activity_api.dart';
 import 'activity_client.dart';
 import 'activity_storage.dart';
+import 'activity_flags.dart';
+import 'activity_mute_edits.dart';
 
 export 'activity_storage.dart';
 
@@ -261,15 +263,69 @@ class ActivityStore extends ChangeNotifier {
     required ActivityRead read,
     this.onRead,
     this.onReadIdle,
+    this.muteEdits,
+    ActivityFlagStorage? flags,
     this.onRefused,
     required ActivityStorage storage,
     math.Random? random,
   }) : _read = read,
        _storage = storage,
        _random = random ?? math.Random() {
+    _flagStorage = flags;
+    final saved = flags?.load();
+    _flagsKnown = saved != null;
+    _flags = saved ?? const ActivityFlags();
+    if (_flags.carried || _flags.journal.containsKey('plan')) {
+      muteEdits?.active = true;
+    }
     loaded = _load();
   }
 
+  Map<String, dynamic> get migrationJournal => _flags.journal;
+  Future<bool> checkpoint(String progress) =>
+      _saveFlags(ActivityFlags(progress: progress));
+
+  bool get mutesMoved => _flags.mutesMoved;
+  bool get carried => _flags.carried;
+
+  /// The flags were readable when the store was made: unknown flags run
+  /// neither one-time step.
+  bool get flagsKnown => _flagsKnown;
+
+  /// A list read has answered since this store was made or last cleared:
+  /// its rows are the relay's now, not only the saved copy.
+  bool get listLoaded => _answered;
+
+  Object get access => _access;
+  Object _access = Object();
+
+  Future<bool> settleCarryover() =>
+      _saveFlags(const ActivityFlags(carried: true));
+  final ActivityMuteEdits? muteEdits;
+  late final ActivityFlagStorage? _flagStorage;
+  late final bool _flagsKnown;
+  late ActivityFlags _flags;
+  bool _answered = false;
+
+  /// Every mute the carryover sent has a known outcome: saves [mutesMoved].
+  /// False when the save failed.
+  Future<bool> settleMutes() =>
+      _saveFlags(const ActivityFlags(mutesMoved: true));
+
+  /// Saves the flags with [set] added, apart from the list: a clear, a close
+  /// or a list the caches directory lost leaves them. They change here only
+  /// once the save succeeded. Flags that couldn't be read are never saved
+  /// over, as they may say a step has run.
+  Future<bool> _saveFlags(ActivityFlags set) async {
+    if (_closed || !_flagsKnown) return false;
+    final next = _flags.merge(set);
+    if (next == _flags) return true;
+    if (!await _flagStorage!.save(next) || _closed) return false;
+    _flags = next;
+    return true;
+  }
+
+  /// Only a network answer can release transfers, never a saved marker.
   final VoidCallback? onRead;
 
   /// Once after the last successful pass, including an automatic retry.
@@ -297,6 +353,7 @@ class ActivityStore extends ChangeNotifier {
         error.status == 403 ||
         error.status == 404 ||
         error.status == 410) {
+      _answered = false;
       _epoch++;
       _again = false;
       _resume = null;
@@ -635,6 +692,7 @@ class ActivityStore extends ChangeNotifier {
       _retryAt = null;
       _status = ActivityStatus.ready;
       if (changed || _markerDue) _persist(changes);
+      _answered = true;
       if (changed || before != _status) _state = null;
       _readSucceeded = !paused;
       onRead?.call();
@@ -732,6 +790,8 @@ class ActivityStore extends ChangeNotifier {
   /// Access changed: forget the list, saved copy included. A read in flight
   /// is dropped when it lands, and the next read starts from page one.
   void clear() {
+    _access = Object();
+    _answered = false;
     _epoch++;
     _resume = null;
     _list = _ActivityList();

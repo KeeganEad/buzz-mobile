@@ -408,6 +408,11 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
         true;
   }
 
+  /// The channels whose synced unread is in force. Empty before the manager
+  /// exists.
+  Set<String> get activeChannelOverrides =>
+      _manager?.activeChannelOverrides ?? const {};
+
   /// Record an explicit follow or unfollow; see [ReadStateManager]. Returns
   /// false when it could not be recorded.
   Future<bool> setThreadFollow(String channelId, String rootId, bool follow) =>

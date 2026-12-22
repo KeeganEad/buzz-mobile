@@ -202,3 +202,28 @@ class _HighlightMemo {
     return separateAttention ? _separate : _combined;
   }
 }
+
+/// Evaluate a private recovery window without changing Home's highlight memo.
+({bool rowUnread, bool attention}) recoveredHighlights(
+  Channel channel,
+  ReadStateState readState,
+  Map<String, ObservedUnreadEvent>? events,
+) {
+  if (events == null || events.isEmpty || !readState.isReady) {
+    return (rowUnread: false, attention: false);
+  }
+  final flags = _channelHighlights(
+    channel: channel,
+    readState: readState,
+    forced: false,
+    latestObserved: events.values
+        .map((e) => e.createdAt)
+        .reduce((a, b) => a > b ? a : b),
+    observedEvents: events,
+    separateAttention: true,
+  );
+  return (
+    rowUnread: flags & _rowUnread != 0,
+    attention: flags & _attention != 0,
+  );
+}

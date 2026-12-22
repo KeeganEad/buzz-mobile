@@ -1845,11 +1845,22 @@ class RunnerTests: XCTestCase {
       let rendered = UnsafeBufferPointer(start: channel, count: Int(output.frameLength))
       return rendered.contains { abs($0) > 0.01 }
     }
-    func drainUntilAudible() throws -> Bool {
-      try (0..<4).contains { _ in
-        try playback.drainOne()
-        return try rendersAudio()
+    // A playing node can deliver scheduled buffers after the first offline reads.
+    // Keep the retry clock frozen and pull only audio already scheduled by the test.
+    func waitForScheduledAudio() throws -> Bool {
+      let deadline = ContinuousClock.now + .seconds(1)
+      while ContinuousClock.now < deadline {
+        Thread.sleep(forTimeInterval: 0.01)
+        if try rendersAudio() { return true }
       }
+      return false
+    }
+    func drainUntilAudible() throws -> Bool {
+      for _ in 0..<4 {
+        try playback.drainOne()
+        if try rendersAudio() { return true }
+      }
+      return try waitForScheduledAudio()
     }
 
     try engine.start()
@@ -1865,8 +1876,10 @@ class RunnerTests: XCTestCase {
     }
     XCTAssertTrue(engine.isRunning)
     XCTAssertFalse(player.isPlaying)
-    XCTAssertTrue(healthyAudio, "The other peer should render audio during a retry streak.")
-    healthyPlayer.volume = 0
+    XCTAssertTrue(
+      try healthyAudio || waitForScheduledAudio(),
+      "The other peer should render audio during a retry streak.")
+    healthyPlayer.stop()
 
     engine.connect(player, to: engine.mainMixerNode, format: format)
     now = 0.6

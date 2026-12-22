@@ -206,6 +206,17 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     timeout: timeout,
   );
 
+  /// Optional migration reads may lose eligibility during hosted sign-in.
+  Future<List<NostrEvent>> queryWhileEligible(
+    List<NostrFilter> filters,
+    bool Function() eligible,
+  ) => _postForEvents(
+    '/query',
+    filters.map((f) => f.toJson()).toList(),
+    timeout: const Duration(seconds: 8),
+    eligible: eligible,
+  );
+
   RelayConfig get _snapshotConfig => ref.read(relayConfigProvider);
   HostedRelayAuth get _snapshotAuth => ref.read(hostedRelayAuthProvider);
 
@@ -278,6 +289,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     String path,
     Object payload, {
     required Duration timeout,
+    bool Function()? eligible,
   }) async {
     if (_disposed || _ageRestricted) {
       throw StateError('Relay session is unavailable');
@@ -307,7 +319,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
         config,
         inner: client,
         canSend: () =>
-            active() && !_disposed && generation == _contextGeneration,
+            active() &&
+            !_disposed &&
+            generation == _contextGeneration &&
+            (eligible == null || eligible()),
       ),
     );
     bool retired() =>
@@ -772,24 +787,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       final config = ref.read(relayConfigProvider);
       _connect(config);
     });
-  }
-
-  /// Records when each subscription that was live on the closing connection
-  /// stopped being live, so the next replay can resume from there.
-  ///
-  /// Liveness ends at the last frame received, not at the close: after a
-  /// device sleep the loss is only noticed on wake, and nothing arrived in
-  /// between.
-  void _markLiveSubscriptionsClosed() {
-    final now = _now();
-    final inbound = _lastInboundAt;
-    final end = inbound == null || inbound.isAfter(now) ? now : inbound;
-    final closedAt = end.millisecondsSinceEpoch ~/ 1000;
-    for (final subscription in _liveSubscriptions.values) {
-      if (!subscription.liveOnConnection) continue;
-      subscription.liveOnConnection = false;
-      subscription.liveUntil = closedAt;
-    }
   }
 
   /// Replay all live subscriptions after a reconnect, with a time skew to

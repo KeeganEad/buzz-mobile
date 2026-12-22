@@ -10,6 +10,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/activity/thread_participation.dart';
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/channel_window.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
 import '../../shared/channels/open_channel_directory_storage.dart';
 import '../../shared/channels/saved_message_store.dart';
@@ -17,6 +18,7 @@ import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
+import 'channel_unread.dart' show recoveredHighlights;
 import 'channel_messages_provider.dart' show channelMessagesProvider;
 import 'channel_typing_provider.dart' show channelTypingProvider;
 import 'huddle_lifecycle_provider.dart' show huddleLifecycleProvider;
@@ -42,6 +44,8 @@ part 'huddle_creation_receipts.dart';
 part 'channel_lookup.dart';
 part 'channel_unread_deletions.dart';
 part 'channel_unread_catch_up.dart';
+part 'channel_carry_readiness.dart';
+part 'channel_catch_up_pages.dart';
 part 'channel_snapshot.dart';
 part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
@@ -166,6 +170,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
   bool _hasAuthoritativeMemberships = false;
+  bool _visibilityConfirmed = false;
+  int _followRevision = 0;
+  int? _historyFollowRevision;
+  final _discardedWhileMuted = <String, _Discard>{};
   Map<String, NostrEvent> _directoryMetas = const {};
   // The scope and read times of [_directoryMetas]; a switch resets them.
   final _savedDirectory = _SavedDirectory();
@@ -278,6 +286,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _memberSnapshotPubkey = pubkey;
       _memberSnapshotsByChannelId = const {};
       _hasAuthoritativeMemberships = false;
+      _visibilityConfirmed = false;
+      _discardedWhileMuted.clear();
       _directoryMetas = const {};
       _savedDirectory.reset();
       _hiddenDmIds = const {};
@@ -586,7 +596,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
+    // A quick rejoin can supersede the detached catch-up for this roster.
+    _discardedWhileMuted.removeWhere((id, _) => !memberChannelIds.contains(id));
     _hasAuthoritativeMemberships = true;
+    _visibilityConfirmed = hiddenDmIds != null;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
     // then incomplete, so it stays counted as unread and is retried.
     if (hiddenDmIds != null) _hiddenDmIds = Set.unmodifiable(hiddenDmIds);
@@ -765,6 +778,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     required String operation,
     Set<String>? failedChannelIds,
     bool optional = false,
+    bool Function()? eligible,
   }) async {
     final requests = <List<NostrFilter>>[];
     var channelValues = 0;
@@ -786,6 +800,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       start < requests.length;
       start += _historyRequestConcurrency
     ) {
+      if (eligible != null && !eligible()) return null;
       final wave = requests.sublist(
         start,
         min(start + _historyRequestConcurrency, requests.length),
@@ -793,6 +808,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       final results = await Future.wait(
         wave.map((request) async {
           try {
+            if (eligible != null) {
+              return await session.queryWhileEligible(request, eligible);
+            }
             return await session.queryRelay(request);
           } catch (error) {
             // Per-filter fallback would re-run the timed-out work another way.

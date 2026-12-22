@@ -15,6 +15,9 @@ import 'package:buzz/shared/read_state/thread_follows_format.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_carryover.dart';
+import 'package:buzz/shared/theme/theme_provider.dart' show savedPrefsProvider;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:fake_async/fake_async.dart';
@@ -60,7 +63,12 @@ void main() {
   bool Function()? lastCanSend;
   bool Function()? discoveryCanSend;
 
-  setUp(() {
+  late SharedPreferences prefs;
+  late TestCarrySource carry;
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+    carry = TestCarrySource();
     saved = {};
     relay = FakeBuzzV1Relay(pubkey: _keys.public)
       ..put(channelRow('general', at: 1, unread: true));
@@ -91,6 +99,9 @@ void main() {
     BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
     final container = ProviderContainer(
       overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        buzzV1CarrySourceProvider.overrideWithValue(carry),
+        buzzV1CarryChangesProvider.overrideWith((ref) => null),
         ageSignalProvider.overrideWith(
           () => AgeSignalNotifier(
             requestSignal: () async => {'status': 'signal', 'ageUpper': 16},
@@ -167,6 +178,43 @@ void main() {
   }
 
   List<String> queries() => [for (final r in relay.requests) r.url.query];
+
+  test('the carryover follows NIP-RS live: while it reloads, nothing is '
+      'carried from what it shows', () async {
+    carry.mutes = null;
+    final container = start();
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    settled.set(true);
+    await pumpEventQueue();
+    settled.set(false);
+    await pumpEventQueue();
+
+    carry
+      ..mutes = {}
+      ..carryInputs = const CarryInputs(
+        contexts: {},
+        overridden: {},
+        channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+      );
+    await notifier.syncActivity();
+    await pumpEventQueue();
+    expect(relay.intents, isEmpty, reason: 'NIP-RS is reloading');
+
+    carry.carryInputs = const CarryInputs(
+      contexts: {'general': 5},
+      overridden: {},
+      channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+    );
+    settled.set(true);
+    await pumpEventQueue();
+    expect(relay.intents, [
+      {
+        'type': 'carry_unread',
+        'target': {'channel_id': 'general'},
+      },
+    ]);
+  });
 
   test(
     'committed leave blocks dispatch while the active config is stale',
@@ -1257,6 +1305,9 @@ void main() {
     bool Function()? given;
     final container = ProviderContainer(
       overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        buzzV1CarrySourceProvider.overrideWithValue(carry),
+        buzzV1CarryChangesProvider.overrideWith((ref) => null),
         hostedHttpClientFactoryProvider.overrideWithValue(({
           HttpTraffic traffic = HttpTraffic.api,
           bool Function()? canSend,
@@ -1670,4 +1721,27 @@ void main() {
       expect(queries(), ['limit=500']);
     });
   });
+}
+
+class TestCarrySource implements CarryoverSource {
+  Set<String>? mutes = {};
+  @override
+  bool confirmed = true;
+  @override
+  bool evidenceReady = true;
+  CarryInputs carryInputs = const CarryInputs(
+    contexts: {},
+    overridden: {},
+    channels: [],
+  );
+
+  @override
+  Set<String>? muted() => mutes;
+
+  @override
+  bool get storesNothing =>
+      carryInputs.contexts.isEmpty && carryInputs.overridden.isEmpty;
+
+  @override
+  CarryInputs inputs() => carryInputs;
 }
