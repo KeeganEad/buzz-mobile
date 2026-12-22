@@ -668,16 +668,29 @@ Future<void> _resolveCommunity(
   }
   // A lease that opted into group push is woken for mentions of a group I'm
   // in, which name no `p`, so no subscription's fetch finds them. They come
-  // from a read of mentions of me, made alongside the fetch from the same
-  // [since], and preview eligibility below keeps only those the relay woke
-  // this phone for. A read that fails, is refused or is slow is no events, so
-  // the wake goes on as it would without it.
+  // from a read of mentions of me, made alongside the fetch and reaching a
+  // little further back, and preview eligibility below keeps only those the
+  // relay woke this phone for. A read that fails, is refused or is slow is no
+  // events, so the wake goes on as it would without it.
+  //
+  // The newest group mention accounted for is kept in a record of its own. In
+  // the messages' record it would move their next fetch: back, to messages
+  // too old to show, or past ones a failed page left unread.
   final groups = buzzPushRecoversGroupMentions(community.pushSubscriptionState);
+  final groupRecord = '${community.id}#groups';
   Future<List<NostrEvent>> fetchMentions() async {
     if (!groups) return const [];
     try {
+      final start = switch (await store.newestShown(groupRecord)) {
+        (:final at, baseline: _) when at.isAfter(from) => at,
+        _ => from,
+      };
       return await query([
-        pushWakeMentionsFilter(mine, since),
+        pushWakeMentionsFilter(
+          mine,
+          start.millisecondsSinceEpoch ~/ 1000 -
+              shownGroupMentionReorderWindow.inSeconds,
+        ),
       ], timeout: timeouts.request);
     } on Object {
       return const [];
@@ -693,11 +706,18 @@ Future<void> _resolveCommunity(
   // Group candidates: mentions of me that no subscription's fetch found.
   final groupOnly = {for (final event in mentions) event.id}
     ..removeAll(fetch.events.map((event) => event.id));
-  final selected = <({NostrEvent event, PushWakeCategory category})>[];
+  final selected =
+      <({NostrEvent event, PushWakeCategory category, Duration window})>[];
   for (final event in {
     for (final event in [...fetch.events, ...mentions]) event.id: event,
   }.values) {
     if (event.pubkey.toLowerCase() == mine) continue;
+    // The mentions read reaches further back than the messages did, and also
+    // returns mentions of me by name and in DMs. Those are as old as on main.
+    final ordinary = subscriptions.any(
+      (subscription) => pushSubscriptionMatches(subscription, event),
+    );
+    if (ordinary && event.createdAt < since) continue;
     // A group candidate matches as a `p` mention does, but the relay's count
     // of each group's members decides the hellthread limit, and eligibility
     // carries it. Everything else matches exactly as without group push.
@@ -719,6 +739,9 @@ Future<void> _resolveCommunity(
       category: matching.any((s) => s.filter.hTags != null)
           ? PushWakeCategory.directMessage
           : PushWakeCategory.mention,
+      window: ordinary
+          ? shownMessageReorderWindow
+          : shownGroupMentionReorderWindow,
     ));
   }
   // Claim oldest first. Each claim can advance the store's watermark, and a
@@ -806,7 +829,8 @@ Future<void> _resolveCommunity(
     final claimed = run.claimed[community.id] = <PushWakeNotification>[];
     final senders = <String, String>{};
     var complete = fetch.complete;
-    for (final (:event, :category) in selected) {
+    ({String id, DateTime at})? groupMention;
+    for (final (:event, :category, :window) in selected) {
       // Stop at the deadline. Messages not yet claimed stay unclaimed, so the
       // next wake gets them, and the ones already claimed are still returned.
       if (run.expired(timeouts)) {
@@ -823,7 +847,13 @@ Future<void> _resolveCommunity(
       final bool won;
       run.claiming[community.id] = event;
       try {
-        won = await store.claim(community.id, event.id, createdAt);
+        won = await store.claim(
+          community.id,
+          event.id,
+          createdAt,
+          window: window,
+          movesNewest: !groupOnly.contains(event.id),
+        );
       } on Object {
         complete = false;
         break;
@@ -831,6 +861,10 @@ Future<void> _resolveCommunity(
         // Nothing awaits between here and adding the message to `claimed`,
         // so a claim the wake has stopped waiting for is still counted.
         run.claiming.remove(community.id);
+      }
+      // Oldest first, so the last one is the newest.
+      if (groupOnly.contains(event.id)) {
+        groupMention = (id: event.id, at: createdAt);
       }
       if (!won) continue;
       final body = notificationBody(event.content);
@@ -861,6 +895,14 @@ Future<void> _resolveCommunity(
           ),
         ),
       );
+    }
+    if (groupMention case (:final id, :final at)) {
+      try {
+        // A claim never moves the newest time back, however late this wake is.
+        await store.claim(groupRecord, id, at);
+      } on Object {
+        // The next mentions read only starts earlier.
+      }
     }
     // Names are presentation, and only the messages that will show need
     // them. A failed or slow lookup leaves a short key as the title instead of

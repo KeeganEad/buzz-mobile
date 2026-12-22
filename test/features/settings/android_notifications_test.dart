@@ -576,8 +576,13 @@ class _MemoryShownStore implements ShownMessageStore {
   }
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) =>
-      throw UnimplementedError();
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) => throw UnimplementedError();
 
   @override
   Future<void> recordShown(

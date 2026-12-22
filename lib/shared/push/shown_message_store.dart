@@ -11,6 +11,17 @@ import 'package:path_provider/path_provider.dart';
 /// window the iOS notification cache uses (`presentationReorderWindow`).
 const shownMessageReorderWindow = Duration(minutes: 15);
 
+/// [shownMessageReorderWindow] for a mention of a group I'm in. NIP-LM asks a
+/// client that reads group mentions to go back at least 1,000 seconds: the
+/// relay's 15 minutes, and a margin for the time a message takes to be stored.
+const shownGroupMentionReorderWindow = Duration(seconds: 1000);
+
+/// How far before the newest shown message the record keeps what was shown:
+/// the widest window any claim uses, so nothing a fetch can still return has
+/// been forgotten. Keeping a marker longer never lets a message be shown, so
+/// it changes nothing for claims with a narrower window.
+const _shownMessageRetention = shownGroupMentionReorderWindow;
+
 /// Starts [communityId]'s shown-message record at the time its Android push
 /// is set up, so a wake that comes long afterwards fetches from there and not
 /// only from its last 15 minutes. With [restart], as when the user turns push
@@ -70,21 +81,32 @@ abstract interface class ShownMessageStore {
   });
 
   /// Records [eventId] as shown and returns true, unless it is already
-  /// recorded or is older than [shownMessageReorderWindow] before the newest
-  /// recorded message, in which case it returns false and the caller must not
-  /// notify.
+  /// recorded or is older than [window] before the newest recorded message, in
+  /// which case it returns false and the caller must not notify. Only a
+  /// mention of a group I'm in passes a [window]
+  /// ([shownGroupMentionReorderWindow], the widest the record is kept for).
   ///
   /// Either way the caller fetched the message, so the first claim for it
   /// moves [newestShown] up to its time, capped at the present then. A claim
   /// lost to [recordShown] still advances the next fetch past what the app
   /// already received, and a later claim for the same message moves nothing.
   ///
+  /// Without [movesNewest] the claim leaves [newestShown] alone, won or lost.
+  /// A message the ordinary fetch didn't return passes that (a mention of a
+  /// group): as the newest shown it would move where that fetch starts next.
+  ///
   /// Callers claim before they post, so a message is posted at most once. If
   /// posting then fails, the message is not offered again, which is better
   /// than repeating it. For the same reason, a caller that stops waiting for a
   /// claim must report it as lost (`PushWakeResult.unreported`), even though
   /// the claim may yet return false and cost only a needless fallback.
-  Future<bool> claim(String community, String eventId, DateTime createdAt);
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  });
 
   /// Records [eventId] as shown, so no later [claim] for it wins, and touches
   /// nothing else. The app calls it for each message it receives live, which
@@ -142,7 +164,7 @@ Future<ShownMessageStore> openShownMessageStore() async {
 /// drop what was already shown. One with none yet fetches from the clock, as
 /// it would had the claim marker been the only file written.
 ///
-/// Markers whose time is older than the reorder window before the newest
+/// Markers whose time is older than the retention before the newest
 /// watermark are deleted by [newestShown], which every wake calls first,
 /// watermarks first, and by won claims, which after a [newestShown] see only
 /// watermarks. Together they try at most [maxPrunedPerWake] for each community
@@ -348,7 +370,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       await _prune(
         community,
         all,
-        newestMessage - shownMessageReorderWindow.inSeconds,
+        newestMessage - _shownMessageRetention.inSeconds,
       );
     }
     return (
@@ -410,8 +432,11 @@ class DirectoryShownMessageStore implements ShownMessageStore {
   Future<bool> claim(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) async {
+    assert(window <= _shownMessageRetention);
     _checkEventId(eventId);
     final directory = _directory(community);
     final watermarks = _watermarks(directory);
@@ -432,6 +457,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       // first one's record, so a future-dated message can't move the
       // watermark again as the clock advances. Nothing here lists the
       // directory; stale markers wait for [newestShown] or a won claim.
+      if (!movesNewest) return false;
       final floor = _floor[community];
       // At or below the newest watermark, the first claim's watermark could
       // not raise it, so it doesn't matter whether there is one.
@@ -458,8 +484,10 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     try {
       // Before the watermark, so a crash between them leaves no watermark a
       // later claim could add a second one to.
-      if (capped) await accounted.create();
-      await watermark.create();
+      if (movesNewest) {
+        if (capped) await accounted.create();
+        await watermark.create();
+      }
       // Check the window only after the markers exist. A concurrent claim that
       // advances the newest watermark may delete markers below its cutoff, and
       // the newest watermark never moves backwards because it is the maximum
@@ -473,11 +501,12 @@ class DirectoryShownMessageStore implements ShownMessageStore {
         directory,
         everything: !_floor.containsKey(community),
       );
-      final window = shownMessageReorderWindow.inSeconds;
-      final cutoff = _max(_newest(all) ?? 0, floor ?? 0) - window;
-      // This claim just wrote its own watermark, so there is always a newest
-      // message here, and a baseline never sets what is pruned.
-      final pruneBelow = _max(_newestMessage(all) ?? 0, floor ?? 0) - window;
+      final cutoff = _max(_newest(all) ?? 0, floor ?? 0) - window.inSeconds;
+      // A baseline never sets what is pruned, and with no message watermark
+      // nothing is.
+      final pruneBelow =
+          _max(_newestMessage(all) ?? 0, floor ?? 0) -
+          _shownMessageRetention.inSeconds;
       await _prune(community, all, pruneBelow);
       return created >= cutoff;
     } on Object {

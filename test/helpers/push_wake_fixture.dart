@@ -164,6 +164,9 @@ class FakePushRelay {
   /// Refuses connections once it has answered this many queries.
   int? unreachableAfter;
 
+  /// Whether every page of the message fetch after its first fails.
+  bool laterPagesFail = false;
+
   /// Answers every query with this body instead of the stored events, as a
   /// hostile relay would.
   http.Response Function()? hostileResponse;
@@ -328,6 +331,9 @@ class FakePushRelay {
         .cast<Map<String, dynamic>>();
     queries.add(filters);
     if (filters.any(_isMentionsRead)) return _mentions(filters);
+    if (laterPagesFail && filters.any((f) => f.containsKey('until'))) {
+      throw const SocketException('connection refused');
+    }
     if (silent) await Completer<void>().future;
     await hold?.future;
     final hostile = hostileResponse;
@@ -361,10 +367,12 @@ class FakePushRelay {
     FakePerson author,
     String text, {
     String group = 'team',
+    Duration? age,
   }) => message(
     channel,
     author,
     text,
+    age: age,
     extraTags: [
       ['g', group],
     ],
@@ -491,10 +499,18 @@ class SlowShownMessageStore implements ShownMessageStore {
   Future<bool> claim(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) async {
     await Future<void>.delayed(delay);
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      window: window,
+      movesNewest: movesNewest,
+    );
   }
 
   @override
@@ -536,15 +552,30 @@ class HeldClaimShownMessageStore implements ShownMessageStore {
   Future<bool> claim(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) async {
     if (eventId != this.eventId) {
-      return _inner.claim(community, eventId, createdAt);
+      return _inner.claim(
+        community,
+        eventId,
+        createdAt,
+        window: window,
+        movesNewest: movesNewest,
+      );
     }
     entered = true;
     await release;
-    final won = await _inner.claim(community, eventId, createdAt);
-    _recorded.complete(won);
+    final won = await _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      window: window,
+      movesNewest: movesNewest,
+    );
+    // A group mention is claimed again, in the group read's own record.
+    if (!_recorded.isCompleted) _recorded.complete(won);
     return won;
   }
 
@@ -577,11 +608,23 @@ class FailingShownMessageStore implements ShownMessageStore {
   }) => _inner.recordBaseline(community, at, restart: restart);
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) {
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) {
     if (community == this.community && succeed-- <= 0) {
       throw const FileSystemException('No space left on device');
     }
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      window: window,
+      movesNewest: movesNewest,
+    );
   }
 
   @override
@@ -613,11 +656,23 @@ class StalledShownMessageStore implements ShownMessageStore {
   }) => _inner.recordBaseline(community, at, restart: restart);
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) {
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) {
     if (community == this.community && succeed-- <= 0) {
       return Completer<bool>().future;
     }
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      window: window,
+      movesNewest: movesNewest,
+    );
   }
 
   @override

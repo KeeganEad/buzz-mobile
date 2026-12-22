@@ -427,8 +427,13 @@ class _RecordingStore implements ShownMessageStore {
   }) => throw UnimplementedError('the app records no baseline here');
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) =>
-      throw UnimplementedError('the app never claims');
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) => throw UnimplementedError('the app never claims');
 
   @override
   Future<void> recordShown(
@@ -458,8 +463,13 @@ class _CommunityStore implements ShownMessageStore {
   }) => throw UnimplementedError('the app records no baseline here');
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) =>
-      throw UnimplementedError('the app never claims');
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    Duration window = shownMessageReorderWindow,
+    bool movesNewest = true,
+  }) => throw UnimplementedError('the app never claims');
 
   @override
   Future<void> recordShown(

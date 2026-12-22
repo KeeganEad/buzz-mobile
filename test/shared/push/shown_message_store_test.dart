@@ -141,6 +141,35 @@ void main() {
     expect(await open().claim('another', _id(1), now), isTrue);
   });
 
+  test('a group mention is claimed further back than an ordinary message, and '
+      'the record keeps it that long', () async {
+    const group = shownGroupMentionReorderWindow;
+    Future<bool> claim(int n, int seconds, {Duration? window}) => open().claim(
+      'community',
+      _id(n),
+      now.subtract(Duration(seconds: seconds)),
+      window: window ?? shownMessageReorderWindow,
+    );
+
+    // Shown while it was the newest, by a claim or in the app.
+    expect(await claim(1, 990, window: group), isTrue);
+    await open().recordShown(
+      'community',
+      _id(2),
+      now.subtract(const Duration(seconds: 980)),
+    );
+    expect(await claim(3, 0), isTrue);
+    // The next wakes prune, and the read still returns both.
+    await open().newestShown('community');
+    expect(await claim(1, 990, window: group), isFalse);
+    expect(await claim(2, 980, window: group), isFalse);
+    // One not shown before is, but an ordinary message that old is history.
+    expect(await claim(4, 1000, window: group), isTrue);
+    expect(await claim(5, 1001, window: group), isFalse);
+    expect(await claim(6, 901), isFalse);
+    expect(await claim(7, 900), isTrue);
+  });
+
   test('a message pruned from the record is not claimed again', () async {
     final store = open();
     Future<bool> claim(int n, Duration age) =>

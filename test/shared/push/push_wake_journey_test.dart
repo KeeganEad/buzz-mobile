@@ -236,7 +236,7 @@ void main() {
 
       final cutoff =
           pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
-          shownMessageReorderWindow.inSeconds;
+          shownGroupMentionReorderWindow.inSeconds;
       final markers = [
         for (final entry in directory.listSync(recursive: true))
           if (entry is File) entry.uri.pathSegments.last,
