@@ -75,7 +75,7 @@ extension ReadStateOverrides on ReadStateManager {
 
   /// Ends a live channel override without moving its frontier: reaching the
   /// bottom of a channel with nothing new to read. Returns false when the
-  /// clear failed and [syncError] says so. A [reading] clear refused only
+  /// clear failed and [syncFailed] says so. A [reading] clear refused only
   /// because the view is incomplete is retried after the next usable
   /// snapshot, if the register is still the one the reader saw.
   bool clearChannelOverride(
@@ -98,7 +98,7 @@ extension ReadStateOverrides on ReadStateManager {
 
   /// Ends a live channel override with a fresh clear stamp, even when no
   /// frontier moved. Returns null when no live override needs a clear, and
-  /// false, setting [syncError], when no stamp can be allocated or the
+  /// false, reporting [syncFailed], when no stamp can be allocated or the
   /// record cannot carry the clear.
   bool? _clearChannelOverride(
     String channelId, {
@@ -134,10 +134,7 @@ extension ReadStateOverrides on ReadStateManager {
         // Automatic reads need no user intervention. Keep sync status
         // visible until the snapshot settles. Explicit taps also need feedback.
         if (automatic) {
-          if (syncError == null) {
-            syncError = _snapshotError = StateError('Waiting for unread state');
-            _onChanged();
-          }
+          if (previous != register) _onChanged();
           return false;
         }
       }

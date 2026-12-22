@@ -399,8 +399,8 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// seen.
   /// A synced clear refused for an incomplete view is retried after the next
   /// usable sync, if the mark is unchanged.
-  /// Returns false when a synced clear failed; [ReadStateState.syncError]
-  /// then says why.
+  /// Returns false when a synced clear failed. A pending retry keeps
+  /// [ReadStateState.syncFailed] set even without a transport error.
   bool clearForcedUnread(String contextId, {bool automatic = false}) {
     if (_forcedUnreadContexts.remove(contextId) != null) {
       _refreshForcedState();

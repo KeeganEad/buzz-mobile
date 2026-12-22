@@ -418,6 +418,72 @@ extension on _SyncFixture {
           },
         );
 
+        for (final open in [true, false]) {
+          for (final newer in [true, false]) {
+            test(
+              'offline resume keeps the pending notice for ${open ? "DM open" : "channel bottom"}, newer mark: $newer',
+              () async {
+                final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+                BuzzV1ActivitySwitch.debugEnabledOverride = true;
+                addTearDown(
+                  () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+                );
+                final phone = await device(
+                  'phone',
+                  isConnected: () => !relay.offline,
+                );
+                phone.markContextRead(channel, clock - 100);
+                expect(phone.markChannelUnread(channel), isTrue);
+                await phone.flush();
+                expect(phone.syncFailed, isFalse);
+                // No dirty slots and no frontier movement. The background
+                // flush can finish without attempting a network request.
+                relay.offline = true;
+                phone.liveInterrupted();
+                if (open) {
+                  phone.markContextRead(channel, clock - 100, fromOpen: true);
+                } else {
+                  phone.clearChannelOverride(
+                    channel,
+                    reading: true,
+                    automatic: true,
+                  );
+                }
+                void expectWaiting() {
+                  expect(phone.syncFailed, isTrue);
+                  expect(phone.failedClears, isEmpty);
+                  expect(phone.activeChannelOverrides, {channel});
+                }
+
+                expectWaiting();
+                await phone.flush(foldViewportReads: true);
+                expectWaiting();
+                phone.maintainOverrideClock();
+                await phone.retrySync(automatic: true);
+                expectWaiting();
+                relay.offline = false;
+                // Connectivity can return before the subscription is ready.
+                await phone.retrySync();
+                expectWaiting();
+                clock += 10;
+                if (newer) {
+                  final peer = await device('peer');
+                  expect(peer.markChannelUnread(channel), isTrue);
+                  await peer.flush();
+                }
+                await reconnect(phone);
+                expect(phone.syncFailed, isFalse);
+                expect(
+                  phone.activeChannelOverrides,
+                  newer ? {channel} : isEmpty,
+                );
+                await phone.flush();
+                expect(phone.syncFailed, isFalse);
+              },
+            );
+          }
+        }
+
         test(
           'automatic offline open and dwell keep a sync error without asking for a retry',
           () async {

@@ -42,7 +42,10 @@ class _SyncFixture {
     clock = 1800000000;
   }
 
-  Future<ReadStateManager> device(String name) async {
+  Future<ReadStateManager> device(
+    String name, {
+    bool Function()? isConnected,
+  }) async {
     final manager = ReadStateManager(
       pubkey: keys.public,
       relayUrl: 'https://$name.example',
@@ -51,6 +54,7 @@ class _SyncFixture {
       relaySession: relay,
       signedEventRelay: SignedEventRelay(session: relay, nsec: keys.nsec),
       remoteEnabled: true,
+      isConnected: isConnected,
       onChanged: () {},
       now: () => clock,
     );
