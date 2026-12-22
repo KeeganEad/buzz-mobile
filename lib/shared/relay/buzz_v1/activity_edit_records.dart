@@ -7,10 +7,16 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'activity_api.dart';
+import 'activity_rewinds.dart';
 import 'activity_client.dart' show runBuzzV1OffIsolate;
 
 typedef EditRecord = ({int id, ReadIntent action, bool pending});
-typedef EditWindow = ({List<EditRecord> head, List<String>? cutoff, bool full});
+typedef EditWindow = ({
+  List<EditRecord> head,
+  List<String>? cutoff,
+  bool full,
+  bool hasRewinds,
+});
 
 // Keep this isolate entry point separate from the provider and its listeners.
 Future<EditWindow> updateEditRecords({
@@ -114,6 +120,7 @@ Future<EditWindow> updateEditRecords({
         full = room < append.length;
       }
       for (final action in append.take(room)) {
+        if (!admitAfterRewind(db, action)) continue;
         insert.execute([jsonEncode(action.toWire())]);
         if (pendingMute) {
           db.execute('INSERT INTO pending_mutes VALUES (?)', [
@@ -155,8 +162,11 @@ Future<EditWindow> updateEditRecords({
     final plan = frozen == null
         ? null
         : List<String>.from(jsonDecode(frozen) as List);
+    final hasRewinds = db
+        .select("SELECT 1 FROM metadata WHERE key GLOB 'rewind:*' LIMIT 1")
+        .isNotEmpty;
     db.execute('COMMIT');
-    return (head: head, cutoff: plan, full: full);
+    return (head: head, cutoff: plan, full: full, hasRewinds: hasRewinds);
   } finally {
     db.close();
   }

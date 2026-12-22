@@ -342,6 +342,37 @@ void main() {
     },
   );
 
+  test(
+    'grouped message rewinds share bounded POSTs in display order',
+    () async {
+      final container = start();
+      settled.set(true);
+      final notifier = container.read(buzzV1ActivityProvider.notifier);
+      await pumpEventQueue();
+      for (final count in [30, 101]) {
+        final marks = [
+          for (var i = 0; i < count; i++)
+            ReadIntent.markUnread(
+              'general',
+              messageId: i.toRadixString(16).padLeft(64, '0'),
+              rootId: i.isEven ? null : hex('a'),
+            ),
+        ];
+        relay.requests.clear();
+        relay.intents.clear();
+        notifier.recordMarks(marks);
+        await notifier.flushMarks();
+        await pumpEventQueue();
+        expect([
+          for (final request in relay.requests)
+            if (request.method == 'POST')
+              (jsonDecode(request.body)['intents'] as List).length,
+        ], count == 30 ? [30] : [100, 1]);
+        expect(relay.intents, marks.map((mark) => mark.toWire()));
+      }
+    },
+  );
+
   test('a known unsupported relay does not collect read marks', () async {
     advertised = false;
     final container = start();

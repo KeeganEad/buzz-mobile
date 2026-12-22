@@ -10,6 +10,7 @@ import '../../outbox/text_outbox_store.dart' show outboxDirectoryLookupProvider;
 import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_edit_records.dart';
+import 'activity_rewinds.dart';
 
 /// One ordered writer per account and relay, surviving community switches.
 final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
@@ -40,6 +41,7 @@ class ActivityMuteEdits extends ChangeNotifier {
   // Manual actions and retries always keep their place.
   static const automaticLimit = 512;
   bool _reportedFull = false;
+  bool _hasRewinds = false;
   int _unsaved = 0;
   void _reportFull() {
     if (_reportedFull) return;
@@ -74,6 +76,14 @@ class ActivityMuteEdits extends ChangeNotifier {
   void recordMarks(List<ReadIntent> marks) => _marks(marks, false);
 
   void _marks(List<ReadIntent> marks, bool automatic) {
+    // With no pending writes or saved rewinds, an unchanged visit needs
+    // neither disk nor network. Otherwise SQLite decides in queue order.
+    if (_head != null &&
+        _pending.isEmpty &&
+        !_hasRewinds &&
+        marks.any((m) => m is ReadAfterRewind)) {
+      marks = marks.where((m) => m is! ReadAfterRewind).toList();
+    }
     if (marks.isEmpty) return;
     for (final mark in marks) {
       if (mark.type == ReadIntentType.carryState ||
@@ -156,6 +166,7 @@ class ActivityMuteEdits extends ChangeNotifier {
           restoring: true,
         );
         _head = restored.head;
+        _hasRewinds = restored.hasRewinds;
         cutoff = restored.cutoff;
         for (final key in keys) {
           await _prefs.remove(key);
@@ -176,6 +187,7 @@ class ActivityMuteEdits extends ChangeNotifier {
           restoring: false,
         );
         _head = result.head;
+        _hasRewinds = result.hasRewinds;
         if (result.full) _reportFull();
         if (change.remove.isNotEmpty || change.support == false) {
           _reportedFull = false;
@@ -197,22 +209,22 @@ class ActivityMuteEdits extends ChangeNotifier {
   Future<List<ReadIntent>> savedBatch() async {
     if (!await flush()) return const [];
     final batch = <ReadIntent>[];
-    final channels = <String>{};
-    final exclusive = <String>{};
+    final first = <String, ReadIntentType>{};
     for (final row in _head!) {
       if (row.pending) break;
       final edit = row.action;
-      // Forward reads commute. An unread or mute must wait for earlier
-      // outcomes in this channel and must itself settle before later reads.
-      final barrier =
-          edit.type == ReadIntentType.markUnread ||
-          edit.type == ReadIntentType.setState;
-      if (exclusive.contains(edit.channelId) ||
-          (barrier && channels.contains(edit.channelId))) {
+      final prior = first[edit.channelId];
+      // Reads move only forward and rewinds move only backward. Each
+      // direction commutes with itself, even on a partial retry. Never
+      // cross a direction change or a mute in the same channel.
+      if (prior != null &&
+          (prior == ReadIntentType.setState ||
+              edit.type == ReadIntentType.setState ||
+              (prior == ReadIntentType.markUnread) !=
+                  (edit.type == ReadIntentType.markUnread))) {
         break;
       }
-      channels.add(edit.channelId);
-      if (barrier) exclusive.add(edit.channelId);
+      first[edit.channelId] = edit.type;
       batch.add(edit);
     }
     _submitted = batch;

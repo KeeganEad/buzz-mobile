@@ -1,7 +1,9 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_rewinds.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'huddle_timeline.dart';
+import 'message_unread_visit.dart';
 import 'dart:async';
 
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -42,6 +44,7 @@ const readingDwell = Duration(milliseconds: 300);
 /// replies. [visible] is the messages readable for the whole dwell; see
 /// [isReadableRow]. [onCatchUp] gets the catch-up scope (the channel id or
 /// `thread:<root>`) whenever the view reaches it, even when already read.
+/// It returns true for the first catch-up of this visit.
 /// [bottom] is the newest message when its bottom edge is visible at the
 /// bottom of the list; otherwise null. Set [threadRootId] when reading a
 /// thread, and [isRootThread] when its head is the thread root rather than a
@@ -60,7 +63,7 @@ Map<String, int> readingMarks({
   bool isRootThread = true,
   bool flat = false,
   int? now,
-  void Function(String scope)? onCatchUp,
+  bool Function(String scope)? onCatchUp,
   void Function(List<ReadIntent>)? onRelayRead,
 }) {
   final marks = <String, int>{};
@@ -126,6 +129,7 @@ Map<String, int> readingMarks({
       now: now ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
       onCatchUp: onCatchUp,
       direct: direct,
+      readsOnOpen: threadRootId == null && (flat || isDm),
       forced: threadRootId == null && readState.isForcedUnread(channelId),
     );
     if (catchUp != null) marks[catchUp.key] = catchUp.value;
@@ -154,10 +158,15 @@ void Function(List<ReadIntent>)? relayReadRecorder(WidgetRef ref) =>
 /// active while they are current and in front, and while their own message
 /// actions sheet is open, so a mark unread made from that sheet holds; any
 /// other route over the page resets the guard.
-void Function(String scope) Function(Iterable<TimelineMessage> visible)
+bool Function(String scope) Function(Iterable<TimelineMessage> visible)
 useClearsCoveredUnread(WidgetRef ref, {required bool active}) {
   final previous = useRef<Set<String>>(const {});
-  if (!active) previous.value = const {};
+  final caughtUp = useRef<String?>(null);
+  final markedHere = useMarkedUnreadThisVisit(active);
+  if (!active) {
+    previous.value = const {};
+    caughtUp.value = null;
+  }
   return (visible) {
     final notifier = ref.read(readStateProvider.notifier);
     final ids = {for (final message in visible) message.id};
@@ -170,6 +179,9 @@ useClearsCoveredUnread(WidgetRef ref, {required bool active}) {
     return (scope) {
       notifier.clearCovered(scope: scope, onScreen: onScreen);
       inbox.clearScope(scope);
+      final first = caughtUp.value != scope;
+      caughtUp.value = scope;
+      return first && !markedHere();
     };
   };
 }
@@ -242,7 +254,8 @@ MapEntry<String, int>? _catchUpMark({
   required int now,
   required List<ReadIntent>? direct,
   required bool forced,
-  void Function(String scope)? onCatchUp,
+  required bool readsOnOpen,
+  bool Function(String scope)? onCatchUp,
 }) {
   // The channel frontier covers top-level messages only (NIP-RS Write
   // Discipline), so a flat timeline whose bottom is a reply reads up to the
@@ -263,10 +276,14 @@ MapEntry<String, int>? _catchUpMark({
   final reached = anchor.createdAt;
   final cut = reached < now ? reached : now;
   final key = threadRootId != null ? threadContextKey(threadRootId) : channelId;
-  onCatchUp?.call(key);
+  // A relay rewind survives restart while the local cursor never rewinds.
+  // Send once per visit even at an unchanged cursor. DMs and Solo already
+  // send their timeline anchor on open.
+  final firstVisit = onCatchUp?.call(key) ?? false;
   final covered = markerOf(key);
   final advances = covered == null || covered < cut;
-  if (direct != null && (advances || forced)) {
+  final checkRewind = firstVisit && !readsOnOpen;
+  if (direct != null && (advances || forced || checkRewind)) {
     final target = anchor.isSystem
         ? latestReadAnchor(
             loaded,
@@ -281,7 +298,9 @@ MapEntry<String, int>? _catchUpMark({
         : anchor;
     if (target != null) {
       direct.add(
-        ReadIntent.markThrough(channelId, target.id, rootId: threadRootId),
+        advances || forced
+            ? ReadIntent.markThrough(channelId, target.id, rootId: threadRootId)
+            : ReadAfterRewind(channelId, target.id, rootId: threadRootId),
       );
     }
   }

@@ -4585,6 +4585,9 @@ void main() {
     testWidgets(
       'Mark unread from the message sheet holds after it closes',
       (tester) async {
+        final sink = RecordedMarks();
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
         final readState = _SynchronousReadStateNotifier(
           const ReadStateState(
             isReady: true,
@@ -4597,6 +4600,7 @@ void main() {
         addTearDown(pane.dispose);
         await tester.pumpWidget(
           _buildTestable(
+            extraOverrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
             messages: [
               _textMsg(
                 id: threadIdRoot,
@@ -4630,6 +4634,7 @@ void main() {
             find.descendant(of: page, matching: findRichText(text)),
           );
           await tester.pumpAndSettle();
+          sink.marks.clear();
           await tester.tap(find.text('Mark unread'));
           await tester.pumpAndSettle();
           await tester.pump(const Duration(milliseconds: 300));
@@ -4637,6 +4642,35 @@ void main() {
 
         await markUnread(find.byType(ChannelDetailPage), 'Root');
         expect(readState.state.isForcedUnread('msg:$threadIdRoot'), isTrue);
+        expect(
+          sink.marks.single.toWire(),
+          const ReadIntent.markUnread(
+            _channelId,
+            messageId: threadIdRoot,
+          ).toWire(),
+        );
+
+        Future<void> revisit() async {
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+            await tester.pump();
+          }
+          await tester.pump(const Duration(milliseconds: 350));
+        }
+
+        await revisit();
+        expect(readState.state.isForcedUnread('msg:$threadIdRoot'), isFalse);
+        expect(
+          sink.marks.last.toWire(),
+          const ReadIntent.markThrough(_channelId, threadIdRoot).toWire(),
+        );
 
         await tester.tap(
           find.byKey(const ValueKey('thread-summary-$threadIdRoot')),
@@ -4644,6 +4678,23 @@ void main() {
         await tester.pumpAndSettle();
         await markUnread(find.byType(ThreadDetailPage), 'Answer');
         expect(readState.state.isForcedUnread('msg:$threadIdR1'), isTrue);
+        expect(
+          sink.marks.single.toWire(),
+          const ReadIntent.markUnread(
+            _channelId,
+            rootId: threadIdRoot,
+            messageId: threadIdR1,
+          ).toWire(),
+        );
+        await revisit();
+        expect(
+          sink.marks.last.toWire(),
+          const ReadIntent.markThrough(
+            _channelId,
+            threadIdR1,
+            rootId: threadIdRoot,
+          ).toWire(),
+        );
       },
       variant: TargetPlatformVariant({
         TargetPlatform.android,
@@ -4921,6 +4972,18 @@ void main() {
       // No dwell needed: opening the DM reads through its newest message,
       // replies included.
       expect(readState.markedContexts[_channelId], 1300);
+      await tester.pumpAndSettle();
+      await tester.longPress(findRichText('Second').first);
+      await tester.pumpAndSettle();
+      sink.marks.clear();
+      await tester.tap(find.text('Mark unread'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        sink.marks.single.toWire(),
+        ReadIntent.markUnread(_channelId, messageId: 'b' * 64).toWire(),
+      );
+      expect(readState.state.isForcedUnread('msg:${'b' * 64}'), isTrue);
     });
 
     testWidgets('opening a Solo chat reads the whole chat', (tester) async {

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_rewinds.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart'
     show outboxDirectoryLookupProvider;
 import 'package:sqlite3/sqlite3.dart';
@@ -1321,6 +1322,58 @@ void main() {
         );
       }
       expect(retry.hasWork, isFalse);
+    },
+  );
+
+  test(
+    'uncertain message unread retains its anchor before a later read',
+    () async {
+      const unread = ReadIntent.markUnread(
+        'room',
+        rootId: 'root',
+        messageId: 'first',
+      );
+      const later = ReadIntent.markThrough('room', 'last', rootId: 'root');
+      final writer = reopen();
+      const other = ReadIntent.markUnread('room', messageId: 'second');
+      writer.recordMarks([unread, other, later]);
+      writer.record('room', true);
+      final batch = await writer.savedBatch();
+      expect(batch.map((m) => m.toWire()), [unread.toWire(), other.toWire()]);
+      await writer.checkpointBatch(batch, [
+        IntentOutcome.unknown,
+        IntentOutcome.applied,
+      ]);
+
+      final retry = reopen();
+      final pending = await retry.savedBatch();
+      expect(pending.single.toWire(), unread.toWire());
+      await retry.checkpointBatch(pending, [IntentOutcome.applied]);
+      final read = await retry.savedBatch();
+      expect(read.single.toWire(), later.toWire());
+      await retry.checkpointBatch(read, [IntentOutcome.applied]);
+      expect(
+        (await retry.savedBatch()).single.toWire(),
+        const ReadIntent.setState('room', muted: true).toWire(),
+      );
+      final restored = reopen();
+      const precise = ReadIntent.markRead('room', 'second');
+      const caughtUp = ReadAfterRewind('room', 'last', rootId: 'root');
+      retry.recordMarks([precise]);
+      await retry.flush();
+      restored.recordAutomaticMarks([
+        const ReadAfterRewind('room', 'other', rootId: 'other'),
+        caughtUp,
+        caughtUp,
+        const ReadAfterRewind('room', 'last'),
+        const ReadAfterRewind('room', 'duplicate'),
+      ]);
+      final mute = await restored.savedBatch();
+      await restored.checkpointBatch(mute, [IntentOutcome.applied]);
+      expect((await restored.savedBatch()).map((m) => m.toWire()), [
+        precise.toWire(),
+        const ReadIntent.markThrough('room', 'last').toWire(),
+      ]);
     },
   );
 

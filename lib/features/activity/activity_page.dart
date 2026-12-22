@@ -715,6 +715,22 @@ class ActivityPage extends HookConsumerWidget {
       // Reconciliation compares the full conversation, even if a filter
       // exposed only an older message. Reopen only the visible IDs.
       final ids = groupedInboxItemIds(item).toSet();
+      if (BuzzV1ActivitySwitch.enabled) {
+        // Only visible events have anchors. A DM row can span several roots,
+        // and the relay orders arrivals independently of author timestamps.
+        final shown = {
+          for (final event in [item.item, ...item.groupItems]) event.id: event,
+        };
+        ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+          for (final event in shown.values)
+            if (event.channelId case final channel?)
+              ReadIntent.markUnread(
+                channel,
+                messageId: event.id,
+                rootId: threadReferenceOf(event.tags).rootId,
+              ),
+        ]);
+      }
       final full = allItems.firstWhere(
         (row) => row.groupItems.any((event) => ids.contains(event.id)),
         orElse: () => item,

@@ -19,6 +19,7 @@ import '../../shared/clipboard_utils.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
+import 'message_unread_visit.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/custom_emoji/custom_emoji_render.dart';
@@ -655,7 +656,12 @@ class _MarkReadUnreadTile extends ConsumerWidget {
   final TimelineMessage message;
   final String channelId;
 
-  const _MarkReadUnreadTile({required this.message, required this.channelId});
+  final ModalRoute<dynamic>? pageRoute;
+  const _MarkReadUnreadTile({
+    required this.message,
+    required this.channelId,
+    required this.pageRoute,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -674,18 +680,24 @@ class _MarkReadUnreadTile extends ConsumerWidget {
       onTap: () {
         if (!_selectMessageAction(context)) return;
         final notifier = ref.read(readStateProvider.notifier);
-        // The local message override must never rewind an entire relay scope.
-        if (unread && BuzzV1ActivitySwitch.enabled) {
+        final root = message.parentId == null
+            ? null
+            : message.rootId ?? message.parentId;
+        if (BuzzV1ActivitySwitch.enabled) {
           final viewer = ref.read(myPubkeyProvider);
-          if (viewer != null && isHighPriorityEvent(message.tags, viewer)) {
+          if (!unread) {
+            noteMessageUnread(pageRoute);
             ref.read(buzzV1ActivityProvider.notifier).recordMarks([
-              ReadIntent.markRead(
+              ReadIntent.markUnread(
                 channelId,
-                message.id,
-                rootId: message.parentId == null
-                    ? null
-                    : message.rootId ?? message.parentId,
+                messageId: message.id,
+                rootId: root,
               ),
+            ]);
+          } else if (viewer != null &&
+              isHighPriorityEvent(message.tags, viewer)) {
+            ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+              ReadIntent.markRead(channelId, message.id, rootId: root),
             ]);
           }
         }
@@ -699,10 +711,8 @@ class _MarkReadUnreadTile extends ConsumerWidget {
             explicit: true,
           );
         } else {
-          // Read markers are monotonic and cannot move backward, so mark
-          // unread forces this message unread on this device only (not
-          // synced, session-local). It ends when the message is read here
-          // or any device reads past it. The channel surfaces it as unread.
+          // Keep the session-local override for the legacy display. The relay
+          // can rewind from this message even though local markers cannot.
           final readerPubkey = ref.read(myPubkeyProvider);
           final channel = ref
               .read(channelsProvider.notifier)
@@ -710,9 +720,7 @@ class _MarkReadUnreadTile extends ConsumerWidget {
           notifier.markContextUnread(
             msgContextKey(message.id),
             channelId: channelId,
-            threadRootId: message.parentId == null
-                ? null
-                : message.rootId ?? message.parentId,
+            threadRootId: root,
             channelCatchUp:
                 readerPubkey != null &&
                 channel != null &&
@@ -810,7 +818,11 @@ class _MessageQuickActionsRow extends ConsumerWidget {
     final tiles = <Widget>[
       if (!ownMessage &&
           ref.watch(readStateProvider.select((state) => state.isReady)))
-        _MarkReadUnreadTile(message: message, channelId: channelId),
+        _MarkReadUnreadTile(
+          message: message,
+          channelId: channelId,
+          pageRoute: pageContext.mounted ? ModalRoute.of(pageContext) : null,
+        ),
       if (messages != null && startsThreads)
         _MessageQuickActionTile(
           icon: BuzzIcons.messageSquareReply,

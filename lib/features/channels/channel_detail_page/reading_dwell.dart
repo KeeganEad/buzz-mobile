@@ -5,7 +5,7 @@ extension _ReadingDwell on _MessageList {
     WidgetRef ref,
     List<TimelineMessage> visible,
     bool atBottom,
-    void Function(String scope) Function(Iterable<TimelineMessage>)
+    bool Function(String scope) Function(Iterable<TimelineMessage>)
     clearCovered,
   ) {
     final readState = ref.read(readStateProvider);

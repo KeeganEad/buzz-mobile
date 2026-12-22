@@ -671,9 +671,21 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     }
 
     final anchor = openAnchor();
+    // A message sheet covers this visit without starting a new one. Still
+    // defer newly loaded anchors until the conversation is visible again.
+    final sentOnOpen = useRef<(String, String)?>(null);
+    if (!openReadActive && !isMessageActionsSheetOpen(ModalRoute.of(context))) {
+      sentOnOpen.value = null;
+    }
     useEffect(() {
-      if (!readStateReady || !openReadActive || anchor == null) return null;
+      if (!readStateReady ||
+          !openReadActive ||
+          anchor == null ||
+          sentOnOpen.value == (channel.id, anchor)) {
+        return null;
+      }
       return deferReadStateUpdate(context, () {
+        sentOnOpen.value = (channel.id, anchor);
         ref.read(buzzV1ActivityProvider.notifier).recordAutomaticMarks([
           ReadIntent.markThrough(channel.id, anchor),
         ]);
