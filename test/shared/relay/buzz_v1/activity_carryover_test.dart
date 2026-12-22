@@ -1414,6 +1414,58 @@ void main() {
     expect((await full.firstSaved())?.channelId, backlog.last.channelId);
   });
 
+  test(
+    'offline repeated reads keep space and respect manual barriers',
+    () async {
+      final writer = reopen();
+      const read = ReadIntent.markThrough('channel', 'message');
+      const thread = ReadIntent.markThrough(
+        'channel',
+        'message',
+        rootId: 'root',
+      );
+      const other = ReadIntent.markThrough('other', 'message');
+      for (var i = 0; i < ActivityMuteEdits.automaticLimit; i++) {
+        writer.recordAutomaticMarks([read]);
+      }
+      writer.recordAutomaticMarks([other]);
+      await writer.firstSaved();
+      final next = reopen();
+      next.recordAutomaticMarks([other, other, thread, thread]);
+      next.recordMarks([thread, const ReadIntent.markUnread('channel')]);
+      next.recordAutomaticMarks([thread]);
+      next.record('channel', true);
+      next.recordAutomaticMarks([thread]);
+      final batch = await next.savedBatch();
+      expect(
+        batch.map((e) => e.toWire()),
+        [read, other, thread, thread].map((e) => e.toWire()),
+      );
+      await next.checkpointBatch(
+        batch,
+        List.filled(batch.length, IntentOutcome.unknown),
+      );
+      final retry = reopen();
+      for (final expected in [
+        batch,
+        [const ReadIntent.markUnread('channel')],
+        [thread],
+        [const ReadIntent.setState('channel', muted: true)],
+        [thread],
+      ]) {
+        final saved = await retry.savedBatch();
+        expect(saved.map((e) => e.toWire()), expected.map((e) => e.toWire()));
+        await retry.checkpointBatch(
+          saved,
+          List.filled(saved.length, IntentOutcome.applied),
+        );
+      }
+      expect(await retry.firstSaved(), isNull);
+      retry.recordAutomaticMarks([thread]);
+      expect((await retry.firstSaved())?.toWire(), thread.toWire());
+    },
+  );
+
   test('restart during backoff skips an acknowledged carry', () async {
     relay
       ..put(channelRow('general', at: 1, unread: true))

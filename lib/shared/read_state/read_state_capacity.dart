@@ -7,6 +7,22 @@ const readStateFullMessage =
 
 /// Timestamp reservation and the shared full-snapshot capacity check.
 extension ReadStateCapacity on ReadStateManager {
+  Map<String, int> _publishableLocalContexts() {
+    final horizon = _now() - readStateHorizonSeconds;
+    return {
+      for (final entry in _localContexts.entries)
+        if (entry.value >= horizon) entry.key: entry.value,
+    };
+  }
+
+  /// The read-position slot plan. Override groups travel in the unread
+  /// record instead ([_planUnread]).
+  List<Map<String, int>> _planSlots() => packReadStateContexts(
+    _publishableLocalContexts(),
+    clientId: _clientId,
+    previous: _placement,
+  );
+
   /// Reserves the next timestamp. `created_at` is uint32 on the wire, so a
   /// reservation past it fails rather than wrapping or reusing one.
   int _reserve() {

@@ -385,6 +385,62 @@ extension on _SyncFixture {
           expect(desktop.activeChannelOverrides, {channel});
         });
 
+        for (final (newer, failSave) in [
+          (false, false),
+          (true, false),
+          (false, true),
+        ]) {
+          test(
+            'relay reads retry offline clear across restart, newer mark: $newer, save failure: $failSave',
+            () async {
+              final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+              BuzzV1ActivitySwitch.debugEnabledOverride = true;
+              addTearDown(
+                () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+              );
+              final store = await recordJournalWrites();
+              final phone = await device('phone');
+              phone.markContextRead(channel, clock - 100);
+              marked = clock;
+              expect(phone.markChannelUnread(channel), isTrue);
+              await phone.flush();
+              relay.offline = true;
+              final offline = await device('phone');
+              store.fail = failSave;
+              clock += 10;
+              expect(
+                offline.clearChannelOverride(channel, reading: true),
+                isFalse,
+              );
+              expect(offline.activeChannelOverrides, {channel});
+              expect(offline.failedClears, isEmpty);
+              await pumpEventQueue();
+              if (failSave) {
+                expect(offline.failedClears, {channel});
+                expect(offline.syncError, isNotNull);
+                store.fail = false;
+                offline.clearChannelOverride(channel, reading: true);
+                await pumpEventQueue();
+              }
+              offline.dispose(flushPending: false);
+              await reopenPrefs();
+              relay.offline = false;
+              if (newer) {
+                final peer = await device('peer');
+                clock += 10;
+                expect(peer.markChannelUnread(channel), isTrue);
+                await peer.flush();
+              }
+              final rebuilt = await device('phone');
+              if (newer) {
+                expect(rebuilt.activeChannelOverrides, {channel});
+              } else {
+                await expectCleared(rebuilt);
+              }
+            },
+          );
+        }
+
         test('is dropped with its manager', () async {
           final phone = await refused();
           phone.dispose(flushPending: false);

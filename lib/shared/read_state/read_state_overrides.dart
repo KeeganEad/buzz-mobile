@@ -90,7 +90,32 @@ extension ReadStateOverrides on ReadStateManager {
     final complete = _hasFullState;
     final register = _overrides[channelId];
     if (register == null || !_isLive(channelId, register)) return null;
-    if (reading && !complete) _refusedReadingClears[channelId] = register;
+    if (reading && !complete) {
+      final previous = _refusedReadingClears[channelId];
+      _refusedReadingClears[channelId] = register;
+      if (BuzzV1ActivitySwitch.enabled &&
+          _remoteEnabled &&
+          !_remoteUnsupported &&
+          _ownsJournal) {
+        // The override stays visible until a complete snapshot confirms it.
+        // Only ask for another attempt if saving the retry actually fails.
+        if (previous != register) {
+          unawaited(
+            _persistLocalState().catchError((Object error) {
+              if (_disposed ||
+                  !_ownsJournal ||
+                  _refusedReadingClears[channelId] != register) {
+                return;
+              }
+              _refusedReadingClears.remove(channelId);
+              _failedClears.add(channelId);
+              _onChanged();
+            }),
+          );
+        }
+        return false;
+      }
+    }
     // An incomplete view refuses the clear, visibly.
     final stamp = complete ? _allocateStamp(register) : null;
     if (stamp != null) {

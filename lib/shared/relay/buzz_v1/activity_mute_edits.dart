@@ -87,9 +87,28 @@ class ActivityMuteEdits extends ChangeNotifier {
     if (automatic) {
       if (_reportedFull) return;
       final room = automaticLimit - _unsaved;
-      if (marks.length > room) _reportFull();
-      if (room <= 0) return;
-      marks = marks.take(room).toList();
+      // Collapse before admission too, while the writer is blocked on disk.
+      final tail = _pending.lastOrNull;
+      var previous = tail != null && tail.automatic ? tail.append.last : null;
+      final kept = <ReadIntent>[];
+      for (final mark in marks) {
+        if (previous != null &&
+            mark.type != ReadIntentType.markUnread &&
+            mark.type == previous.type &&
+            mark.channelId == previous.channelId &&
+            mark.rootId == previous.rootId &&
+            mark.messageId == previous.messageId) {
+          continue;
+        }
+        if (kept.length >= room) {
+          _reportFull();
+          break;
+        }
+        kept.add(mark);
+        previous = mark;
+      }
+      if (kept.isEmpty) return;
+      marks = kept;
     }
     _enqueue(append: List.of(marks), automatic: automatic);
   }
