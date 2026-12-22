@@ -95,7 +95,7 @@ class _MessageList extends HookConsumerWidget {
     final slotIndexById = useMemoized(
       () => <String, int>{
         for (var i = 0; i < displayEntries.length; i++)
-          displayEntries[i].first.message.id: i,
+          for (final entry in displayEntries[i]) entry.message.id: i,
       },
       [displayEntries],
     );
@@ -143,13 +143,8 @@ class _MessageList extends HookConsumerWidget {
     final latestEntryId = entries.isEmpty ? null : entries.last.message.id;
     final previousLatestEntryId = useRef<String?>(null);
     final observedLocalSendIds = useRef(localSendAnimations.keys.toSet());
-    final (
-      didJump: didJumpToInitialMessage,
-      anchor: initialMessageAnchor,
-      placement: initialMessagePlacement,
-    ) = _useInitialMessageRefs(
-      messageTarget,
-    );
+    final (didJump: didJumpToInitialMessage, pinned: initialMessagePinned) =
+        _useInitialMessageRefs(messageTarget);
     final isUnreadNavigationDismissed = useState(false);
     final detachedWhileUnreadShown = useRef(false);
     final oldestUnreadMessageId = useState<String?>(null);
@@ -316,13 +311,8 @@ class _MessageList extends HookConsumerWidget {
         oldestUnreadMessageId.value != null;
 
     int? reversedIndexOf(String? messageId) {
-      if (messageId == null) return null;
-      final chronologicalIndex = displayEntries.indexWhere(
-        (group) => group.any((entry) => entry.message.id == messageId),
-      );
-      return chronologicalIndex < 0
-          ? null
-          : displayEntries.length - 1 - chronologicalIndex;
+      final slot = slotIndexById[messageId];
+      return slot == null ? null : displayEntries.length - 1 - slot;
     }
 
     double latestAlignment({double? inset}) {
@@ -449,7 +439,7 @@ class _MessageList extends HookConsumerWidget {
 
     void releaseInitialMessage() {
       didJumpToInitialMessage.value = true;
-      initialMessageAnchor.value = null;
+      initialMessagePinned.value = false;
       markTargetPlaced();
     }
 
@@ -515,17 +505,24 @@ class _MessageList extends HookConsumerWidget {
       Iterable<ItemPosition> positions, {
       double? viewportDimension,
     }) {
+      final bottom = latestAlignment();
       final latestIsVisible = positions.any(
         (position) =>
             position.index == 0 &&
             position.itemLeadingEdge < 1 &&
-            position.itemTrailingEdge > latestAlignment(),
+            position.itemTrailingEdge > bottom,
       );
       final viewportHeight = viewportDimension ?? timelineViewportHeight.value;
       final visiblePageHeight = max(
         0.0,
         viewportHeight - headerHeight.value - timelineBottomInset(),
       );
+      final top = 1 - headerHeight.value / viewportHeight;
+      if (initialMessageId != null &&
+          hasUnseenLatestEntry.value &&
+          _allRowsVisible(positions, displayEntries.length, bottom, top)) {
+        hasUnseenLatestEntry.value = false;
+      }
       final hidesJumpToLatest = shouldHideChannelJumpToLatest(
         isAtLatest: latestIsAtBoundary(),
         followsLatest: followsLatest.value,
@@ -796,8 +793,7 @@ class _MessageList extends HookConsumerWidget {
       opensThread: initialThreadRootId != null,
       controller: itemScrollController,
       didJump: didJumpToInitialMessage,
-      anchor: initialMessageAnchor,
-      placement: initialMessagePlacement,
+      pinned: initialMessagePinned,
       onPlaced: () {
         followsLatest.value = hasUserScrolled.value = isAtLatest.value = false;
         markTargetPlaced();
@@ -919,7 +915,7 @@ class _MessageList extends HookConsumerWidget {
             if (notification is! ScrollNotification) return false;
             // Accessibility reveals move the list without a drag.
             if (notification is ScrollUpdateNotification) {
-              initialMessageAnchor.value = null;
+              initialMessagePinned.value = false;
             }
             dateScrollActivity.onNotification(notification);
             timelineViewportHeight.value =
@@ -965,6 +961,7 @@ class _MessageList extends HookConsumerWidget {
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),
                 physics: landing.physics,
+                anchorIndex: landing.anchorIndex,
                 // Rows are keyed by message id; no id can equal the loader's key.
                 itemKeyBuilder: (index) {
                   final chron = displayEntries.length - 1 - index;
@@ -978,12 +975,13 @@ class _MessageList extends HookConsumerWidget {
                   if (key == const ValueKey<int>(0)) {
                     return hasEndSlot ? displayEntries.length : null;
                   }
-                  final chron = key is ValueKey<String>
-                      ? slotIndexById[key.value]
+                  if (key is! ValueKey<String>) return null;
+                  final i = slotIndexById[key.value];
+                  if (i == null) return null;
+                  final first = displayEntries[i].first.message.id;
+                  return first == key.value
+                      ? displayEntries.length - 1 - i
                       : null;
-                  return chron == null
-                      ? null
-                      : displayEntries.length - 1 - chron;
                 },
                 itemScrollController: itemScrollController,
                 itemPositionsListener: itemPositionsListener,

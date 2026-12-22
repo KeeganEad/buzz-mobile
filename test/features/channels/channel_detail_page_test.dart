@@ -13532,6 +13532,70 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    for (final short in [false, true]) {
+      testWidgets('live insert keeps linked row still (short: $short)', (
+        tester,
+      ) async {
+        final messages = [
+          for (var i = 0; i < (short ? 3 : 40); i++)
+            _textMsg(
+              id: 'msg$i',
+              pubkey: i.isEven ? 'alice' : 'bob',
+              content: !short && i == 15
+                  ? List.filled(14, 'A long answer line.').join('\n\n')
+                  : 'Message $i',
+              createdAt: 1000 + i,
+            ),
+        ];
+        final notifier = _FakeMessagesNotifier(messages);
+        final index = short ? 0 : 15;
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: messages,
+            messagesNotifier: notifier,
+            initialMessageId: 'msg$index',
+          ),
+        );
+        await tester.pumpAndSettle();
+        final row = historyRow(index);
+        final top = tester.getTopLeft(row).dy;
+        notifier.setMessages([
+          ...messages,
+          _textMsg(
+            id: 'arrival',
+            pubkey: 'bob',
+            content: 'Incoming',
+            createdAt: 1100,
+          ),
+        ]);
+        for (var frame = 0; frame < 8; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(
+            tester.getTopLeft(row).dy,
+            closeTo(top, 0.5),
+            reason: 'frame $frame',
+          );
+        }
+        await tester.pumpAndSettle();
+        if (short) {
+          expect(
+            tester.getRect(find.text('Incoming')).bottom,
+            lessThan(
+              tester
+                  .getTopLeft(
+                    find.byKey(const ValueKey('channel-composer-dock')),
+                  )
+                  .dy,
+            ),
+          );
+          expect(
+            find.byKey(const ValueKey('channel-jump-to-latest')),
+            findsNothing,
+          );
+        }
+      });
+    }
+
     testWidgets('a linked message that arrives as the newest lands in view', (
       tester,
     ) async {

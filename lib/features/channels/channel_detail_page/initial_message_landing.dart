@@ -3,21 +3,18 @@ part of '../channel_detail_page.dart';
 /// Space kept between the header and a landed-on message's top.
 const _landingTopMargin = Grid.xs;
 
-/// Whether the page has jumped to its initial message, the index it last
-/// placed it at (releasing also ends a pending jump), and a count that
-/// supersedes pending placements. A new [messageTarget] resets all three.
-({ObjectRef<bool> didJump, ObjectRef<int?> anchor, ObjectRef<int> placement})
-_useInitialMessageRefs(Object? messageTarget) {
+/// A new navigation can jump once. Scrolling cancels pending placement
+/// and releases the pin until the next navigation.
+({ObjectRef<bool> didJump, ObjectRef<bool> pinned}) _useInitialMessageRefs(
+  Object? messageTarget,
+) {
   final didJump = useRef(false);
-  final anchor = useRef<int?>(null);
-  final placement = useRef(0);
+  final pinned = useRef(false);
   useEffect(() {
-    didJump.value = false;
-    anchor.value = null;
-    placement.value++;
+    didJump.value = pinned.value = false;
     return null;
   }, [messageTarget]);
-  return (didJump: didJump, anchor: anchor, placement: placement);
+  return (didJump: didJump, pinned: pinned);
 }
 
 /// Lands the page on its initial message, with its top just under the
@@ -28,9 +25,8 @@ _useInitialMessageRefs(Object? messageTarget) {
 /// needs no measuring. Near the newest end the list stops at its end, leaving
 /// the message above the composer. The list keeps a slot before the oldest
 /// message even when no loader is showing, so the anchor cannot disappear.
-/// Pages and live posts move the target's
-/// [index], so it is re-placed until [anchor] is released. [onPlaced] runs
-/// with each placement.
+/// Decided: even short channels may shift to show the link below the header.
+/// Resolve the neighboring index by message ID before each layout until scroll.
 _Landing _useInitialMessageLanding(
   BuildContext context, {
   required Object? target,
@@ -39,8 +35,7 @@ _Landing _useInitialMessageLanding(
   required bool opensThread,
   required ItemScrollController controller,
   required ObjectRef<bool> didJump,
-  required ObjectRef<int?> anchor,
-  required ObjectRef<int> placement,
+  required ObjectRef<bool> pinned,
   required VoidCallback onPlaced,
   required double Function() headerHeight,
   required bool headerYielded,
@@ -51,21 +46,16 @@ _Landing _useInitialMessageLanding(
   double landingOffset() => top() + _landingTopMargin;
   final landed = useState<Object?>(null);
   final offset = useRef<double? Function()>(() => null)
-    ..value = () => anchor.value == null ? null : landingOffset();
+    ..value = () => pinned.value ? landingOffset() : null;
   final physics = useMemoized(() => _LandingPhysics(offset));
   useEffect(() {
-    final placed = anchor.value;
-    if (opensThread ||
-        index == null ||
-        (didJump.value && (placed == null || placed == index))) {
-      return null;
-    }
-    final generation = ++placement.value;
+    if (opensThread || index == null || didJump.value) return null;
+    var cancelled = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (generation != placement.value ||
+      if (cancelled ||
           !context.mounted ||
           !controller.isAttached ||
-          (didJump.value && anchor.value == null)) {
+          didJump.value) {
         return;
       }
       didJump.value = true;
@@ -78,12 +68,12 @@ _Landing _useInitialMessageLanding(
         alignment: 1,
         pixelOffset: landingOffset(),
       );
-      anchor.value = index;
+      pinned.value = true;
       onPlaced();
       landed.value = target;
     });
-    return null;
-  }, [target, index]);
+    return () => cancelled = true;
+  }, [target, index, opensThread]);
   final highlight = useLandingHighlight(
     context,
     messageId,
@@ -93,6 +83,7 @@ _Landing _useInitialMessageLanding(
     highlightedMessageId: highlight.messageId,
     tint: highlight.tint,
     physics: physics,
+    anchorIndex: () => pinned.value && index != null ? index + 1 : null,
   );
 }
 
@@ -101,6 +92,7 @@ typedef _Landing = ({
   String? highlightedMessageId,
   Animation<Decoration> tint,
   ScrollPhysics physics,
+  int? Function() anchorIndex,
 });
 
 /// Keep the target below the header from the first layout until a scroll.
@@ -135,4 +127,24 @@ class _LandingPhysics extends ScrollPhysics {
       velocity: velocity,
     );
   }
+}
+
+/// A linked short history can sit above the composer with space to spare.
+/// Count only message rows, excluding the older-history slot.
+bool _allRowsVisible(
+  Iterable<ItemPosition> positions,
+  int count,
+  double bottom,
+  double top,
+) {
+  if (positions.length < count) return false;
+  return positions
+          .where(
+            (row) =>
+                row.index < count &&
+                row.itemLeadingEdge >= bottom - 0.01 &&
+                row.itemTrailingEdge <= top + 0.01,
+          )
+          .length ==
+      count;
 }

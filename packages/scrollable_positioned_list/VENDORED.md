@@ -19,6 +19,9 @@ BSD-3-Clause license in `LICENSE`).
    regular viewport includes the anchor in accessibility reveals, so
    item position reporting skips its own copy of that adjustment.
 
+3. **Held jumps**. The optional `anchorIndex` callback lets the caller
+   update a jump target by identity before layout without resetting pixels.
+
 Upstream's default 2-viewport cache extent and `_startScroll` fade behavior are
 kept unchanged. Smaller cache extents and clamped fade legs were intentionally
 not retained here: clamping both fade legs can produce zero-travel no-op jumps

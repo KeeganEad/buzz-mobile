@@ -59,6 +59,7 @@ class ScrollablePositionedList extends StatefulWidget {
     this.minCacheExtent,
     this.itemKeyBuilder,
     this.findItemIndex,
+    this.anchorIndex,
   })  : assert(itemCount != null),
         assert(itemBuilder != null),
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
@@ -94,6 +95,7 @@ class ScrollablePositionedList extends StatefulWidget {
         assert(separatorBuilder != null),
         itemKeyBuilder = null,
         findItemIndex = null,
+        anchorIndex = null,
         itemPositionsNotifier = itemPositionsListener as ItemPositionsNotifier?,
         scrollOffsetNotifier = scrollOffsetListener as ScrollOffsetNotifier?,
         super(key: key);
@@ -104,6 +106,11 @@ class ScrollablePositionedList extends StatefulWidget {
 
   /// Current index of the item [itemKeyBuilder] gave this key, or null.
   final int? Function(Key key)? findItemIndex;
+
+  /// The current index of a held jump target, or null after release.
+  /// Updating the center before layout preserves the scroll pixels when
+  /// items are inserted or removed ahead of it.
+  final int? Function()? anchorIndex;
 
   /// Number of items the [itemBuilder] can produce.
   final int itemCount;
@@ -392,6 +399,8 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
   @override
   void didUpdateWidget(ScrollablePositionedList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final anchor = widget.anchorIndex?.call();
+    if (anchor != null && !_isTransitioning) primary.target = anchor;
     if (oldWidget.itemScrollController?._scrollableListState == this) {
       oldWidget.itemScrollController?._detach();
     }
