@@ -1,3 +1,5 @@
+import '../../shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
 import '../../shared/widgets/buzz_switch.dart';
 import '../../shared/extensions/extension_registry.dart';
 import '../../shared/extensions/extension_visibility.dart';
@@ -188,7 +190,7 @@ class SettingsPage extends HookConsumerWidget {
     final sections = groups.expand((group) => group);
     Widget detail(String name, Widget section) => Builder(
       builder: (detailContext) => FrostedScaffold(
-        useUtilitySurfaceTheme: true,
+        useUtilitySurfaceTheme: !expressiveToolbar,
         appBar: FrostedAppBar(
           nativeTitle: name,
           title: Text(name),
@@ -244,7 +246,9 @@ class SettingsPage extends HookConsumerWidget {
 
     // Keep feedback local even while Home is mounted during the transition.
     return Theme(
-      data: utilitySurfaceThemeData(Theme.of(context)),
+      data: expressiveToolbar
+          ? Theme.of(context)
+          : utilitySurfaceThemeData(Theme.of(context)),
       child: ScaffoldMessenger(
         child: AdaptiveConversationDestination(
           preferredListWidth: avatarFirst ? 375 : null,
@@ -257,7 +261,7 @@ class SettingsPage extends HookConsumerWidget {
           child: ScaffoldMessenger(
             key: listMessenger,
             child: FrostedScaffold(
-              useUtilitySurfaceTheme: true,
+              useUtilitySurfaceTheme: !expressiveToolbar,
               appBar: FrostedAppBar(
                 useNativeNavigation: !portrait,
                 alignWithStatusRegion: portrait,

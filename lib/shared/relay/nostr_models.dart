@@ -34,6 +34,7 @@ abstract final class EventKind {
   static const typingIndicator = 20002;
   static const auth = 22242;
   static const agentObserverFrame = 24200;
+  static const readStateSignal = 24260;
   static const huddleReaction = 24810;
   static const readState = 30078;
   static const eventReminder = 30300;

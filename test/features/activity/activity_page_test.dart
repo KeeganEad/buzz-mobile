@@ -334,7 +334,7 @@ void main() {
           tags: thread ? testThreadReply.tags : const [],
           category: kind == 'mention' ? 'mention' : 'channel',
         );
-        final key = kind == 'channel' ? chat.id : msgContextKey(message.id);
+        final key = msgContextKey(message.id);
         final manual = Provider<List<Channel>>(
           (ref) =>
               ref
@@ -351,7 +351,21 @@ void main() {
             readContexts: {chat.id: now},
             feed: HomeFeedResponse(
               mentions: [if (kind == 'mention') message],
-              activity: [if (kind == 'channel') message],
+              activity: [
+                if (kind == 'channel') message,
+                if (dm || thread)
+                  FeedItem(
+                    id: 'd' * 64,
+                    kind: 9,
+                    pubkey: message.pubkey,
+                    content: 'Earlier in the conversation',
+                    createdAt: now - 60,
+                    channelId: chat.id,
+                    channelName: chat.name,
+                    tags: message.tags,
+                    category: 'mention',
+                  ),
+              ],
               needsAction: [],
               agentActivity: [],
             ),
@@ -370,6 +384,7 @@ void main() {
         await tester.pumpAndSettle();
         final row = find.byKey(ValueKey('inbox-row-${message.id}'));
         expect(_unreadRow(message.id), findsOneWidget);
+        expect(find.byKey(ValueKey('inbox-row-${'d' * 64}')), findsNothing);
         expect(
           find.descendant(of: row, matching: find.byType(AvatarImage)),
           findsOneWidget,
@@ -393,6 +408,7 @@ void main() {
         expect(find.text('Today'), findsOneWidget);
         expect(_unreadRow(message.id), findsNothing);
         expect(row, findsOneWidget);
+        expect(find.byKey(ValueKey('inbox-row-${'d' * 64}')), findsNothing);
         await tester.drag(row, const Offset(-600, 0));
         await tester.pumpAndSettle();
         expect(scope.read(readStateProvider).forcedUnreadContexts, {
@@ -438,7 +454,21 @@ void main() {
       final scope = ProviderScope.containerOf(
         tester.element(find.byType(ActivityPage)),
       );
-      await tester.drag(_unreadRow(testMention.id), const Offset(-600, 0));
+      expect(_unreadRow(testMention.id), findsNothing);
+      await tester.tap(find.widgetWithText(ListTile, chat.name));
+      await tester.pumpAndSettle();
+      final page = tester.widget<ChannelDetailPage>(
+        find.byType(ChannelDetailPage),
+      );
+      expect(page.channel.id, chat.id);
+      expect(page.initialMessageId, isNull);
+      expect(page.initialThreadRootId, isNull);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.widgetWithText(ListTile, chat.name),
+        const Offset(-600, 0),
+      );
       await tester.pumpAndSettle();
       expect(_unreadRow(testMention.id), findsNothing);
       scope
@@ -543,7 +573,10 @@ void main() {
         }
         final reads =
             scope.read(readStateProvider.notifier) as _FakeReadStateNotifier;
-        reads.markContextUnread(chat.id, channelId: chat.id);
+        reads.markContextUnread(
+          msgContextKey(offline ? original.id : newer),
+          channelId: chat.id,
+        );
         await tester.pumpAndSettle();
         Finder row(String id) => find.byKey(ValueKey('inbox-row-$id'));
         if (offline) {
@@ -614,7 +647,7 @@ void main() {
               : [],
         );
         final id = 'a' * 64;
-        final key = local ? msgContextKey(id) : chat.id;
+        final key = msgContextKey(id);
         final type = ValueNotifier(InboxFilter.drafts);
         addTearDown(type.dispose);
         var blocked = true;
@@ -746,7 +779,7 @@ void main() {
           key: chat.id,
         });
         expect(reads.lastRoot, local ? threadIdRoot1 : null);
-        expect(reads.lastCatchUp, isFalse);
+        expect(reads.lastCatchUp, !local);
         expect(row, findsOneWidget);
         await tester.tap(row);
         await tester.pumpAndSettle();
@@ -789,12 +822,11 @@ void main() {
         }
         reads.markContextUnread(msgContextKey('other'), channelId: chat.id);
         await tester.pumpAndSettle();
-        await tester.drag(
-          local ? row : find.widgetWithText(ListTile, chat.name),
-          const Offset(-600, 0),
-        );
+        await tester.drag(row, const Offset(-600, 0));
         await tester.pumpAndSettle();
-        expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+        expect(scope.read(readStateProvider).forcedUnreadContexts, {
+          msgContextKey('other'): chat.id,
+        });
       },
     );
   }
@@ -1144,25 +1176,74 @@ void main() {
     expect(position().pixels, position().minScrollExtent);
   });
 
-  testWidgets('with no rows, Activity offers Retry when a source failed', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      await buildTestable(
-        feed: HomeFeedResponse(
-          mentions: const [],
-          needsAction: const [],
-          activity: const [],
-          agentActivity: const [],
-          complete: false,
+  testWidgets(
+    'Retry survives independent saved marks and an unavailable preview',
+    (tester) async {
+      final sender = ValueNotifier('Anyone');
+      addTearDown(sender.dispose);
+      await tester.pumpWidget(
+        await buildTestable(
+          senderFilter: sender,
+          manualChannels: Provider<List<Channel>>((_) => const []),
+          feed: HomeFeedResponse(
+            mentions: const [],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+            complete: false,
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    expect(find.text('No activity yet'), findsNothing);
-    expect(find.text('Retry'), findsOneWidget);
-  });
+      expect(find.text('No activity yet'), findsNothing);
+      expect(find.text('Retry'), findsOneWidget);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+      );
+      final reads = scope.read(readStateProvider.notifier);
+      for (final id in ['a' * 64, 'b' * 64]) {
+        scope
+            .read(markedMessagesProvider.notifier)
+            .remember(
+              FeedItem(
+                id: id,
+                kind: 9,
+                pubkey: 'bob_pk',
+                content: 'Saved ${id[0]}',
+                createdAt: now,
+                channelId: 'ch1',
+                channelName: 'general',
+                tags: const [],
+                category: 'channel',
+              ),
+            );
+        reads.markContextUnread(msgContextKey(id), channelId: 'ch1');
+      }
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Saved a'), findsOneWidget);
+      expect(find.textContaining('Saved b'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      sender.value = 'People';
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Saved b'), findsOneWidget);
+      expect(scope.exists(channelMembersProvider('ch1')), isFalse);
+      sender.value = 'Anyone';
+      await tester.pumpAndSettle();
+      scope.read(soloPreviewInvalidationsProvider.notifier).add(['a' * 64]);
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.textContaining('Message preview unavailable'),
+        const Offset(-600, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(scope.read(readStateProvider).forcedUnreadContexts, {
+        msgContextKey('b' * 64): 'ch1',
+      });
+      expect(find.textContaining('Saved b'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+    },
+  );
 
   testWidgets('shows error view with retry button', (tester) async {
     await tester.pumpWidget(
@@ -1174,13 +1255,34 @@ void main() {
     expect(find.text('Retry'), findsOneWidget);
   });
 
-  testWidgets('activity popovers use fixed-layout scale and opacity motion', (
+  final phones = TargetPlatformVariant({
+    TargetPlatform.iOS,
+    TargetPlatform.android,
+  });
+  testWidgets('activity popovers use the platform menu and motion', (
     tester,
   ) async {
     await tester.pumpWidget(await buildTestable());
     await tester.pumpAndSettle();
 
     final filterTrigger = find.byKey(const ValueKey('activity-sender-menu'));
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      final menu = tester.widget<IosMessageCreateButton>(filterTrigger);
+      expect(menu.label, 'Anyone');
+      expect(menu.actions.map((action) => action.label), [
+        'Anyone',
+        'People',
+        'Agents',
+      ]);
+      expect(menu.selectedIndex, 0);
+      menu.actions.last.onPressed!();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<IosMessageCreateButton>(filterTrigger).label,
+        'Agents',
+      );
+      return;
+    }
     expect(
       tester.getSize(filterTrigger).height,
       greaterThanOrEqualTo(Grid.xl),
@@ -1225,9 +1327,9 @@ void main() {
 
     final material = tester.widget<Material>(surface);
     final shape = material.shape! as RoundedRectangleBorder;
-    expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-    expect(shape.side.color, tester.element(surface).buzz.borderStandard);
-    expect(material.elevation, appPopoverElevation);
+    expect(shape.borderRadius, BorderRadius.circular(24));
+    expect(shape.side, BorderSide.none);
+    expect(material.elevation, 3);
     expect(
       material.shadowColor,
       appPopoverShadowColor(tester.element(surface)),
@@ -1271,7 +1373,7 @@ void main() {
       find.descendant(of: surface, matching: find.text('Anyone')),
     );
     await tester.pumpAndSettle();
-  });
+  }, variant: phones);
 
   testWidgets('rows lead with sender, contextual label, and preview', (
     tester,
@@ -1838,6 +1940,12 @@ void main() {
 
     await tester.pumpWidget(
       await buildTestable(
+        manualChannels: Provider<List<Channel>>(
+          (ref) => ref.watch(readStateProvider).isForcedUnread('ch1')
+              ? [testChannels.first]
+              : [],
+        ),
+        forced: const {'ch1': 'ch1'},
         feed: HomeFeedResponse(
           mentions: [
             event('b1', 'bot_pk', 'bot reports', 300),
@@ -1856,6 +1964,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.drag(
+      find.widgetWithText(ListTile, 'general'),
+      const Offset(-600, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'general'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('activity-sender-menu')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Agents').last);
@@ -2103,6 +2217,8 @@ void main() {
     await tester.pumpWidget(
       await buildTestable(
         sortOrder: view,
+        tab: true,
+        segments: const SizedBox(height: 48),
         // ch1 fully read; ch2 (thread) unread.
         readContexts: {'ch1': now},
       ),
@@ -2137,13 +2253,93 @@ void main() {
     final time = find.byKey(const ValueKey('activity-timestamp-a1'));
     expect(tester.getCenter(dot).dy, closeTo(tester.getCenter(time).dy, .1));
     expect(tester.getRect(dot).left, greaterThan(tester.getRect(time).right));
-    await tester.drag(
-      find.byKey(const ValueKey('inbox-row-a1')),
-      const Offset(-500, 0),
-    );
+    final nextRow = find.byKey(const ValueKey('inbox-row-a1'));
+    final top = tester.getTopLeft(nextRow).dy;
+    final agentRow = find.byKey(const ValueKey('inbox-row-ag1'));
+    await tester.drag(agentRow, const Offset(-150, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(_unreadRow('ag1'), findsOneWidget);
+    // Grab the next row during the return spring and hold it until the
+    // first release would have finished. Its cleanup must not end this drag.
+    final second = await tester.startGesture(tester.getCenter(nextRow));
+    await second.moveBy(const Offset(-150, 0));
     await tester.pumpAndSettle();
+    expect(dot, findsOneWidget);
+    await second.up();
+    await tester.pumpAndSettle();
+    expect(_unreadRow('ag1'), findsOneWidget);
     expect(dot, findsNothing);
     expect(time, findsOneWidget);
+
+    // Let a full return spring run. The next row must never jump.
+    await tester.drag(agentRow, const Offset(-150, 0));
+    for (var frame = 0; frame < 40; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getTopLeft(nextRow).dy, closeTo(top, .1));
+    }
+    await tester.pumpAndSettle();
+    expect(_unreadRow('ag1'), findsNothing);
+
+    // Reopening the older row would put it above the newer row in
+    // Unread first. Keep the newer row mounted under the second finger.
+    view.value = ActivitySort.unreadFirst;
+    await tester.pumpAndSettle();
+    await tester.drag(nextRow, const Offset(-150, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    final acrossSections = await tester.startGesture(
+      tester.getCenter(agentRow),
+    );
+    await acrossSections.moveBy(const Offset(-150, 0));
+    await tester.pumpAndSettle();
+    await acrossSections.up();
+    await tester.pumpAndSettle();
+    expect(_unreadRow('a1'), findsOneWidget);
+    expect(_unreadRow('ag1'), findsOneWidget);
+    expect(
+      tester.getTopLeft(agentRow).dy,
+      lessThan(tester.getTopLeft(nextRow).dy),
+    );
+
+    // Touch the second unread row late in the collapse. Cross drag slop
+    // on either side of the time the first gap would otherwise close.
+    for (final (delay, cancel) in [
+      (Duration.zero, false),
+      (const Duration(milliseconds: 300), false),
+      (const Duration(milliseconds: 300), true),
+    ]) {
+      final start = tester.getTopLeft(nextRow).dy;
+      final height = tester.getSize(agentRow).height;
+      await tester.drag(agentRow, const Offset(-150, 0));
+      for (var frame = 0; frame < 60; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (start - tester.getTopLeft(nextRow).dy > height * .8) break;
+      }
+      final heldY = tester.getTopLeft(nextRow).dy;
+      expect(start - heldY, inExclusiveRange(height * .8, height));
+      final lower = await tester.startGesture(tester.getCenter(nextRow));
+      await tester.pump(delay);
+      expect(tester.getTopLeft(nextRow).dy, closeTo(heldY, .1));
+      if (cancel) {
+        await lower.cancel();
+      } else {
+        await lower.moveBy(const Offset(-150, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(nextRow).dy, closeTo(heldY, .1));
+        await lower.up();
+      }
+      await tester.pumpAndSettle();
+      expect(_unreadRow('ag1'), findsNothing);
+      expect(_unreadRow('a1'), cancel ? findsOneWidget : findsNothing);
+
+      for (final row in [agentRow, if (!cancel) nextRow]) {
+        await tester.drag(row, const Offset(-150, 0));
+        await tester.pumpAndSettle();
+      }
+      expect(_unreadRow('ag1'), findsOneWidget);
+      expect(_unreadRow('a1'), findsOneWidget);
+    }
   });
 
   testWidgets(
@@ -2920,15 +3116,80 @@ void main() {
     expect(find.text('Remind me'), findsNothing);
   });
 
+  testWidgets('Android All Activity reveals a read action inside the segment', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      await buildTestable(
+        tab: true,
+        segments: const SizedBox(key: Key('android-activity-tabs'), height: 48),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+              .getTopLeft(find.byKey(const ValueKey('activity-section-Unread')))
+              .dy -
+          tester
+              .getBottomLeft(find.byKey(const Key('android-activity-tabs')))
+              .dy,
+      24,
+    );
+    final row = find.byKey(const ValueKey('inbox-row-m1'));
+    final swipe = find.ancestor(of: row, matching: find.byType(InboxReadSwipe));
+    final widget = tester.widget<InboxReadSwipe>(swipe);
+    expect(widget.segmentRadius, isNotNull);
+    expect(widget.segmentColor, Colors.white);
+    final badge = tester.widget<Container>(
+      find.byKey(const ValueKey('activity-badge-m1')),
+    );
+    expect(
+      (badge.decoration! as ShapeDecoration).color,
+      const Color(0xfff5f5f6),
+    );
+    final avatar = tester.widget<CircleAvatar>(
+      find.descendant(of: row, matching: find.byType(CircleAvatar)).first,
+    );
+    expect(avatar.backgroundColor, const Color(0xfff1f1f2));
+    final destination = tester.widget<Container>(
+      find.byKey(const ValueKey('activity-destination-m1')),
+    );
+    expect(
+      (destination.decoration! as BoxDecoration).color,
+      const Color(0xfff5f5f6),
+    );
+    final origin = tester.getCenter(row);
+    final drag = await tester.startGesture(origin);
+    await drag.moveBy(const Offset(-120, 0));
+    await tester.pump();
+    expect(find.text('Mark read'), findsWidgets);
+    final background = tester.widget<Container>(
+      find.byKey(const ValueKey('inbox-swipe-background-m1')),
+    );
+    expect(background.color, isNull);
+    expect(background.decoration, isNull);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(row).dx, origin.dx);
+    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('iOS Reduce Motion keeps partial swipe feedback at full size', (
     tester,
   ) async {
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(reduceMotion: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(await buildTestable());
+    await tester.pumpWidget(
+      await buildTestable(tab: true, segments: const SizedBox(height: 48)),
+    );
     await tester.pumpAndSettle();
-    final drag = await tester.startGesture(tester.getCenter(_unreadRow('m1')));
+    final row = _unreadRow('m1');
+    expect(
+      find.descendant(of: row, matching: find.byType(Dismissible)),
+      findsOneWidget,
+    );
+    final drag = await tester.startGesture(tester.getCenter(row));
     await drag.moveBy(const Offset(-50, 0));
     await drag.moveBy(const Offset(-120, 0));
     await tester.pump();

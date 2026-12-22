@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -429,13 +430,16 @@ void main() {
           tester.widget<TextField>(find.byType(TextField)).style!.color,
           const Color(0xFFE6EDF0),
         );
-        expect(
-          tester
-              .widget<TextField>(find.byType(TextField))
-              .decoration!
-              .fillColor,
-          const Color(0xFF233039),
-        );
+        final input = tester
+            .widget<InputDecorator>(find.byType(InputDecorator))
+            .decoration;
+        if (expressiveAndroid) {
+          expect(input.focusedBorder, filledFieldShape);
+          expect(input.enabledBorder, filledFieldShape);
+          expect(input.fillColor!.toARGB32(), 0xff282828);
+        } else {
+          expect(input.fillColor, const Color(0xFF233039));
+        }
         expect(find.text('pairing-code-draft'), findsOneWidget);
         expect(
           tester

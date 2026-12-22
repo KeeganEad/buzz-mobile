@@ -263,6 +263,7 @@ void main() {
       scrollable: scrollable,
       maxScrolls: 50,
     );
+    await tester.pumpAndSettle();
     final row = find.ancestor(
       of: find.text('Person 39'),
       matching: find.byType(ListTile),

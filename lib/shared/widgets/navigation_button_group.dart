@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -141,8 +142,8 @@ class NavigationButtonGroup extends HookWidget {
     );
     return DecoratedBox(
       decoration: ShapeDecoration(
-        color: context.buzz.surfaceApp,
-        shape: StadiumBorder(side: context.navigationControlStroke),
+        color: lightHeaderFill(context) ?? context.buzz.surfaceApp,
+        shape: StadiumBorder(side: headerButtonStroke(context)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

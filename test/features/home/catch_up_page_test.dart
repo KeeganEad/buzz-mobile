@@ -30,6 +30,7 @@ import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
@@ -1317,7 +1318,7 @@ void main() {
     await _openHome(
       tester,
       viewer: author,
-      mentionBody: List.filled(90, 'Long message line').join('\n'),
+      mentionBody: List.filled(45, 'A line that wraps when narrow').join('\n'),
     );
     final more = find.text('See more');
     expect(more, findsOneWidget);
@@ -1355,9 +1356,60 @@ void main() {
     );
     await tester.ensureVisible(more);
     await tester.tap(more);
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 32));
+      final mid = cardElement.size!.height;
+      expect(mid, greaterThan(collapsedHeight));
+      final arrow = find.byKey(const ValueKey('home-expand-arrow'));
+      final rotation = tester.widget<Transform>(arrow).transform.entry(0, 0);
+      expect(rotation, inExclusiveRange(-1, 1));
+      await tester.tap(find.text('Show less'));
+      await tester.pump();
+      expect(cardElement.size!.height, closeTo(mid, .01));
+      expect(
+        tester.widget<Transform>(arrow).transform.entry(0, 0),
+        closeTo(rotation, .001),
+      );
+      await tester.pumpAndSettle();
+      expect(cardElement.size!.height, collapsedHeight);
+      await tester.tap(more);
+    }
+    var peakHeight = collapsedHeight;
+    for (var frame = 0; frame < 30; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final height = cardElement.size!.height;
+      if (height > peakHeight) peakHeight = height;
+    }
     await tester.pumpAndSettle();
     expect(more, findsNothing);
     expect(cardElement.size!.height, greaterThan(collapsedHeight));
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      expect(peakHeight, greaterThan(cardElement.size!.height));
+      // A split pane or rotation can rewrap an already open card.
+      final originalHeight = cardElement.size!.height;
+      await tester.binding.setSurfaceSize(const Size(290, 1200));
+      await tester.pumpAndSettle();
+      expect(cardElement.size!.height, greaterThan(originalHeight));
+      expect(find.text('Show less'), findsOneWidget);
+      final inner = find.descendant(
+        of: find
+            .ancestor(of: find.text('Show less'), matching: find.byType(Stack))
+            .first,
+        matching: find.byType(Scrollable),
+      );
+      expect(
+        tester.state<ScrollableState>(inner.first).position.maxScrollExtent,
+        0,
+      );
+      await tester.binding.setSurfaceSize(const Size(500, 1200));
+      await tester.pumpAndSettle();
+      expect(cardElement.size!.height, closeTo(originalHeight, 1));
+    } else {
+      expect(find.byKey(const ValueKey('home-expand-arrow')), findsNothing);
+      expect(peakHeight, cardElement.size!.height);
+    }
     final less = find.text('Show less');
     final expandedPreview = find
         .ancestor(of: less, matching: find.byType(Stack))
@@ -1374,7 +1426,7 @@ void main() {
     expect(more, findsOneWidget);
     expect(cardElement.size!.height, collapsedHeight);
     expect(find.byType(CatchUpPage), findsOneWidget);
-  });
+  }, variant: TargetPlatformVariant.mobile());
 
   testWidgets('mention card renders emphasis and a signed mention chip', (
     tester,

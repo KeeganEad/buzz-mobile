@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../relay/nostr_models.dart';
 import 'read_state_format.dart';
+import '../relay/buzz_v1/activity_api.dart' show RelayFollow, RelayFollowState;
 
 /// Synced thread follow choices (NIP-RS, Buzz Thread Follow Choices): each
 /// installation publishes its own explicit follows and unfollows in its own
@@ -37,6 +38,40 @@ ThreadFollowChoice mergeThreadFollowChoices(
 ) {
   if (a.at != b.at) return a.at > b.at ? a : b;
   return a.follow ? b : a;
+}
+
+/// The relay's own copy of the choices, by thread key.
+typedef RelayFollows = Map<String, RelayFollow>;
+
+/// The synced choices, and the ones of them made on this device.
+typedef SyncedFollows = ({
+  Map<String, ThreadFollowChoice> all,
+  Map<String, ThreadFollowChoice> own,
+});
+
+/// Whether [choice] is newer than the relay's: unfollow on ties.
+bool outdatesRelayFollow(ThreadFollowChoice choice, RelayFollow? relay) =>
+    relay == null ||
+    choice.at > relay.at ||
+    choice.at == relay.at &&
+        !choice.follow &&
+        relay.follow != RelayFollowState.unfollowed;
+
+/// The newest choice of each thread, from the relay or synced.
+Map<String, ThreadFollowChoice> relayThreadFollowChoices(
+  RelayFollows relay,
+  Map<String, ThreadFollowChoice> synced,
+) {
+  final shown = {
+    // `auto` is no choice, but outdates the ones before it.
+    for (final MapEntry(:key, :value) in relay.entries)
+      if (value.follow != RelayFollowState.auto)
+        key: (follow: value.follow == RelayFollowState.followed, at: value.at),
+  };
+  for (final MapEntry(:key, :value) in synced.entries) {
+    if (outdatesRelayFollow(value, relay[key])) shown[key] = value;
+  }
+  return shown;
 }
 
 /// The slot id of a follow coordinate's `d` tag, or null when the event is

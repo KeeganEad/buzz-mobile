@@ -623,7 +623,8 @@ class _MessagesOptionsButton extends StatelessWidget
   const _MessagesOptionsButton({required this.onPressed});
   final VoidCallback onPressed;
 
-  NavigationIconButton get _button => NavigationIconButton(
+  NavigationIconButton _button([Color? fill]) => NavigationIconButton(
+    androidBackgroundColor: fill,
     icon: IosGlassNavigationIcon.filter,
     materialIcon: BuzzIcons.filter2,
     semanticLabel: 'Messages options',
@@ -632,8 +633,8 @@ class _MessagesOptionsButton extends StatelessWidget
 
   // Joins Search beside it in one pill.
   @override
-  NavigationGroupItem get groupItem => _button.groupItem;
+  NavigationGroupItem get groupItem => _button().groupItem;
 
   @override
-  Widget build(BuildContext context) => _button;
+  Widget build(BuildContext context) => _button(lightHeaderFill(context));
 }

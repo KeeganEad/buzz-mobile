@@ -1,32 +1,117 @@
 part of '../activity_page.dart';
 
-/// A message reminder is local to this device. Only an original channel
-/// reminder can be restored as a synced channel flag.
+typedef _ManualTarget = ({Channel channel, String key, FeedItem? target});
+
+/// Only explicit message keys supply content. Keep snapshots by message so
+/// clearing one mark can't displace another in the same conversation.
+void _collectManualPreviews(
+  WidgetRef ref, {
+  required Map<String, String> marks,
+  required List<Channel> flagged,
+  required Map<String, Channel> channelById,
+  required Iterable<InboxItem> allItems,
+  required Map<String, FeedItem> manualHistory,
+  required Set<String> covered,
+  required Map<String, int> localUnread,
+  required bool anyone,
+  required bool Function(FeedItem) matchesSender,
+  required Iterable<String> legacy,
+  required List<_ManualTarget> manual,
+  required Map<String, FeedItem> previews,
+}) {
+  final saved = ref.watch(markedMessagesProvider);
+  final invalid = ref.watch(soloPreviewInvalidationsProvider.notifier);
+  final relevant = <String>{};
+  final feedById = {
+    for (final row in allItems)
+      for (final e in row.groupItems) e.id: e,
+  };
+  final flaggedIds = {for (final c in flagged) c.id};
+  for (final entry in marks.entries) {
+    final channel = channelById[entry.value];
+    if (channel == null || !channel.isMember || channel.isArchived) {
+      continue;
+    }
+    final key = entry.key;
+    if (!key.startsWith('msg:')) {
+      if (anyone && flaggedIds.contains(channel.id)) {
+        manual.add((channel: channel, key: key, target: null));
+      }
+      continue;
+    }
+    final id = key.substring(4);
+    if (covered.contains(id)) continue;
+    final event = saved[id] ?? feedById[id] ?? manualHistory[id];
+    if (event == null || event.channelId != channel.id) {
+      if (anyone) {
+        manual.add((channel: channel, key: key, target: null));
+      }
+      continue;
+    }
+    manualHistory[id] = event;
+  }
+  for (final entry in manualHistory.entries) {
+    final id = entry.key;
+    final event = entry.value;
+    final channel = channelById[event.channelId];
+    if (channel == null || covered.contains(id)) continue;
+    final key = msgContextKey(id);
+    final forced = marks[key] == channel.id;
+    if (!forced && localUnread.containsKey(id)) continue;
+    if (!forced &&
+        (invalid.contains(id) || (!anyone && feedById.containsKey(id)))) {
+      continue;
+    }
+    covered.add(id);
+    if (!matchesSender(event)) continue;
+    relevant.add(id);
+    if (invalid.contains(id)) {
+      manual.add((channel: channel, key: key, target: event));
+      continue;
+    }
+    previews[id] = FeedItem(
+      id: id,
+      kind: event.kind,
+      pubkey: event.pubkey,
+      content: event.content,
+      createdAt: event.createdAt,
+      channelId: channel.id,
+      channelName: channel.name,
+      tags: event.tags,
+      category: channel.isSoloChat(legacy) ? 'solo' : event.category,
+    );
+  }
+  ref.watch(
+    soloPreviewInvalidationsProvider.select(
+      (_) => relevant.where(invalid.contains).length,
+    ),
+  );
+}
+
+/// A message reminder stays local even when restored from a row menu.
 void _restoreManualUnread(
   BuildContext context,
   WidgetRef ref,
-  InboxItem item,
-  String key,
+  FeedItem item,
   String? myPk,
   bool isDm,
 ) {
-  final thread = threadReferenceOf(item.item.tags);
-  final local = key == msgContextKey(item.id);
+  final thread = threadReferenceOf(item.tags);
+  final key = msgContextKey(item.id);
   final marked = ref
       .read(readStateProvider.notifier)
       .markContextUnread(
         key,
-        channelId: item.item.channelId!,
-        threadRootId: local && thread.parentId != null
+        channelId: item.channelId!,
+        threadRootId: thread.parentId != null
             ? thread.rootId ?? thread.parentId
             : null,
         channelCatchUp:
-            local &&
             myPk != null &&
             readByChannelCatchUp(
               isDm: isDm,
               isReply: thread.parentId != null,
-              highPriority: tagsAddress(item.item.tags, myPk),
+              highPriority: tagsAddress(item.tags, myPk),
             ),
       );
   if (!marked && context.mounted) {
@@ -37,26 +122,6 @@ void _restoreManualUnread(
       kind: ToastKind.error,
     );
   }
-}
-
-bool _laterManualItem(FeedItem next, FeedItem current) {
-  if (next.createdAt != current.createdAt) {
-    return next.createdAt > current.createdAt;
-  }
-  NostrEvent event(FeedItem e) => NostrEvent(
-    id: e.id,
-    kind: e.kind,
-    content: e.content,
-    createdAt: e.createdAt,
-    tags: e.tags,
-    pubkey: e.pubkey,
-    sig: '',
-  );
-  return compareChannelTimelineEventsChronologically(
-        event(next),
-        event(current),
-      ) >
-      0;
 }
 
 class _ManualAvatar extends ConsumerWidget {
@@ -94,107 +159,26 @@ class _ManualAvatar extends ConsumerWidget {
   }
 }
 
-Map<String, FeedItem> _manualMessages(
-  Set<String> flagged,
-  Map<String, ({String id, String key, FeedItem event})> history,
-  Map<String, String> targets,
-  Map<String, FeedItem> saved,
-  Iterable<InboxItem> rows,
-  String? viewer,
-  NostrEvent? Function(String) latest,
-) {
-  final selected = <String, FeedItem>{};
-  for (final id in {...flagged, ...history.keys}) {
-    if (!flagged.contains(id)) {
-      selected[id] = history[id]!.event;
-      continue;
-    }
-    final target = targets[id];
-    if (target != null) {
-      final snapshot = saved[target];
-      if (snapshot != null && snapshot.channelId == id) selected[id] = snapshot;
-      continue;
-    }
-    final post = latest(id);
-    if (post == null || post.pubkey == viewer) continue;
-    selected[id] = FeedItem(
-      id: post.id,
-      kind: post.kind,
-      pubkey: post.pubkey,
-      content: post.content,
-      createdAt: post.createdAt,
-      channelId: id,
-      channelName: '',
-      tags: post.tags,
-      category: viewer != null && tagsAddress(post.tags, viewer)
-          ? 'mention'
-          : 'channel',
-    );
-  }
-  for (final row in rows) {
-    for (final e in row.groupItems) {
-      final id = e.channelId;
-      if (id == null ||
-          !flagged.contains(id) ||
-          !EventKind.channelMessageEventKinds.contains(e.kind) ||
-          e.content.trim().isEmpty) {
-        continue;
-      }
-      final target = targets[id];
-      if (target == null ? e.pubkey == viewer : target != e.id) continue;
-      final previous = selected[id];
-      if (previous == null ||
-          (previous.id == e.id && target == null) ||
-          _laterManualItem(e, previous)) {
-        selected[id] = e;
-      }
-    }
-  }
-  return selected;
-}
-
-void _includeMissingMarks(
-  Set<String> flagged,
-  Map<String, String> marks,
-  Map<String, FeedItem> saved,
-  Set<String> covered,
-  Iterable<InboxItem> rows,
-) {
-  final missing = <String, String>{};
-  for (final entry in marks.entries) {
-    if (!entry.key.startsWith('msg:') || flagged.contains(entry.value)) {
-      continue;
-    }
-    final id = entry.key.substring(4);
-    if (!covered.contains(id) && saved[id]?.channelId == entry.value) {
-      missing[id] = entry.value;
-    }
-  }
-  if (missing.isEmpty) return;
-  for (final row in rows) {
-    for (final event in row.groupItems) {
-      missing.remove(event.id);
-      if (missing.isEmpty) return;
-    }
-  }
-  flagged.addAll(missing.values);
-}
-
 Widget _manualFallback(
   BuildContext context,
   Channel channel,
+  String key,
   FeedItem? target,
   DateTime today,
   String? viewer,
   bool solo,
   bool chronological,
   VoidCallback clear,
+  MagneticStack stack,
+  int position,
+  BorderRadius? radius,
 ) {
   void open() => openConversation(
     context,
     ConversationTarget(
       channel: channel,
-      messageId: target?.id,
+      messageId:
+          target?.id ?? (key.startsWith('msg:') ? key.substring(4) : null),
       threadRootId: target?.threadHeadId,
     ),
   );
@@ -216,6 +200,10 @@ Widget _manualFallback(
       ],
     );
     return _InboxRow(
+      stack: stack,
+      position: position,
+      section: 'Unread',
+      segmentRadius: radius,
       item: buildInboxItems([safe], isDmChannel: (_) => channel.isDm).single,
       today: today,
       channel: channel,
@@ -231,7 +219,12 @@ Widget _manualFallback(
     );
   }
   return InboxReadSwipe(
-    id: 'manual-${channel.id}',
+    stack: stack,
+    position: position,
+    section: 'Unread',
+    segmentRadius: radius,
+    id: 'manual-$key',
+    segmentColor: radius == null ? null : _activityRowColor(context),
     onAction: clear,
     child: ListTile(
       title: Text(channel.name, style: activityUsernameTextStyle),

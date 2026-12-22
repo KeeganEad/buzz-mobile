@@ -16,7 +16,7 @@ extension AppThemeExtension on BuildContext {
 
   BorderSide get navigationControlStroke =>
       theme.platform == TargetPlatform.android
-      ? BorderSide(color: colors.inverseSurface.withValues(alpha: .07))
+      ? BorderSide(color: colors.inverseSurface.withValues(alpha: .03))
       : BorderSide.none;
 
   /// Design-system text-tertiary (neutral-9), for quiet author labels.

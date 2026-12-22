@@ -183,7 +183,6 @@ void main() {
       final notifier = container.read(channelsProvider.notifier);
       await notifier.waitForUnreadCatchUp();
       expect(notifier.activityFor(_channelA).at, newest.createdAt);
-      expect(notifier.latestActivityMessage(_channelA)?.id, newest.id);
       (container.read(readStateProvider.notifier) as _ActivityReadState)
           .markReadThrough(_channelA, now);
       final prior = debugRunActivityChecks;
@@ -216,7 +215,6 @@ void main() {
         session.recentMessages = [old, deletion];
         session.emit(deletion);
         await _waitUntil(() => !notifier.activityFor(_channelA).known);
-        expect(notifier.latestActivityMessage(_channelA), isNull);
         expect(session.queryBatches.length, before);
         release.complete();
         await refreshing;

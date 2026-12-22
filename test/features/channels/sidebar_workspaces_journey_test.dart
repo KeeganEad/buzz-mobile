@@ -16,6 +16,7 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/me/me_page.dart';
 import 'package:buzz/features/channels/me/me_unread_provider.dart';
 import 'package:buzz/features/home/home_page.dart';
+import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/me/me_groups.dart';
@@ -85,6 +86,8 @@ void main() {
               addedAt: DateTime(2026),
             ),
           ),
+          // Isolate workspace writes from profile presence heartbeats.
+          presenceProvider.overrideWith(_Presence.new),
           channelsProvider.overrideWith(_Channels.new),
           channelFilterActivityProvider(
             'solo-scratch',
@@ -370,7 +373,10 @@ void main() {
       find.byKey(const ValueKey('channel-icon-general')),
     );
     // The section heading and its quick filter chip.
-    expect(inList('Favorites'), findsOneWidget);
+    expect(
+      find.widgetWithText(SectionHeadingLabel, 'Favorites'),
+      findsOneWidget,
+    );
     expect(find.text('Favorites'), findsNWidgets(2));
     expect(inList('solo-star'), findsOneWidget);
     expect(find.byTooltip('solo-star'), findsNothing);
@@ -440,7 +446,12 @@ void main() {
       isSemantics(isButton: false, hasExpandedState: false),
     );
     chipSemantics.dispose();
-    await tester.tap(find.widgetWithText(SectionHeadingLabel, 'Launch'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SectionHeadingLabel),
+        matching: find.text('Launch'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(inList('design-crit'), findsOneWidget);
     await tester.ensureVisible(find.text('All'));
@@ -667,8 +678,11 @@ void main() {
       'solo': 'Solo',
       'dms': 'Direct messages',
     };
+    double headingTop(String id) => tester
+        .getTopLeft(find.widgetWithText(SectionHeadingLabel, labels[id]!))
+        .dy;
     final rendered = labels.keys.toList()
-      ..sort((a, b) => top(labels[a]!).compareTo(top(labels[b]!)));
+      ..sort((a, b) => headingTop(a).compareTo(headingTop(b)));
     expect(rendered, visibleOrder);
     newChat.value!();
     await tester.pumpAndSettle();
@@ -881,6 +895,11 @@ Channel _channel(String id, {bool solo = false, int day = 1}) => Channel(
   memberCount: 2,
   isMember: true,
 );
+
+class _Presence extends PresenceNotifier {
+  @override
+  Future<String> build() async => 'offline';
+}
 
 class _Channels extends ChannelsNotifier {
   @override

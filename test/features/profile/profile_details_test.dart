@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:buzz/features/profile/profile_details.dart';
 import 'package:buzz/features/profile/profile_country_codes.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -15,6 +16,33 @@ void main() {
     expect(compactProfileCity('Paris, France'), 'Paris, FR');
     expect(compactProfileCity('Remote'), 'Remote');
   });
+  testWidgets('a username without LDAP appears only on Android', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(
+            body: ProfileDetailsCards(
+              avatarUrl: null,
+              about: 'About me',
+              username: '@alex',
+              details: ProfileDetails(),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('About me'), findsOneWidget);
+    expect(
+      find.text('alex'),
+      defaultTargetPlatform == TargetPlatform.android
+          ? findsOneWidget
+          : findsNothing,
+    );
+  }, variant: TargetPlatformVariant.mobile());
+
   testWidgets('maps named regions and shows remote clocks under About', (
     tester,
   ) async {
@@ -83,7 +111,11 @@ void main() {
       }
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
-  testWidgets('iOS updates About in place when directory data arrives', (
+  final phones = TargetPlatformVariant({
+    TargetPlatform.iOS,
+    TargetPlatform.android,
+  });
+  testWidgets('About updates in place when directory data arrives', (
     tester,
   ) async {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -152,7 +184,12 @@ void main() {
           find.text('Office Location'),
           mapped ? findsOneWidget : findsNothing,
         );
-        expect(find.byType(UiKitView), mapped ? findsOneWidget : findsNothing);
+        expect(
+          find.byType(UiKitView),
+          mapped && defaultTargetPlatform == TargetPlatform.iOS
+              ? findsOneWidget
+              : findsNothing,
+        );
         expect(
           find.byIcon(BuzzIcons.world),
           mapped ? findsNothing : findsOneWidget,
@@ -182,7 +219,7 @@ void main() {
         }
       }
     }
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }, variant: phones);
 
   testWidgets('iOS globe tracks appearance and lets the profile scroll', (
     tester,
@@ -435,11 +472,15 @@ void main() {
       }
       final teamValue = tester.getTopLeft(find.text('Design systems'));
       final leadValue = tester.getTopLeft(find.text('Alex'));
-      expect(teamValue.dx, Grid.xs + Grid.md + Grid.xs);
-      expect(leadValue.dx, teamValue.dx);
+      expect(find.text('someone'), findsOneWidget);
+      expect(find.text('Personal info'), findsNothing);
+      final office = tester.getTopLeft(find.text('Office Location'));
+      expect(tester.getTopLeft(find.text('About')).dy, lessThan(office.dy));
+      expect(office.dy, lessThan(tester.getTopLeft(find.text('Team')).dy));
+      expect(teamValue.dy, lessThan(leadValue.dy));
       expect(
         tester.getTopLeft(find.text('Time at Example')).dy,
-        greaterThan(leadValue.dy),
+        lessThan(leadValue.dy),
       );
       expect(find.text('2 years'), findsOneWidget);
       expect(

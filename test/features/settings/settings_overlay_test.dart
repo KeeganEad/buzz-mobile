@@ -167,7 +167,7 @@ void main() {
           await tester.pumpAndSettle();
           pressNativeNavigationControl(tester, 'Your profile');
         } else {
-          await tester.tap(find.byTooltip('Community menu'));
+          await tester.tap(find.byTooltip('Your profile'));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Settings'));
         }

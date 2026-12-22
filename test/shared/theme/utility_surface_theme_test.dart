@@ -1,8 +1,57 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'Android workspace fields use rounded fills without indicators in both themes',
+    (tester) async {
+      for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: const Scaffold(
+              body: TextField(
+                decoration: InputDecoration(labelText: 'Workspace name'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final field = find.byType(InputDecorator);
+        final decoration = tester.widget<InputDecorator>(field).decoration;
+        expect(decoration.filled, isTrue);
+        for (final border in [
+          decoration.enabledBorder,
+          decoration.focusedBorder,
+          decoration.disabledBorder,
+          decoration.errorBorder,
+          decoration.focusedErrorBorder,
+        ]) {
+          expect(border, filledFieldShape);
+          expect(border!.borderSide, BorderSide.none);
+        }
+        double paintedHeight() => InputDecorator.containerOf(
+          tester.element(find.byType(EditableText)),
+        )!.size.height;
+        expect(paintedHeight(), 56);
+        await tester.tap(find.byType(TextField));
+        await tester.pumpAndSettle();
+        expect(tester.widget<InputDecorator>(field).isFocused, isTrue);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(body: TextField(decoration: editorField('Name'))),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(paintedHeight(), 56);
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   test('utility containers use the stronger grouped-surface radius', () {
     expect(Radii.container, 22);
     expect(Radii.card, Radii.container);
@@ -86,6 +135,11 @@ void main() {
       utility.inputDecorationTheme.errorBorder,
       utility.inputDecorationTheme.focusedErrorBorder,
     ]) {
+      if (expressiveAndroid) {
+        expect(utility.inputDecorationTheme.filled, isTrue);
+        expect(border, isA<UnderlineInputBorder>());
+        continue;
+      }
       expect(
         (border! as OutlineInputBorder).borderRadius,
         BorderRadius.circular(Radii.container),

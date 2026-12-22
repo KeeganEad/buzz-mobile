@@ -73,6 +73,7 @@ class FakeRelay {
   Completer<void>? _reqHold;
   Completer<void>? _authHold;
   Completer<void>? _queryHold;
+  bool Function(Map<String, dynamic>)? _holdMatching;
   final DateTime Function()? _now;
   final Duration Function()? _elapsed;
 
@@ -211,7 +212,10 @@ class FakeRelay {
   Completer<void> holdReq() => _reqHold = Completer<void>();
 
   /// Holds HTTP queries until the completer completes, as a slow relay would.
-  Completer<void> holdQuery() => _queryHold = Completer<void>();
+  Completer<void> holdQuery({bool Function(Map<String, dynamic>)? matching}) {
+    _holdMatching = matching;
+    return _queryHold = Completer<void>();
+  }
 
   /// Keeps the next connection unauthenticated until the completer completes.
   /// Like the relay, it answers a REQ sent before AUTH with CLOSED.
@@ -440,7 +444,8 @@ class FakeRelay {
         .cast<Map<String, dynamic>>();
     queries.add(filters);
     final hold = _queryHold;
-    if (hold != null) {
+    if (hold != null &&
+        (_holdMatching == null || filters.any(_holdMatching!))) {
       await hold.future;
       if (identical(_queryHold, hold)) _queryHold = null;
     }

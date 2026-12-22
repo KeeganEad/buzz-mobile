@@ -70,14 +70,20 @@ void main() {
         );
         final theme = Theme.of(tester.element(members));
         expect(theme.scaffoldBackgroundColor, darkColorScheme.surfaceContainer);
+        // Android paints the first row inside a transparent card.
         final card = find
             .descendant(of: members, matching: find.byType(Material))
-            .first;
+            .at(theme.platform == TargetPlatform.android ? 1 : 0);
         expect(
           tester.widget<Material>(card).color,
           darkColorScheme.surfaceContainerHigh,
         );
       },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        // iOS presents the sheet through a native host.
+        if (!sheet) TargetPlatform.iOS,
+      }),
     );
   }
 }

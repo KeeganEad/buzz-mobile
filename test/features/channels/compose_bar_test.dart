@@ -869,11 +869,16 @@ void main() {
     testWidgets('starts compact and grows to the full-width composer', (
       tester,
     ) async {
-      // An Android three-button navigation bar.
+      // An Android three-button navigation bar with the tab row above it.
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 924);
+      addTearDown(tester.view.reset);
       const navigationBar = 48.0;
+      tester.view.viewPadding = const FakeViewPadding(bottom: navigationBar);
+      const clearance = navigationBar + floatingRowHeight + 8 + 12;
       await tester.pumpWidget(
         _buildComposeBar(
-          viewPadding: const EdgeInsets.only(bottom: navigationBar),
+          viewPadding: const EdgeInsets.only(bottom: clearance),
           uploadService: _testUploadService(nostr.Keys.generate().nsec),
           onSend:
               (
@@ -893,7 +898,10 @@ void main() {
         matching: find.byType(MobileTabFooterBackdrop),
       );
       expect(composerBackdrop, findsOneWidget);
-      expect(tester.getSize(composerBackdrop).height, 180);
+      expect(
+        tester.getSize(composerBackdrop).height,
+        expressiveToolbar ? 290 : 180,
+      );
       final compactDecoration =
           tester
                   .widget<Container>(
@@ -901,9 +909,11 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      // Android shares the iOS composer: fixed text corners, a capsule at
-      // its resting height.
-      expect(compactDecoration.borderRadius, BorderRadius.circular(22));
+      // The resting row has fully rounded ends.
+      expect(
+        compactDecoration.borderRadius,
+        BorderRadius.circular(expressiveToolbar ? 27 : 22),
+      );
       final compactWidth = tester
           .getSize(find.byKey(const ValueKey('composer-width-transition')))
           .width;
@@ -914,7 +924,21 @@ void main() {
       final compactBottom = tester
           .getRect(find.byKey(const ValueKey('composer-surface')))
           .bottom;
-      expect(compactBottom, lessThanOrEqualTo(screenBottom - navigationBar));
+      expect(compactBottom, closeTo(screenBottom - clearance, .01));
+      if (expressiveToolbar) {
+        final floating = find.byKey(
+          const ValueKey('composer-floating-material'),
+        );
+        final material = tester.widget<Material>(floating);
+        expect(tester.getSize(floating).height, 54);
+        expect(material.elevation, 0);
+        final stroke = (compactDecoration.border! as Border).top;
+        expect(stroke.width, 1);
+        expect(stroke.color.a, closeTo(.03, .0001));
+        expect(material.color, toolbarSurface(tester.element(floating)));
+        expect(material.color, const Color(0xFFF5F5F6));
+        expect(material.borderRadius, compactDecoration.borderRadius);
+      }
 
       await _expandComposer(tester);
 
@@ -933,7 +957,11 @@ void main() {
         find.byKey(const ValueKey('composer-position-transition')),
       );
       expect(expandedPosition.transform.getTranslation().y, 0);
-      expect(expandedDecoration.borderRadius, BorderRadius.circular(22));
+      expect(
+        expandedDecoration.borderRadius,
+        BorderRadius.circular(expressiveToolbar ? 16 : 22),
+      );
+      expect(expandedDecoration.border, compactDecoration.border);
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byTooltip('Emoji'), findsOneWidget);
       // Android has no transcription backend yet.
@@ -1569,16 +1597,17 @@ void main() {
         of: find.byKey(const ValueKey('composer-footer-gradient')),
         matching: find.byType(MobileTabFooterBackdrop),
       );
+      final restingFade = expressiveToolbar ? 234.0 : 180.0;
       // The fade gives up one point per point of keyboard inset (logical)
       // until it reaches 100, in both directions and at any keyboard height.
       for (final (inset, height) in [
-        (0.0, 180.0),
-        (1.0, 179.0),
-        (30.0, 150.0),
+        (0.0, restingFade),
+        (1.0, restingFade - 1),
+        (30.0, restingFade - 30),
         (150.0, 100.0),
         (336.0, 100.0),
         (300.0, 100.0),
-        (40.0, 140.0),
+        (40.0, restingFade - 40),
         (300.0, 100.0),
       ]) {
         tester.view.viewInsets = FakeViewPadding(
@@ -1620,7 +1649,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsNothing);
       expect(focusNode.hasFocus, isFalse);
-      expect(tester.getSize(backdrop).height, 180);
+      expect(tester.getSize(backdrop).height, restingFade);
 
       await tester.tap(find.text('Message'));
       await tester.pumpAndSettle();
@@ -1639,8 +1668,7 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      // Android shares the iOS composer: fixed text corners, a capsule at
-      // its resting height.
+      // The resting row has fully rounded ends.
       expect(compactDecoration.borderRadius, BorderRadius.circular(22));
 
       await tester.tap(find.text('Message'));
@@ -3283,8 +3311,7 @@ void main() {
       final surface = find.byKey(const ValueKey('channel-suggestions-popover'));
       final material = tester.widget<Material>(surface);
       final shape = material.shape! as RoundedRectangleBorder;
-      expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-      expect(shape.side.color, tester.element(surface).buzz.borderStandard);
+      expect(shape, appPopoverShape(tester.element(surface)));
       expect(material.elevation, appPopoverElevation);
       expect(
         material.shadowColor,

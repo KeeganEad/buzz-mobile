@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
 import '../../helpers/fake_relay.dart';
 import '../../shared/verified_profiles/verified_profile_fixture.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
@@ -164,7 +166,9 @@ void main() {
     );
     expect(
       workspaceTheme.colorScheme.surface,
-      utilitySurfaceThemeData(AppTheme.light()).colorScheme.surface,
+      expressiveToolbar
+          ? AppTheme.light().colorScheme.surface
+          : utilitySurfaceThemeData(AppTheme.light()).colorScheme.surface,
     );
     expect(
       workspaceTheme.scaffoldBackgroundColor,
@@ -716,10 +720,30 @@ void main() {
 
         void expectGroupColors(String key) {
           final group = find.byKey(ValueKey(key));
-          final material = find
-              .descendant(of: group, matching: find.byType(Material))
-              .first;
+          final materials = find.descendant(
+            of: group,
+            matching: find.byType(Material),
+          );
           final dark = brightness == Brightness.dark;
+          if (expressiveToolbar) {
+            final context = tester.element(group);
+            expect(
+              Theme.of(context).scaffoldBackgroundColor,
+              dark ? darkColorScheme.surface : lightColorScheme.surface,
+            );
+            // Android paints each row inside a transparent group.
+            expect(
+              tester.widget<Material>(materials.first).color,
+              Colors.transparent,
+            );
+            expect(
+              tester.widget<Material>(materials.at(1)).color,
+              dark
+                  ? context.buzz.surfacePopover
+                  : context.buzz.affordanceSubtle,
+            );
+            return;
+          }
           expect(
             Theme.of(tester.element(group)).scaffoldBackgroundColor,
             dark
@@ -727,7 +751,7 @@ void main() {
                 : lightColorScheme.surfaceContainerHighest,
           );
           expect(
-            tester.widget<Material>(material).color,
+            tester.widget<Material>(materials.first).color,
             dark
                 ? darkColorScheme.surfaceContainerHigh
                 : lightColorScheme.surface,
@@ -788,6 +812,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Profile editor destination'), findsOneWidget);
       },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
     );
   }
 

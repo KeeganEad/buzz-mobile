@@ -138,7 +138,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
 
   /// [observedUnreadEventsByChannel], filtered per channel only when read,
   /// behind the highlights memo.
-  ObservedUnreadSnapshot _observedSnapshot() {
+  ObservedUnreadSnapshot _observedSnapshot({bool includeRestored = false}) {
     final rules = _admissionRules();
     // Which chats are DMs, worked out once per snapshot and only when a
     // channel needs judging.
@@ -150,14 +150,25 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       ])
         if (channel.isDm) channel.id,
     }).contains(channelId);
+    final live = _observedUnreadEventsByChannel;
     return ObservedUnreadSnapshot(
-      _observedUnreadEventsByChannel,
+      includeRestored ? {..._restoredMarkers, ...live} : live,
       _observedUnreadRevisions.of,
-      admit: (channelId, events) =>
-          rules.myPk == null ||
-              (rules.unfollowed.isEmpty && !rules.muted.contains(channelId))
-          ? events
-          : _admittedObserved(channelId, events, rules, isDm: isDm(channelId)),
+      admit: (id, events) {
+        final markers = includeRestored ? _restoredMarkers[id] : null;
+        final viewer = rules.myPk;
+        final filter = rules.unfollowed.isNotEmpty || rules.muted.contains(id);
+        if (markers != null) {
+          // Keep the memo for actual messages independent of the display view.
+          final all = {...markers, ...?live[id]};
+          return viewer == null || !filter
+              ? all
+              : _judgeObserved(id, all, rules, viewer, isDm(id));
+        }
+        return viewer == null || !filter
+            ? events
+            : _admittedObserved(id, events, rules, isDm: isDm(id));
+      },
     );
   }
 
@@ -215,6 +226,19 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     final muted = rules.muted.contains(channelId);
     bool keeps(ObservedUnreadEvent observed) {
       final event = observed.activityEvent ?? observed.recapEvent;
+      if (observed.restored) {
+        if (observed.restoredBypassesMute!) return true;
+        if ((!isDm || muted) && rules.unfollowed.contains(observed.rootId)) {
+          return false;
+        }
+        return !muted ||
+            isInViewerThread(
+              observed.rootId,
+              participatedRootIds: _participatedRootIds,
+              followedRootIds: rules.followed,
+              authoredRootIds: _authoredRootIds,
+            );
+      }
       return event == null ||
           (!muted &&
               !rules.unfollowed.contains(event.threadReference.rootId)) ||
@@ -272,10 +296,18 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         in _observedUnreadEventsByChannel.entries) {
       if (events.values.any((observed) {
         final event = observed.activityEvent ?? observed.recapEvent;
+
         return event != null &&
             changedRoots.contains(event.threadReference.rootId);
       })) {
         _observedUnreadRevisions.touch(channelId);
+      }
+    }
+    for (final entry in _restoredMarkers.entries) {
+      if (entry.value.values.any(
+        (marker) => changedRoots.contains(marker.rootId),
+      )) {
+        _observedUnreadRevisions.touch(entry.key);
       }
     }
     if (widened.isNotEmpty) {

@@ -2,8 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
-import '../../shared/theme/grid.dart';
-import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
+import '../theme/grid.dart';
+import 'mobile_tab_footer_backdrop.dart';
 
 const composerHorizontalGutter = Grid.twelve;
 

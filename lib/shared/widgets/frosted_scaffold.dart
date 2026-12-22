@@ -8,6 +8,7 @@ import 'ios_scroll_to_top.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../theme/theme.dart';
+import '../theme/expressive.dart';
 import 'directional_transition_scope.dart';
 import 'frosted_app_bar.dart';
 import 'frosted_scroll_under_scope.dart';
@@ -18,6 +19,11 @@ import 'frosted_scroll_under_scope.dart';
 /// floating above it. The body is responsible for adding its own top spacing
 /// using [frostedAppBarHeight] so content starts below the bar.
 class FrostedScaffold extends HookWidget {
+  static bool usesConversationSheet(BuildContext context) =>
+      expressiveAndroid &&
+      MediaQuery.sizeOf(context).shortestSide < 600 &&
+      DuoToolbarScope.maybeOf(context)?.strip == null;
+
   static double visibleHeaderHeightOf(BuildContext context) {
     final scope = context
         .dependOnInheritedWidgetOfExactType<_HeaderVisibility>();
@@ -47,6 +53,9 @@ class FrostedScaffold extends HookWidget {
 
   /// The frosted app bar displayed at the top of the screen.
   final FrostedAppBar appBar;
+
+  /// Use a full-width conversation surface below the Android header.
+  final bool conversationSheet;
 
   /// Keeps header overlays mounted but out of the way while editing on a
   /// landscape phone.
@@ -91,6 +100,7 @@ class FrostedScaffold extends HookWidget {
   const FrostedScaffold({
     super.key,
     required this.appBar,
+    this.conversationSheet = false,
     this.yieldHeaderToLandscapeKeyboard = false,
     required this.body,
     this.foreground,
@@ -108,9 +118,17 @@ class FrostedScaffold extends HookWidget {
   @override
   Widget build(BuildContext context) {
     final contentInsets = duoContentInsetsOf(context);
+    final sheet = conversationSheet && usesConversationSheet(context);
+    final headerColor = !sheet
+        ? null
+        : context.theme.brightness == Brightness.dark
+        ? context.buzz.surfacePopover
+        : context.buzz.surfaceApp;
     final fullWidthHeader =
         extendHeaderUnderRail || contentInsets != EdgeInsets.zero;
     final scrollOffset = useValueNotifier(0.0);
+    final bottomDepth = useValueNotifier(0.0);
+    final androidConversation = conversationSheet && expressiveAndroid;
     final pinnedController = useScrollController(keepScrollOffset: false);
     // A keyed page/tab owns both coordinated positions and their restoration
     // bucket, so a new timeline cannot restore a stale inner offset.
@@ -217,6 +235,21 @@ class FrostedScaffold extends HookWidget {
         final topContentDepth = metrics.axisDirection == AxisDirection.up
             ? metrics.extentAfter
             : metrics.extentBefore;
+        if (androidConversation) {
+          // Chat lists are reversed. Thread replies flow down from the head.
+          final remaining = metrics.axisDirection == AxisDirection.up
+              ? metrics.extentBefore
+              : metrics.extentAfter;
+          final depth = remaining.clamp(0.0, metrics.viewportDimension);
+          if (SchedulerBinding.instance.schedulerPhase ==
+              SchedulerPhase.persistentCallbacks) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (context.mounted) bottomDepth.value = depth;
+            });
+          } else {
+            bottomDepth.value = depth;
+          }
+        }
         if (nativePinned &&
             metrics.axis == Axis.vertical &&
             pinnedController.hasClients) {
@@ -290,7 +323,23 @@ class FrostedScaffold extends HookWidget {
         if (next != isScrolledUnder.value) updateScrollUnder(next);
         return false;
       },
-      child: body,
+      // Keep the composer mounted when a resize crosses the phone breakpoint.
+      // Only the clip and surface change, so a recording continues.
+      child: androidConversation
+          ? Builder(
+              builder: (context) => ClipRRect(
+                key: const ValueKey('conversation-sheet'),
+                clipBehavior: sheet ? Clip.antiAlias : Clip.none,
+                clipper: sheet
+                    ? _ConversationSheetClipper(visibleHeaderHeightOf(context))
+                    : null,
+                child: ColoredBox(
+                  color: sheet ? context.colors.surface : Colors.transparent,
+                  child: body,
+                ),
+              ),
+            )
+          : body,
     );
     final scaffold = IosScrollToTop(
       onScrollToTop: nativePinned
@@ -310,16 +359,18 @@ class FrostedScaffold extends HookWidget {
       child: IosNavigationScrollScope(
         offset: navigationScrollOffset ?? scrollOffset,
         child: Scaffold(
-          backgroundColor: backgroundColor,
+          backgroundColor: headerColor ?? backgroundColor,
           resizeToAvoidBottomInset: resizeToAvoidBottomInset,
           floatingActionButton: floatingActionButton,
           body: FrostedScrollUnderScope(
             isScrolledUnder: isScrolledUnder.value,
+            bottomDepth: androidConversation ? bottomDepth : null,
             child: Padding(
               padding: fullWidthHeader ? EdgeInsets.zero : contentInsets,
               child: Stack(
                 children: _stackChildren(
                   observedBody,
+                  headerColor,
                   pinnedController,
                   pinnedStorage,
                   pinnedKey,
@@ -352,6 +403,7 @@ class FrostedScaffold extends HookWidget {
 
   List<Widget> _stackChildren(
     Widget observedBody,
+    Color? headerColor,
     ScrollController pinnedController,
     PageStorageBucket pinnedStorage,
     GlobalKey<NestedScrollViewState> pinnedKey,
@@ -394,7 +446,23 @@ class FrostedScaffold extends HookWidget {
     // same composition as channel navigation, so top-level headers blur their
     // content rather than only the fixed gradient.
     final overlays = <Widget>[
-      appBar,
+      if (headerColor == null)
+        appBar
+      else
+        Builder(
+          builder: (context) {
+            final theme = Theme.of(context);
+            return Theme(
+              data: theme.copyWith(
+                colorScheme: theme.colorScheme.copyWith(surface: headerColor),
+              ),
+              child: ConversationHeaderSurface(
+                buttonColor: theme.colorScheme.surface,
+                child: appBar,
+              ),
+            );
+          },
+        ),
       if (foreground != null)
         Positioned.fill(
           child: Padding(
@@ -435,6 +503,26 @@ class FrostedScaffold extends HookWidget {
       ),
     ];
   }
+}
+
+// Retain the full viewport so existing scroll offsets and keyboard insets hold.
+class _ConversationSheetClipper extends CustomClipper<RRect> {
+  const _ConversationSheetClipper(this.top);
+  final double top;
+
+  @override
+  RRect getClip(Size size) {
+    final radius = top > 0 ? const Radius.circular(Radii.dialog) : Radius.zero;
+    return RRect.fromRectAndCorners(
+      Rect.fromLTRB(0, top.clamp(0.0, size.height), size.width, size.height),
+      topLeft: radius,
+      topRight: radius,
+    );
+  }
+
+  @override
+  bool shouldReclip(_ConversationSheetClipper oldClipper) =>
+      top != oldClipper.top;
 }
 
 class _HeaderVisibility extends InheritedWidget {

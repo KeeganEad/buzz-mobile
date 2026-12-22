@@ -1083,6 +1083,7 @@ class ComposeBar extends HookConsumerWidget {
     // build, which cannot schedule another, so select the text once it is in.
     final draftText = useListenableSelector(controller, () => controller.text);
     return _ComposerDockFrame(
+      solo: soloDestination != null,
       expansionAnimation: composerExpansionController,
       hasDraft: draftText.isNotEmpty && !voiceNote.usesInactiveWidth,
       mediaPickerOpen: _androidMediaPickerOpen(attachmentSurface.value),
@@ -1142,12 +1143,7 @@ class ComposeBar extends HookConsumerWidget {
             ),
             _ComposerOverlayPortal(
               controller: suggestionOverlayController,
-              suppressed:
-                  defaultTargetPlatform == TargetPlatform.iOS ||
-                  (defaultTargetPlatform == TargetPlatform.android &&
-                      attachmentSurface.value != _AttachmentSurface.closed) ||
-                  (inputTool.value != null &&
-                      inputTool.value != _InputTool.keyboard),
+              inputTool: inputTool.value,
               attachmentSurface: attachmentSurface,
               reducedMotion: reducedMotion,
               buildOverlayPanel: buildOverlayPanel,

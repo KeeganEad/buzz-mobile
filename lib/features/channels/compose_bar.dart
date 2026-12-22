@@ -1,5 +1,5 @@
 import 'message_mention_pill.dart';
-import 'composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
 import 'composer_transcription.dart';
 
 import 'package:buzz/shared/widgets/buzz_toast.dart';
@@ -49,6 +49,7 @@ import '../../shared/theme/theme.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
+import '../../shared/widgets/frosted_scroll_under_scope.dart';
 import '../../shared/widgets/anchored_popover_menu.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/concentric_sheet_surface.dart';
