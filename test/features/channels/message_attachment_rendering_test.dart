@@ -6,6 +6,7 @@ import 'package:buzz/features/channels/media_viewer_page.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/media_loading_placeholder.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,21 @@ Future<void> _waitForImages(WidgetTester tester) async {
     }
   }
   fail('Media did not produce a decoded image frame');
+}
+
+Future<void> _pinch(WidgetTester tester, int index) async {
+  final center = tester.getCenter(
+    find.byKey(ValueKey('message-media-image-viewer-image:$index')),
+  );
+  final left = await tester.startGesture(center - const Offset(0, 30));
+  final right = await tester.startGesture(center + const Offset(0, 30));
+  for (var step = 1; step <= 8; step++) {
+    await left.moveTo(center - Offset(0, 30.0 + step * 20));
+    await right.moveTo(center + Offset(0, 30.0 + step * 20));
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  await left.up();
+  await right.up();
 }
 
 void main() {
@@ -165,18 +181,7 @@ void main() {
     expect(requests, hasLength(1));
 
     // A pinch zooms into the large copy, never the original.
-    final center = tester.getCenter(
-      find.byKey(const ValueKey('message-media-image-viewer-image:0')),
-    );
-    final left = await tester.startGesture(center - const Offset(30, 0));
-    final right = await tester.startGesture(center + const Offset(30, 0));
-    for (var step = 1; step <= 8; step++) {
-      await left.moveTo(center - Offset(30.0 + step * 20, 0));
-      await right.moveTo(center + Offset(30.0 + step * 20, 0));
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-    await left.up();
-    await right.up();
+    await _pinch(tester, 0);
     await _waitForImages(tester);
     await tester.pumpAndSettle();
     expect(requests, [
@@ -228,25 +233,6 @@ void main() {
       final viewerImage = find.byKey(
         const ValueKey('message-media-image-viewer-image:0'),
       );
-      Future<void> pinch() async {
-        final center = tester.getCenter(viewerImage);
-        final left = await tester.startGesture(
-          center - const Offset(30, 0),
-          pointer: 1,
-        );
-        final right = await tester.startGesture(
-          center + const Offset(30, 0),
-          pointer: 2,
-        );
-        for (var step = 1; step <= 8; step++) {
-          await left.moveTo(center - Offset(30.0 + step * 20, 0));
-          await right.moveTo(center + Offset(30.0 + step * 20, 0));
-          await tester.pump(const Duration(milliseconds: 16));
-        }
-        await left.up();
-        await right.up();
-      }
-
       // The viewer shows the original once its decode width is gone and no
       // fallback image sits beneath it.
       bool showsOriginal() =>
@@ -284,7 +270,7 @@ void main() {
         fail('Viewer never showed $what');
       }
 
-      await pinch();
+      await _pinch(tester, 0);
       await waitFor(
         () => requests.contains(url) && showsPreview(),
         'the medium copy after the original failed',
@@ -294,15 +280,14 @@ void main() {
       originalFails = false;
       MediaImageProvider.debugNow = () =>
           DateTime.now().add(const Duration(minutes: 5));
-      await pinch();
+      await _pinch(tester, 0);
       await waitFor(showsOriginal, 'the original on the second pinch');
       expect(requests.where((request) => request == url), hasLength(2));
     },
   );
 
-  testWidgets('with data saver off the viewer loads the original when it '
-      'opens, showing a late medium copy and a progress bar until the '
-      'original shows', (tester) async {
+  testWidgets('a late preview stays visible while the viewer warms bytes '
+      'for pinch', (tester) async {
     const dataSaver = MethodChannel('buzz/data_saver');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(dataSaver, (_) async => false);
@@ -354,7 +339,8 @@ void main() {
       fail('Viewer never showed $what');
     }
 
-    await waitFor(() => progress.evaluate().isNotEmpty, 'the original loading');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     // The medium copy may hold the original's bytes, so the original waits
     // for it instead of downloading the same file twice.
     expect(requests, isNot(contains(url)));
@@ -371,6 +357,11 @@ void main() {
     );
     expect(painted, findsOneWidget);
     expect(find.bySemanticsLabel('Photo'), findsOneWidget);
+    final viewerImage = find.byKey(
+      const ValueKey('message-media-image-viewer-image:0'),
+    );
+    expect(tester.widget<MediaImage>(viewerImage).decodeWidth, isNotNull);
+    await waitFor(() => progress.evaluate().isNotEmpty, 'the original loading');
     final half = bytes.length ~/ 2;
     original.add(bytes.sublist(0, half));
     await waitFor(
@@ -386,20 +377,21 @@ void main() {
 
     original.add(bytes.sublist(half));
     unawaited(original.close());
-    final viewerImage = find.byKey(
-      const ValueKey('message-media-image-viewer-image:0'),
-    );
+    await waitFor(() => progress.evaluate().isEmpty, 'the end of the warmup');
+    await _pinch(tester, 0);
     await waitFor(
       () =>
           tester.widget<MediaImage>(viewerImage).decodeWidth == null &&
+          painted.evaluate().isNotEmpty &&
           progress.evaluate().isEmpty,
       'the original without a progress bar',
     );
     expect(requests.where((request) => request == url), hasLength(1));
   });
 
-  testWidgets('a jump across the gallery preloads only the photo it lands '
-      'on', (tester) async {
+  final timing = ValueVariant<String>({'before', 'after'});
+  testWidgets('a jump across the gallery ignores an answer from before '
+      'the drag', (tester) async {
     const dataSaver = MethodChannel('buzz/data_saver');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(dataSaver, (_) async => false);
@@ -409,20 +401,30 @@ void main() {
         '$_base/media/${hash * 32}.png',
     ];
     final requests = <String>[];
-    // Originals never finish, so leaving a photo abandons its download.
+    final cancelled = <String>[];
+    final auth = MediaGetAuthService(baseUrl: _base, nsec: null);
     final held = Completer<void>();
-    final client = MockClient((request) async {
-      requests.add(request.url.toString());
-      if (urls.contains(request.url.toString())) await held.future;
-      return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
+    final client = MockClient.streaming((request, _) async {
+      final url = request.url.toString();
+      requests.add(url);
+      if (urls.contains(url)) {
+        unawaited(
+          (request as http.AbortableRequest).abortTrigger!.then(
+            (_) => cancelled.add(url),
+          ),
+        );
+        await held.future;
+      }
+      return http.StreamedResponse(
+        Stream.value(base64Decode(mediaCodecFixtures['png']!)),
+        200,
+      );
     });
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           mediaHttpClientProvider.overrideWithValue(client),
-          mediaGetAuthServiceProvider.overrideWithValue(
-            MediaGetAuthService(baseUrl: _base, nsec: null),
-          ),
+          mediaGetAuthServiceProvider.overrideWithValue(auth),
         ],
         child: MaterialApp(
           home: MediaImageViewerPage(
@@ -443,24 +445,81 @@ void main() {
       ),
     );
     Iterable<String> originals() => requests.where(urls.contains);
-    Future<void> waitForOriginal(String url) async {
-      for (var frame = 0; frame < 600; frame++) {
-        await tester.pump(const Duration(milliseconds: 8));
-        if (originals().contains(url)) return;
+    Future<void> until(bool Function() done) async {
+      for (var frame = 0; frame < 200 && !done(); frame++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
       }
-      fail('Never requested $url');
+      expect(done(), isTrue, reason: requests.toString());
     }
 
-    await waitForOriginal(urls[1]);
+    await until(() => originals().contains(urls[1]));
+    final pager = tester.widget<PageView>(find.byType(PageView)).controller!;
+    Drag partialDrag(double dx) {
+      final drag = pager.position.drag(DragStartDetails(), () {});
+      drag.update(
+        DragUpdateDetails(
+          globalPosition: Offset.zero,
+          delta: Offset(dx, 0),
+          primaryDelta: dx,
+        ),
+      );
+      expect(pager.page, isNot(pager.page!.roundToDouble()));
+      return drag;
+    }
+
+    // Snapping back keeps the same transfer.
+    final drag = partialDrag(-40);
+    await tester.pump();
+    drag.end(DragEndDetails(primaryVelocity: 0));
+    await until(() => !pager.position.isScrollingNotifier.value);
+    expect(pager.page, 1);
+    expect(originals(), [urls[1]]);
+    expect(cancelled, isEmpty);
+
+    // A second reader keeps B alive when the viewer leaves it.
+    final leave = Completer<void>();
+    MediaImageProvider(
+      url: urls[1],
+      auth: auth,
+      client: client,
+      fullResolution: true,
+    ).loadEncodedBytes(cancel: leave.future).ignore();
     await tester.tap(find.byKey(const ValueKey('page-indicator-dot-0')));
-    await waitForOriginal(urls.first);
+    await until(() => originals().contains(urls.first));
+    expect(cancelled, isEmpty);
+    leave.complete();
+    await tester.pump();
+    expect(cancelled, [urls[1]]);
 
     // Passes the abandoned photo and one never opened.
     await tester.tap(find.byKey(const ValueKey('page-indicator-dot-3')));
-    await waitForOriginal(urls.last);
+    await until(() => originals().contains(urls.last));
+    expect(cancelled, [urls[1], urls.first]);
     expect(originals(), [urls[1], urls.first, urls.last]);
+    final permission = Completer<bool>();
+    var checks = 0;
+    messenger.setMockMethodCallHandler(dataSaver, (_) async {
+      checks++;
+      return permission.future;
+    });
+    pager.jumpToPage(2);
+    await until(() => checks == 1);
+    // Let the platform answer on either side of the first drag frame.
+    final stale = partialDrag(40);
+    if (timing.currentValue == 'after') await tester.pump();
+    permission.complete(false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(originals(), [urls[1], urls.first, urls.last]);
+    stale.end(DragEndDetails(primaryVelocity: 0));
+    await until(() => originals().contains(urls[2]));
+    expect(checks, 2);
+    expect(originals(), [urls[1], urls.first, urls.last, urls[2]]);
     held.complete();
-  });
+  }, variant: timing);
 
   for (final title in ['(Video title)', r'"A \"preview\""']) {
     for (final item in [

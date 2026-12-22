@@ -243,6 +243,44 @@ class _VariantDownload {
   }
 }
 
+extension ViewerDownload on MediaImageProvider {
+  /// A background variant can itself supply the original. Let it finish
+  /// instead of speculatively starting a second transfer.
+  bool get refreshingVariant => MediaVariant.photos.any(
+    (size) => MediaImageProvider._refreshing.containsKey((
+      diskCache,
+      relayVariantUrl(url, auth, size),
+    )),
+  );
+
+  /// Observe only an existing transfer. This does not keep it alive.
+  VoidCallback observeDownload(
+    ValueChanged<ImageChunkEvent> report,
+    VoidCallback done,
+  ) {
+    final fetch = MediaImageProvider._inFlight[_fetchKey];
+    if (fetch == null) {
+      done();
+      return () {};
+    }
+    var listening = true;
+    void update() {
+      final event = fetch.progress.value;
+      if (event != null) report(event);
+    }
+
+    fetch.progress.addListener(update);
+    update();
+    fetch.bytes.whenComplete(() {
+      if (listening) done();
+    }).ignore();
+    return () {
+      listening = false;
+      fetch.progress.removeListener(update);
+    };
+  }
+}
+
 /// One download shared by every load of the same URL, auth scope and role
 /// (direct or thumbnail fallback). It is aborted once every load waiting for
 /// it has been abandoned, and a load that arrives after that starts a new
@@ -253,8 +291,8 @@ class _SharedFetch {
     required this.onFinished,
   }) {
     bytes = load(this).whenComplete(() {
+      // A viewer can keep completed bytes available for a later pinch.
       _done = true;
-      onFinished(this);
     });
     // Waiting loads handle errors; an abandoned download has none left.
     bytes.ignore();
@@ -307,8 +345,8 @@ class _SharedFetch {
   /// Called once per joined load, when it is abandoned or has its result.
   void leave() {
     _waiting--;
-    if (_waiting == 0 && !_done && !_abort.isCompleted) {
-      _abort.complete();
+    if (_waiting == 0 && !_abort.isCompleted) {
+      if (!_done) _abort.complete();
       onFinished(this);
     }
   }

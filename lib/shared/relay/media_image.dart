@@ -330,14 +330,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       // Each decode size is its own cache entry (see [ResizeImage]), so one
       // URL shown at two sizes resolves twice. Share the download instead of
       // fetching the same bytes once per size.
-      final fetchKey = _fetchKey;
-      final fetch = _inFlight[fetchKey] ??= _SharedFetch(
-        _loadBytes,
-        onFinished: (fetch) {
-          _inFlight.removeWhere((_, shared) => shared == fetch);
-        },
-      );
-      fetch.join();
+      final fetch = _joinFetch();
       onFetch(fetch);
       void reportProgress() {
         final event = fetch.progress.value;
@@ -676,21 +669,25 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
-  /// [url]'s encoded bytes for a native surface that decodes them itself,
-  /// such as the iOS emoji picker. Joins the same shared download as image
-  /// loads of [url], so it reads [diskCache] first and saves downloaded bytes
-  /// once they decode. Saved bytes that fail to decode are removed, so the
-  /// next request downloads them again. Completing [cancel] leaves the
-  /// download, which stops once no load is waiting for it.
-  Future<Uint8List> loadEncodedBytes({required Future<void> cancel}) async {
-    final fetchKey = _fetchKey;
-    final fetch = _inFlight[fetchKey] ??= _SharedFetch(
+  _SharedFetch _joinFetch() {
+    final fetch = _inFlight[_fetchKey] ??= _SharedFetch(
       _loadBytes,
-      onFinished: (fetch) {
-        _inFlight.removeWhere((_, shared) => shared == fetch);
-      },
+      onFinished: (fetch) =>
+          _inFlight.removeWhere((_, shared) => shared == fetch),
     );
-    fetch.join();
+    return fetch..join();
+  }
+
+  /// Validated bytes for native surfaces and viewer preloads. Shares the
+  /// disk lookup and download with image loads, evicting corrupt disk hits.
+  /// Completing [cancel] releases this reader and stops an unshared transfer.
+  /// With [retainUntilCancelled], keep the validated bytes joinable for a
+  /// later pinch even when the disk cache is unavailable or still writing.
+  Future<Uint8List> loadEncodedBytes({
+    required Future<void> cancel,
+    bool retainUntilCancelled = false,
+  }) async {
+    final fetch = _joinFetch();
     var cancelled = false;
     var left = false;
     void leave() {
@@ -705,21 +702,22 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
         leave();
       }),
     );
-    final Uint8List bytes;
+    var retained = false;
     try {
-      bytes = await fetch.bytes;
+      final bytes = await fetch.bytes;
+      if (cancelled) throw StateError('Media bytes load cancelled');
+      try {
+        await _checkDecodes(bytes, fetch.source);
+      } on Object {
+        fetch.settle(decoded: false);
+        rethrow;
+      }
+      fetch.settle(decoded: true);
+      retained = retainUntilCancelled;
+      return bytes;
     } finally {
-      leave();
+      if (!retained) leave();
     }
-    if (cancelled) throw StateError('Media bytes load cancelled');
-    try {
-      await _checkDecodes(bytes, fetch.source);
-    } on Object {
-      fetch.settle(decoded: false);
-      rethrow;
-    }
-    fetch.settle(decoded: true);
-    return bytes;
   }
 
   /// Throws, and puts [source] on cooldown, when [bytes] do not decode. A

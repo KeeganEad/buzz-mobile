@@ -208,7 +208,7 @@ bool _hasImageTransform(Matrix4 transform) {
 /// A hairline across the top that fills as the copy of [url] the viewer
 /// zooms into downloads, so a photo that is about to sharpen says so. It
 /// fades in, so a copy read from disk doesn't flash it, and fades out once
-/// the copy shows or fails.
+/// the download finishes or fails.
 class _FullResolutionLoadingBar extends HookConsumerWidget {
   const _FullResolutionLoadingBar({
     super.key,
@@ -226,44 +226,19 @@ class _FullResolutionLoadingBar extends HookConsumerWidget {
     final progress = useState<double?>(null);
     final settled = useState(false);
     useEffect(() {
-      ImageStream? stream;
-      late final ImageStreamListener listener;
-      // Progress needs no frames, so stop listening once the load ends;
-      // otherwise an animated image would keep delivering them.
-      void settle() {
-        settled.value = true;
-        stream?.removeListener(listener);
-        stream = null;
-      }
-
-      listener = ImageStreamListener(
-        (image, _) {
-          // Each listener owns the image handle it receives.
-          image.dispose();
-          settle();
-        },
-        onChunk: (event) {
-          final total = event.expectedTotalBytes;
-          progress.value = total == null || total <= 0
-              ? null
-              : event.cumulativeBytesLoaded / total;
-        },
-        onError: (_, _) => settle(),
-      );
-      // After the frame, so an original already in memory, which reports
-      // at once, doesn't change state during this build.
+      VoidCallback? stop;
+      // The image widget starts a pinch load during this frame.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
-        // Assigned before listening, since an image in memory reports
-        // during addListener.
-        final resolved = stream = fullResolutionMediaImageProvider(
-          ref,
-          url,
-          variant: variant,
-        ).resolve(createLocalImageConfiguration(context));
-        resolved.addListener(listener);
+        stop = fullResolutionMediaImageProvider(ref, url, variant: variant)
+            .observeDownload((event) {
+              final total = event.expectedTotalBytes;
+              progress.value = total == null || total <= 0
+                  ? null
+                  : event.cumulativeBytesLoaded / total;
+            }, () => settled.value = true);
       });
-      return () => stream?.removeListener(listener);
+      return () => stop?.call();
     }, [url, variant]);
 
     // Decorative: the photo is already on screen, so screen readers skip it.
