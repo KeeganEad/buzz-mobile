@@ -99,9 +99,13 @@ Map<InboxItem, _HeldActivity> _retainActivityRows(
     final radius = segmented
         ? segmentCorners(index == 0, index == shown.length - 1 && !joinsFeed)
         : null;
+    final content = tile(mark, index, radius, () => read(swipe: true));
+    // The exit supplies its own confirmation. Drop the live swipe backing.
     final child = KeyedSubtree(
       key: ValueKey(id),
-      child: tile(mark, index, radius, () => read(swipe: true)),
+      child: leaving.contains(id) && content is InboxReadSwipe
+          ? content.child
+          : content,
     );
     if (leaving.contains(id)) {
       return _explicitReadExit(

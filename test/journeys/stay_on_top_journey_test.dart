@@ -8,6 +8,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:file/memory.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -466,12 +467,26 @@ void main() {
         isTrue,
       );
       await app.settle();
-      final manual = find.text('Marked unread');
+      final manual = find.byKey(const ValueKey(_general));
       expect(manual, findsOneWidget);
       if (swipe) {
         await tester.drag(manual, const Offset(-330, 0));
       } else {
-        await tester.tap(find.byTooltip('Mark read'));
+        final action = CustomSemanticsAction.getIdentifier(
+          const CustomSemanticsAction(label: 'Mark read'),
+        );
+        final node = tester.getSemantics(
+          find.descendant(of: manual, matching: find.text('general')),
+        );
+        expect(
+          node.getSemanticsData().customSemanticsActionIds,
+          contains(action),
+        );
+        node.owner!.performAction(
+          node.id,
+          SemanticsAction.customAction,
+          action,
+        );
       }
       for (
         var i = 0;
@@ -484,7 +499,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      final feedback = swipe ? find.text('Mark read') : manual;
+      final feedback = find.text('Mark read');
       expect(feedback, findsOneWidget);
       expect(
         tester
