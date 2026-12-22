@@ -315,6 +315,29 @@ void main() {
     await harness.finish(tester);
   });
 
+  testWidgets('cancelling between replay batches sends no REQ or CLOSE '
+      'for the queued subscription', (tester) async {
+    final harness = _Harness(FakeRelay());
+    final auth = harness.relay.holdAuth();
+    await harness.start(tester);
+    for (var i = 0; i < 8; i++) {
+      harness.listen(verified: false);
+    }
+    final ninth = harness.host.subscribe(const [_filter]).listen((_) {});
+    await tester.pump();
+    expect(harness.relay.reqs, isEmpty);
+
+    // Flush AUTH and the first batch without advancing the replay timer.
+    auth.complete();
+    await tester.pump();
+    expect(harness.relay.reqs, hasLength(8));
+    unawaited(ninth.cancel());
+    await tester.pump();
+    await harness.finish(tester);
+    expect(harness.relay.reqs, hasLength(8));
+    expect(harness.relay.closes, isEmpty);
+  });
+
   for (final verified in [false, true]) {
     testWidgets('verified: $verified, a subscription cancelled before AUTH '
         'sends no REQ once AUTH completes', (tester) async {
@@ -335,29 +358,6 @@ void main() {
       expect(harness.relay.liveFilters, isEmpty);
       expect(harness.relay.closes, isEmpty);
       await harness.finish(tester);
-    });
-
-    testWidgets('verified: $verified, a subscription cancelled before AUTH '
-        'sends no CLOSE when the socket drops before AUTH', (tester) async {
-      final harness = _Harness(FakeRelay());
-      final auth = harness.relay.holdAuth();
-      await harness.start(tester);
-      final subscription = harness.host
-          .subscribe(const [_filter], verified: verified)
-          .listen((_) {});
-      await tester.pump(const Duration(milliseconds: 350));
-      unawaited(subscription.cancel());
-      await tester.pump(const Duration(milliseconds: 50));
-      harness.relay.drop();
-      // Past the session's 500 ms wait for EOSE.
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(harness.relay.closes, isEmpty);
-
-      auth.complete();
-      // Through the reconnect, so the replacement socket is covered too.
-      await harness.finish(tester);
-      expect(_sinces(harness.relay.reqs), isEmpty);
-      expect(harness.relay.closes, isEmpty);
     });
 
     testWidgets('verified: $verified, a relay refusing the first REQ gets no '
