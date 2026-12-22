@@ -706,8 +706,10 @@ class _MessageList extends HookConsumerWidget {
         }
       }
       final latest = entries.last.message;
+      // A linked channel that fits can leave space above the composer.
       final atBottom =
-          latestIsAtBoundary() &&
+          (latestIsAtBoundary() ||
+              (initialMessageId != null && visible.length == entries.length)) &&
           itemPositionsListener.itemPositions.value.any(
             (position) =>
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,
@@ -800,7 +802,6 @@ class _MessageList extends HookConsumerWidget {
         followsLatest.value = hasUserScrolled.value = isAtLatest.value = false;
         markTargetPlaced();
       },
-      viewportHeight: () => timelineViewportHeight.value,
       headerHeight: () => headerHeight.value,
       headerYielded: headerYielded,
     );

@@ -12930,6 +12930,10 @@ void main() {
         await tester.pumpAndSettle();
         final target = find.byKey(ValueKey('channel-message-group-msg$index'));
         final landedTop = tester.getRect(target).top;
+        final dock = find.byKey(const ValueKey('channel-composer-dock'));
+        double composerGap() =>
+            tester.getRect(dock).top - tester.getRect(target).bottom;
+        final initialGap = composerGap();
 
         if (count == 5) {
           final header = tester.getRect(find.byType(FrostedAppBar).first);
@@ -12960,10 +12964,15 @@ void main() {
           );
         }
         await tester.pumpAndSettle();
-        expect(
-          tester.getRect(target).top,
-          moreOrLessEquals(landedTop, epsilon: 0.5),
-        );
+        // The composer shrinks on blur. The newest row follows its edge.
+        if (index == count - 1) {
+          expect(composerGap(), moreOrLessEquals(initialGap, epsilon: 0.5));
+        } else {
+          expect(
+            tester.getRect(target).top,
+            moreOrLessEquals(landedTop, epsilon: 0.5),
+          );
+        }
 
         if (index != 70) return;
         // Once the reader scrolls, resizing must not snap back to the link.
@@ -12978,6 +12987,129 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.getRect(target).top, greaterThan(landedTop + 100));
       });
+    }
+
+    for (final beforeMount in [true, false]) {
+      testWidgets(
+        'linked continuation with keyboard at ${beforeMount ? "mount" : "jump"}',
+        (tester) async {
+          tester.view.physicalSize = const Size(390, 844);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          const keyboard = FakeViewPadding(bottom: 300);
+          if (beforeMount) tester.view.viewInsets = keyboard;
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [
+                for (var i = 0; i < 140; i++)
+                  _textMsg(
+                    id: 'msg$i',
+                    pubkey: 'alice',
+                    content: 'Message $i',
+                    createdAt: 1000 + i,
+                  ),
+              ],
+              initialMessageId: 'msg70',
+              focusComposer: true,
+            ),
+          );
+          if (!beforeMount) tester.view.viewInsets = keyboard;
+          await tester.pump();
+          void checkText() {
+            final text = tester.getRect(findRichText('Message 70').first);
+            final header = tester.getRect(find.byType(FrostedAppBar).first);
+            expect(text.top, greaterThanOrEqualTo(header.bottom));
+          }
+
+          checkText();
+          await tester.pumpAndSettle();
+          checkText();
+        },
+      );
+    }
+
+    testWidgets('linked newest message stays above a growing draft', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 40; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: 'alice',
+                content: 'Message $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+          initialMessageId: 'msg39',
+          focusComposer: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      final dock = find.byKey(const ValueKey('channel-composer-dock'));
+      final originalTop = tester.getRect(dock).top;
+      await tester.enterText(
+        find.byType(EditableText).first,
+        List.filled(5, 'line').join('\n'),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getRect(dock).top, lessThan(originalTop));
+      expect(
+        tester.getRect(findRichText('Message 39').first).bottom,
+        lessThanOrEqualTo(tester.getRect(dock).top + 0.5),
+      );
+    });
+
+    for (final (count, index) in [
+      (4, 0),
+      (5, 0),
+      (5, 2),
+      (5, 4),
+      (6, 0),
+      (7, 0),
+    ]) {
+      testWidgets(
+        'linked short channel reads through $count posts from msg$index',
+        (tester) async {
+          tester.view.physicalSize = const Size(390, 844);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          final readState = _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {},
+              version: 0,
+              forcedUnreadContexts: {_channelId: _channelId},
+            ),
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [
+                for (var i = 0; i < count; i++)
+                  _textMsg(
+                    id: 'msg$i',
+                    pubkey: i.isEven ? 'alice' : 'bob',
+                    content: 'Message $i',
+                    createdAt: 1000 + i,
+                  ),
+              ],
+              initialMessageId: 'msg$index',
+              readStateNotifier: readState,
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(readState.markedContexts[_channelId], 999 + count);
+          expect(readState.state.isForcedUnread(_channelId), isFalse);
+        },
+      );
     }
 
     testWidgets('a huge oldest message in landscape lands with its top shown', (
