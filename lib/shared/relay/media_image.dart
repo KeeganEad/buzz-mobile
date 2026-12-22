@@ -293,13 +293,21 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
           // must not keep the encoded bytes alive.
           onSettled: (decoded) {
             fetched?.settle(decoded: decoded);
-            final sharper = fetched?.sharper;
             final refresh = fetched?.refreshStale;
+            final upgrade = fetched?.upgrade;
             fetched = null;
-            if (decoded) {
-              completer._onVisible = sharper == null
-                  ? refresh
-                  : () => completer.upgrade(sharper, decode, key.scale);
+            if (decoded && upgrade != null) {
+              completer._onVisible = (deferred) {
+                if (!deferred && refresh != null) {
+                  refresh();
+                } else {
+                  completer.upgrade(
+                    () => upgrade(recheck: deferred),
+                    decode,
+                    key.scale,
+                  );
+                }
+              };
             }
             // Report only bytes that decoded, so observers such as the picker's
             // bytes cache never keep an error body.
@@ -421,7 +429,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final saved = await _readSaved(sizeUrl, fetch);
       if (saved == null) continue;
       if (requested == null || size.longEdge < requested.longEdge) {
-        fetch.sharper = () => _upgrade(cache, variantUrl);
+        fetch.upgrade = ({required recheck}) =>
+            _upgrade(cache, variantUrl, recheck: recheck);
       }
       return saved;
     }
@@ -433,12 +442,16 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// variant. A variant still being built is left for a later show to retry,
   /// since the stand-in already shows and the original is the large file the
   /// variant exists to avoid.
-  Future<Uint8List?> _upgrade(MediaDiskCache cache, String? variantUrl) async {
+  Future<Uint8List?> _upgrade(
+    MediaDiskCache cache,
+    String? variantUrl, {
+    required bool recheck,
+  }) async {
     if (variantUrl != null && !_missingVariants.contains(variantUrl)) {
-      final bytes = await _scheduleRefresh(cache, variantUrl);
+      final bytes = await _scheduleRefresh(cache, variantUrl, recheck: recheck);
       if (bytes != null || !_missingVariants.contains(variantUrl)) return bytes;
     }
-    return _scheduleRefresh(cache, url);
+    return _scheduleRefresh(cache, url, recheck: recheck);
   }
 
   /// [source]'s bytes downloaded, and saved once they decode.
@@ -527,6 +540,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     // removal of bytes that failed it.
     if (hit.isStale) {
       // Several decode sizes can share this disk read but appear at different times.
+      fetch.upgrade = ({required recheck}) =>
+          _scheduleRefresh(cache, source, recheck: recheck);
       var started = false;
       fetch.refreshStale = () {
         if (started) return;
@@ -540,7 +555,11 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// Queues a download of [source] into [cache]. Completes with its bytes,
   /// or null when it fails or the queue is full.
-  Future<Uint8List?> _scheduleRefresh(MediaDiskCache cache, String source) {
+  Future<Uint8List?> _scheduleRefresh(
+    MediaDiskCache cache,
+    String source, {
+    bool recheck = false,
+  }) {
     final key = (cache, source);
     final pending = _refreshing[key];
     if (pending != null) return pending;
@@ -549,7 +568,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     _refreshing[key] = done.future;
     _refreshQueue.add(() async {
       try {
-        done.complete(await _refresh(cache, source));
+        done.complete(await _refresh(cache, source, recheck: recheck));
       } finally {
         _refreshing.remove(key);
       }
@@ -571,10 +590,23 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
-  Future<Uint8List?> _refresh(MediaDiskCache cache, String source) async {
+  Future<Uint8List?> _refresh(
+    MediaDiskCache cache,
+    String source, {
+    required bool recheck,
+  }) async {
     try {
       // Nobody is waiting on it, so it stops only when its cache retires.
       if (cache.isClosed) return null;
+      // Another decode width may have saved the requested copy while this
+      // stream was hidden. Check inside the queue so concurrent readers join.
+      if (recheck) {
+        final saved =
+            await cache.read(source) ??
+            (source == url ? null : await cache.read(url));
+        if (cache.isClosed) return null;
+        if (saved != null && !saved.isStale) return saved.bytes;
+      }
       if (source == url) return await _refreshOriginal(cache);
       final response = await _fetch(source, cache.closed);
       // Nothing displays these bytes yet, so check they decode before they
@@ -656,8 +688,12 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       rethrow;
     }
     fetch.settle(decoded: true);
-    fetch.refreshStale?.call();
-    unawaited(fetch.sharper?.call());
+    final refresh = fetch.refreshStale;
+    if (refresh != null) {
+      refresh();
+    } else {
+      unawaited(fetch.upgrade?.call(recheck: false));
+    }
     return bytes;
   }
 

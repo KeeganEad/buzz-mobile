@@ -4,6 +4,7 @@ class _PreviewCache extends MediaDiskCache {
   _PreviewCache(this.fifth, this.relay) : super.open(null);
   final String fifth;
   final bool relay;
+  final writes = <String, Uint8List>{};
   final saved = Completer<void>();
   @override
   Future<void> write(
@@ -12,7 +13,8 @@ class _PreviewCache extends MediaDiskCache {
     required bool immutable,
     String extension = 'file',
   }) async {
-    saved.complete();
+    writes[url] = bytes;
+    if (!saved.isCompleted) saved.complete();
   }
 
   final reading = Completer<void>();
@@ -23,6 +25,8 @@ class _PreviewCache extends MediaDiskCache {
 
   @override
   Future<MediaDiskCacheHit?> read(String url) async {
+    final written = writes[url];
+    if (written != null) return (bytes: written, isStale: false);
     if (relay && (url == fifth || url.endsWith('.large.webp'))) return null;
     if (url == fifth || url.endsWith('.medium.webp')) {
       if (!reading.isCompleted) reading.complete();
@@ -33,9 +37,83 @@ class _PreviewCache extends MediaDiskCache {
   }
 }
 
+Future<void> _waitForPreview(WidgetTester tester, bool Function() ready) async {
+  for (var i = 0; i < 200 && !ready(); i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+  }
+  expect(ready(), true);
+}
+
 void carouselPreviewTests() {
   for (final target in ['stale external', 'large', 'original']) {
     final relay = target != 'stale external';
+    testWidgets('deferred $target reuses a completed write at another width', (
+      tester,
+    ) async {
+      const base = 'https://relay.example';
+      final url = relay
+          ? '$base/media/${'ef' * 32}.png'
+          : 'https://example.com/stale.png';
+      final disk = _PreviewCache(url, relay)..release.complete();
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        requests.add(request.url.toString());
+        return http.Response.bytes(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          ),
+          200,
+          headers: {'content-type': 'image/png'},
+        );
+      });
+      addTearDown(client.close);
+      final provider = MediaImageProvider(
+        url: url,
+        auth: MediaGetAuthService(baseUrl: base, nsec: null),
+        client: client,
+        diskCache: disk,
+        variant: target == 'large' ? MediaVariant.large : null,
+      );
+      final widths = <int>[];
+      void record(ImageInfo image, bool sync) {
+        widths.add(image.image.width);
+        image.dispose();
+      }
+
+      final hidden = provider.resolve(ImageConfiguration.empty);
+      final preload = MediaPrecacheListener(record);
+      hidden.addListener(preload);
+      await _waitForPreview(tester, () => widths.isNotEmpty);
+      hidden.removeListener(preload);
+      expect(widths, [2]);
+      expect(requests, isEmpty);
+      final other = ResizeImage(
+        provider,
+        width: 1,
+      ).resolve(ImageConfiguration.empty);
+      final visible = ImageStreamListener(record);
+      other.addListener(visible);
+      await _waitForPreview(tester, () => disk.saved.isCompleted);
+      other.removeListener(visible);
+      await tester.pump();
+      widths.clear();
+      final restored = provider.resolve(ImageConfiguration.empty);
+      expect(restored.completer, same(hidden.completer));
+      restored.addListener(visible);
+      expect(widths, [2]);
+      await _waitForPreview(
+        tester,
+        () => widths.length > 1 || requests.length > 1,
+      );
+      expect(requests, hasLength(1));
+      expect(widths, [2, 1]);
+      restored.removeListener(visible);
+      await disk.dispose();
+    });
+
     testWidgets('hidden fifth photo waits for a reader ($target)', (
       tester,
     ) async {
@@ -103,17 +181,8 @@ void carouselPreviewTests() {
             .last;
         final key = await provider.obtainKey(ImageConfiguration.empty);
         final cache = PaintingBinding.instance.imageCache;
-        Future<void> waitFor(bool Function() ready) async {
-          for (var i = 0; i < 200 && !ready(); i++) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 10)),
-            );
-            await tester.pump();
-          }
-          expect(ready(), true, reason: '$requests ${cache.statusForKey(key)}');
-        }
 
-        await waitFor(() => disk.reading.isCompleted);
+        await _waitForPreview(tester, () => disk.reading.isCompleted);
         var painted = false;
         final listener = ImageStreamListener((image, _) {
           painted = true;
@@ -127,7 +196,7 @@ void carouselPreviewTests() {
 
         ImageStream? visible = shared ? subscribe() : null;
         disk.release.complete();
-        await waitFor(() => cache.statusForKey(key).keepAlive);
+        await _waitForPreview(tester, () => cache.statusForKey(key).keepAlive);
         await tester.pumpWidget(const SizedBox());
         if (!shared) {
           expect(cache.statusForKey(key).live, isFalse);
@@ -135,7 +204,7 @@ void carouselPreviewTests() {
           visible = subscribe();
         }
         expect(painted, true);
-        await waitFor(() => disk.saved.isCompleted);
+        await _waitForPreview(tester, () => disk.saved.isCompleted);
         visible!.removeListener(listener);
         painted = false;
         final again = subscribe();

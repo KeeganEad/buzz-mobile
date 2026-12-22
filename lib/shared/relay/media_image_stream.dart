@@ -61,12 +61,12 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
   var _disposed = false;
 
   void _reportProgress(ImageChunkEvent event) => reportImageChunkEvent(event);
-  VoidCallback? _onVisible;
+  void Function(bool deferred)? _onVisible;
 
-  void _startRefresh() {
+  void _startRefresh({bool deferred = false}) {
     final action = _onVisible;
     _onVisible = null;
-    action?.call();
+    action?.call(deferred);
   }
 
   /// Replaces the smaller stand-in with the requested size once [download]
@@ -84,7 +84,7 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
       final bytes = await download();
       if (_disposed) return;
       if (bytes == null) {
-        _onVisible = () => upgrade(download, decode, scale);
+        _onVisible = (_) => upgrade(download, decode, scale);
         return;
       }
       final ui.Image image;
@@ -156,7 +156,7 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
   void addListener(ImageStreamListener listener) {
     _listeners.add(listener);
     super.addListener(listener);
-    if (listener is! MediaPrecacheListener) _startRefresh();
+    if (listener is! MediaPrecacheListener) _startRefresh(deferred: true);
   }
 
   @override
@@ -233,9 +233,9 @@ class _SharedFetch {
   /// Completes when every load waiting for this download was abandoned.
   Future<void> get aborted => _abort.future;
 
-  /// Downloads the requested size in the background, for a smaller saved
-  /// copy standing in for it. Completes with null when that fails.
-  Future<Uint8List?> Function()? sharper;
+  /// A hidden preview may have become outdated at another decode width.
+  /// Recheck disk before resuming a deferred download.
+  Future<Uint8List?> Function({required bool recheck})? upgrade;
 
   /// The URL that supplied the bytes, from disk or the network: [url], or
   /// one of its variants.
