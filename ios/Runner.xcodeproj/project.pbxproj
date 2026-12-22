@@ -189,6 +189,7 @@
 		4A71C0122F40900100A17E01 /* NativeEmojiPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeEmojiPickerView.swift; sourceTree = "<group>"; };
 		4A71C0162F40B00100A17E01 /* HuddleMediaPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HuddleMediaPlugin.swift; sourceTree = "<group>"; };
 		4A71C0182F40C00100A17E01 /* HuddleAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HuddleAudioEngine.swift; sourceTree = "<group>"; };
+		4A71C0192F40C00100A17E01 /* HuddleAudioPlayer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = HuddleAudioPlayer.h; sourceTree = "<group>"; };
 		4A71C01A2F40D00100A17E01 /* NativeProfileTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeProfileTextEditor.swift; sourceTree = "<group>"; };
 		F84390190000000000000002 /* NativeStatusEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeStatusEditor.swift; sourceTree = "<group>"; };
 		7B81D01A2F40D00100A17E01 /* NativeCommunityEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCommunityEntry.swift; sourceTree = "<group>"; };
@@ -388,6 +389,7 @@
 				4A71C0122F40900100A17E01 /* NativeEmojiPickerView.swift */,
 				4A71C0162F40B00100A17E01 /* HuddleMediaPlugin.swift */,
 				4A71C0182F40C00100A17E01 /* HuddleAudioEngine.swift */,
+				4A71C0192F40C00100A17E01 /* HuddleAudioPlayer.h */,
 				C0AF00000000000000000002 /* NativeConfirmationDialog.swift */,
 				C0AF00000000000000000022 /* NativePresenceMenu.swift */,
 				A4DC00000000000000000022 /* ActiveDaysWheel.swift */,
