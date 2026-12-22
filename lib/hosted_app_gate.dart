@@ -10,6 +10,7 @@ import 'features/onboarding/hosted_connect_page.dart';
 import 'features/onboarding/self_hosted_entry_sheet.dart';
 import 'shared/auth/auth.dart';
 import 'shared/community/community_provider.dart';
+import 'shared/community/paired_community_landing.dart';
 import 'shared/theme/grid.dart';
 import 'shared/theme/theme_extensions.dart';
 import 'shared/widgets/mobile_tab_footer_backdrop.dart';
@@ -106,8 +107,19 @@ class HostedAppGate extends HookConsumerWidget {
                 flow.stage == HostedFlowStage.working &&
                 flow.account.account == null));
     final fullScreenSetup = visible && !openingSignIn;
+    // Sign-in can finish before the relay identity loads or the entry
+    // sheet and pairing landing have yielded Home. After that first handoff,
+    // links can open over another conversation as usual.
+    final homeReady = useRef(false);
+    if (!authenticated) homeReady.value = false;
+    if (authenticated && !visible && !homeReady.value) {
+      homeReady.value =
+          !ref.watch(activeCommunityProvider.select((v) => v.isLoading)) &&
+          ref.watch(pairedCommunityLandingProvider) == null &&
+          (ModalRoute.isCurrentOf(context) ?? true);
+    }
     return DeepLinkDispatcher(
-      dispatchMessageLinks: authenticated && !visible,
+      dispatchMessageLinks: homeReady.value && !visible,
       onboardingHandler: (routeContext, link) async {
         final relay = link.relayUrl;
         if (relay != null &&

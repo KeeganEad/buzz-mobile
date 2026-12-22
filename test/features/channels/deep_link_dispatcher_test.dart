@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buzz/hosted_app_gate.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -1172,37 +1173,44 @@ void main() {
       expect(find.text('Join this Buzz community?'), findsOneWidget);
       expect(inviteContainer.read(pendingDeepLinkProvider), isNull);
 
-      final messageContainer = ProviderContainer(
-        overrides: [
-          pendingDeepLinkProvider.overrideWith(
-            () => _FakePendingDeepLinkNotifier(
-              const MessageDeepLink(
-                channelId: 'channel-1',
-                messageId: 'message-1',
-              ),
-            ),
-          ),
-        ],
+      final active = Completer<Community?>();
+      final signedIn = ValueNotifier(false);
+      addTearDown(signedIn.dispose);
+      final pending = _RecordingPendingDeepLinkNotifier(
+        const MessageDeepLink(channelId: 'channel-1', messageId: 'message-1'),
       );
-      addTearDown(messageContainer.dispose);
+      final session = _MetadataRelaySession(const []);
       await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: messageContainer,
-          child: const MaterialApp(
-            home: DeepLinkDispatcher(
-              dispatchMessageLinks: false,
-              child: Scaffold(body: Text('Pairing')),
+        WidgetHelpers.testable(
+          overrides: [
+            communityStorageProvider.overrideWithValue(inviteStorage),
+            activeCommunityProvider.overrideWith((_) => active.future),
+            pendingDeepLinkProvider.overrideWith(() => pending),
+            channelsProvider.overrideWith(
+              () => _FakeChannelsNotifier(Future.value([])),
+            ),
+            relaySessionProvider.overrideWith(() => session),
+          ],
+          child: ValueListenableBuilder(
+            valueListenable: signedIn,
+            builder: (_, authenticated, _) => HostedAppGate(
+              authenticated: authenticated,
+              child: const Text('Pairing'),
             ),
           ),
         ),
       );
       await tester.pump();
-
-      expect(
-        messageContainer.read(pendingDeepLinkProvider),
-        isA<MessageDeepLink>(),
-      );
-      expect(find.text('Pairing'), findsOneWidget);
+      expect(pending.consumeCalls, 0);
+      signedIn.value = true;
+      await tester.pump();
+      await tester.pump();
+      expect(pending.consumeCalls, 0);
+      active.complete(_firstCommunity);
+      await tester.pumpAndSettle();
+      expect(pending.consumeCalls, 1);
+      expect(session.filters, hasLength(1));
+      expect(find.text('Conversation not found here'), findsOneWidget);
     },
   );
 
