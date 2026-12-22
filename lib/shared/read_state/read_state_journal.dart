@@ -78,6 +78,9 @@ extension ReadStateJournal on ReadStateManager {
         _ownFollows[entry.key as String] = Map<String, Object?>.from(
           entry.value as Map,
         );
+        _savedOwnFollows[entry.key as String] = Map<String, Object?>.from(
+          entry.value as Map,
+        );
       }
       for (final entry
           in ((journal['followExtra'] as Map?) ?? const {}).entries) {
@@ -87,6 +90,7 @@ extension ReadStateJournal on ReadStateManager {
       for (final entry
           in ((journal['followEdits'] as Map?) ?? const {}).entries) {
         _followEdits[entry.key as String] = entry.value as int;
+        _savedFollowEdits[entry.key as String] = entry.value as int;
       }
       for (final entry
           in ((journal['followCaptured'] as Map?) ?? const {}).entries) {
@@ -286,7 +290,7 @@ extension ReadStateJournal on ReadStateManager {
         if (!_initialSeedComplete) 'seedPending': _seedBaseline ?? true,
       });
       final follows = {
-        for (final key in threadFollows.keys) key: _followEdits[key] ?? 0,
+        for (final key in syncedThreadFollows.keys) key: _followEdits[key] ?? 0,
       };
       try {
         await _storage.writeJournal(_journalKey, encoded, owner: _journalOwner);

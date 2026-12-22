@@ -24,7 +24,7 @@ extension _HomeControls on HomePage {
     Widget Function() searchButton,
     Widget Function(ValueChanged<bool>) newMessageButton,
     Widget Function() activityButton,
-    Widget Function() segmentControl,
+    Widget Function({bool divider}) segmentControl,
     VoidCallback openActivityFilters,
   })
   _headerControls({
@@ -229,13 +229,14 @@ extension _HomeControls on HomePage {
         ),
       ),
     );
-    Widget segmentControl() => Padding(
+    Widget segmentControl({bool divider = true}) => Padding(
       padding: EdgeInsets.only(
         top:
-            hasRail ||
-                usesPhoneHomeToolbar(context) ||
-                (MediaQuery.sizeOf(context).shortestSide < 600 &&
-                    defaultTargetPlatform == TargetPlatform.android)
+            divider &&
+                (hasRail ||
+                    usesPhoneHomeToolbar(context) ||
+                    (MediaQuery.sizeOf(context).shortestSide < 600 &&
+                        defaultTargetPlatform == TargetPlatform.android))
             ? phoneFilterTopGap +
                   math.max(
                     0.0,
@@ -248,9 +249,14 @@ extension _HomeControls on HomePage {
       child: DecoratedBox(
         key: const ValueKey('inbox-tab-divider'),
         decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(width: 0, color: context.colors.outlineVariant),
-          ),
+          border: divider
+              ? Border(
+                  bottom: BorderSide(
+                    width: 0,
+                    color: context.colors.outlineVariant,
+                  ),
+                )
+              : null,
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
@@ -493,7 +499,7 @@ Widget _workspaceList(
   required bool wide,
   required bool hasRail,
   required bool phoneNavigation,
-  required bool activitySelected,
+  required bool listOwnsFooter,
   required bool activityChatShown,
   required double? sidebarWidth,
   required double barTop,
@@ -525,13 +531,12 @@ Widget _workspaceList(
           padding: paneMedia.padding.copyWith(
             bottom: phoneNavigation
                 ? barTop + tabBarReserve
-                : paneMedia.padding.bottom + (activitySelected ? 0 : footer),
+                : paneMedia.padding.bottom + (listOwnsFooter ? 0 : footer),
           ),
           viewPadding: paneMedia.viewPadding.copyWith(
             bottom: phoneNavigation
                 ? tabBarReserve
-                : paneMedia.viewPadding.bottom +
-                      (activitySelected ? 0 : footer),
+                : paneMedia.viewPadding.bottom + (listOwnsFooter ? 0 : footer),
           ),
         ),
         child: destinations,

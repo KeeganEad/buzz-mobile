@@ -23,6 +23,14 @@ extension _UnreadDeletions on ChannelsNotifier {
     while (deleted.length > _unreadCatchUpLimit) {
       deleted.remove(deleted.first);
     }
+    // A saved marker never occupied a slot in the relay history window.
+    _restoredMarkers.removeWhere((id, markers) {
+      if (channelId != null && id != channelId) return false;
+      final before = markers.length;
+      markers.removeWhere((key, _) => targets.contains(key));
+      if (before != markers.length) _observedUnreadRevisions.touch(id);
+      return markers.isEmpty;
+    });
     final channels = channelId == null
         ? _observedUnreadEventsByChannel.keys.toList()
         : [channelId];

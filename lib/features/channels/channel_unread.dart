@@ -56,9 +56,8 @@ _computeHighlights({
   if (!readState.isReady) return highlights;
 
   final forcedChannelIds = readState.locallyForcedChannelIds;
-  final latestObservedByChannel = channelsNotifier.latestObservedByChannel;
-  final observedEventsByChannel =
-      channelsNotifier.observedUnreadEventsByChannel;
+  final latestObservedByChannel = channelsNotifier.latestForDisplay;
+  final observedEventsByChannel = channelsNotifier.unreadForDisplayAndMarkRead;
   // Lists rebuild far more often than unread evidence changes, and a backlog
   // can hold a thousand events per channel: reuse each channel's outcome
   // until its events or the read state change.

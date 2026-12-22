@@ -264,12 +264,16 @@ class ChannelsPage extends HookConsumerWidget {
         messages && defaultTargetPlatform == TargetPlatform.android;
     final strip =
         DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
+    final androidSidebar =
+        defaultTargetPlatform == TargetPlatform.android &&
+        strip == null &&
+        DuoToolbarScope.besideConversationOf(context);
     final scrollingMessagesFilters =
+        (messages && androidSidebar) ||
         (iosMessages && (strip != null || usesPhoneHomeToolbar(context))) ||
         (androidMessages &&
             strip == null &&
-            MediaQuery.sizeOf(context).shortestSide < 600 &&
-            !DuoToolbarScope.besideConversationOf(context));
+            MediaQuery.sizeOf(context).shortestSide < 600);
     final largeMessagesTitle = iosMessages && !scrollingMessagesFilters;
     final duoPins = iosMessages && strip != null && soloSliver != null;
     final androidTitle = androidMessages && !scrollingMessagesFilters;
@@ -289,7 +293,7 @@ class ChannelsPage extends HookConsumerWidget {
                   (expandedTitleStyle?.height ?? 1.25) +
               Grid.xs
         : 0.0;
-    // On phones and iOS Duo the chip row belongs to the scrolling inventory.
+    // The compact header scrolls its filters with the list.
     final chipsHeight = messages ? topLevelFilterRowHeight(context) : 0.0;
     final headerBottomPadding =
         (messages ? 0.0 : _kTopSectionBottomPadding) +

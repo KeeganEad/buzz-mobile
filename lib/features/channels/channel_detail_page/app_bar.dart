@@ -18,8 +18,8 @@ double _twoLineAppBarTitleContentHeight(BuildContext context) {
 
 class _ConversationAppBarTitle extends StatelessWidget {
   const _ConversationAppBarTitle({
-    required this.channel,
     required this.isChat,
+    required this.channel,
     required this.label,
     required this.subtitle,
     required this.presence,
@@ -27,8 +27,8 @@ class _ConversationAppBarTitle extends StatelessWidget {
     this.avatars = const [],
   });
 
-  final Channel channel;
   final bool isChat;
+  final Channel channel;
   final List<IosNavigationAction> avatars;
   final String label;
   final String subtitle;
@@ -37,8 +37,11 @@ class _ConversationAppBarTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final stacked =
+        ConversationRailBackScope.enabledOf(context) ||
+        usesPhoneConversationHeader(context);
     final prefix = channel.isDm ? 'dm' : 'channel';
-    if (usesPhoneConversationHeader(context) && avatars.isNotEmpty) {
+    if (stacked && avatars.isNotEmpty) {
       return PhoneConversationHeader(
         isChat: isChat,
         avatars: avatars,
@@ -61,7 +64,9 @@ class _ConversationAppBarTitle extends StatelessWidget {
           avatars.first.avatarIsAgent,
         );
     final compactCapsule =
-        defaultTargetPlatform == TargetPlatform.android && avatars.isNotEmpty;
+        defaultTargetPlatform == TargetPlatform.android &&
+        avatars.isNotEmpty &&
+        !stacked;
     if (compactCapsule) {
       return Semantics(
         button: true,
@@ -88,26 +93,9 @@ class _ConversationAppBarTitle extends StatelessWidget {
                         key: ValueKey('$prefix-header-text-stack'),
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          ExcludeSemantics(
-                            child: SizedBox.square(
-                              key: const ValueKey('dm-header-avatar'),
-                              dimension: 36,
-                              child: FittedBox(
-                                child: DmHeaderCluster(
-                                  count: avatars.length,
-                                  builder: (i, size) => Transform.scale(
-                                    scale: avatars[i].avatarIsAgent ? 0.9 : 1,
-                                    child: DmHeaderPortrait(
-                                      imageUrl: avatars[i].imageUrl,
-                                      size: size,
-                                      standalone: avatars.length == 1,
-                                      isAgent: avatars[i].avatarIsAgent,
-                                      initial: avatars[i].avatarInitial ?? '?',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
+                          conversationHeaderPortrait(
+                            avatars,
+                            portraitKey: const ValueKey('dm-header-avatar'),
                           ),
                           const SizedBox(width: 8),
                           Flexible(
@@ -174,6 +162,12 @@ class _ConversationAppBarTitle extends StatelessWidget {
                       child: Text(
                         label,
                         key: ValueKey('$prefix-header-name'),
+                        semanticsLabel:
+                            defaultTargetPlatform == TargetPlatform.android &&
+                                !channel.isDm &&
+                                channel.visibility == 'private'
+                            ? '$label, Private channel'
+                            : null,
                         textAlign: TextAlign.center,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -302,23 +296,22 @@ class _ConversationAppBarTitle extends StatelessWidget {
   }
 }
 
-// The toolbar already contributes 8 dp below the title. Keep the extra
-// 4 dp below the chat name so it sits directly under the portraits.
 double _channelHeaderBottom(BuildContext context) =>
-    usesPhoneConversationHeader(context)
+    usesPhoneConversationHeader(context) ||
+        ConversationRailBackScope.enabledOf(context)
     ? Grid.half
-    : conversationNavigationBottomPadding(context);
+    : conversationNavigationBottomPadding(context, detail: true);
 
 FrostedAppBar _useChannelAppBar(
   BuildContext context,
   WidgetRef ref, {
   required Channel resolvedChannel,
-  required bool isChat,
   required bool stableStreamChrome,
   required ValueListenable<bool> messageActionBackdropActive,
   required ({String label, List<IosNavigationAction> avatars}) dmHeader,
   required double appBarTitleContentHeight,
   required bool refreshing,
+  required bool isChat,
   required List<NostrEvent>? huddleEvents,
   required String? voiceAgent,
   required Future<void> Function() openChannelDetails,
@@ -334,6 +327,20 @@ FrostedAppBar _useChannelAppBar(
   final retentionLabel = useEphemeralTooltipLabel(resolvedChannel);
 
   final androidHeader = Theme.of(context).platform == TargetPlatform.android;
+  final huddle = huddleEvents == null
+      ? null
+      : _huddleNavigationAction(
+          context,
+          ref,
+          resolvedChannel,
+          huddleEvents,
+          voiceAgent: voiceAgent,
+        );
+  final railHuddle = ConversationRailBackScope.useHuddle(
+    context,
+    huddle?.label,
+    huddle?.onPressed,
+  );
   final headerBottom = _channelHeaderBottom(context);
   final headerInsets = duoContentInsetsOf(context);
   final implyLeading = ConversationPaneScope.showsBackOf(context);
@@ -342,7 +349,8 @@ FrostedAppBar _useChannelAppBar(
   );
   final centerTitle =
       defaultTargetPlatform != TargetPlatform.android ||
-      usesPhoneConversationHeader(context);
+      usesPhoneConversationHeader(context) ||
+      ConversationRailBackScope.enabledOf(context);
   final headerIconColor = context.colors.primary;
   final openDetails = stableStreamChrome
       ? openLatestChannelDetails
@@ -353,6 +361,7 @@ FrostedAppBar _useChannelAppBar(
     nativePaneSoftEdge: true,
     nativeTitleInsets: headerInsets,
     alignWithStatusRegion: true,
+    stackedFoldTitle: ConversationRailBackScope.enabledOf(context),
     automaticallyImplyLeading: implyLeading,
     hapticOnBack: androidHeader,
     alwaysFrosted: true,
@@ -366,16 +375,7 @@ FrostedAppBar _useChannelAppBar(
     // the title capsule shows that it is not current yet.
     nativeTitleRefreshing: refreshing,
     onNativeTitlePressed: openDetails,
-    nativeActions: [
-      if (huddleEvents != null)
-        _huddleNavigationAction(
-          context,
-          ref,
-          resolvedChannel,
-          huddleEvents,
-          voiceAgent: voiceAgent,
-        ),
-    ],
+    nativeActions: [if (huddle != null && !railHuddle) huddle],
     iconColor: headerIconColor,
     titleContentHeight: appBarTitleContentHeight,
     titleStyle: channelTitleTextStyle,
@@ -393,7 +393,7 @@ FrostedAppBar _useChannelAppBar(
       },
     ),
     actions: [
-      if (huddleEvents != null)
+      if (huddleEvents != null && !railHuddle)
         _HuddleButton(
           voiceAgent: voiceAgent,
           channel: resolvedChannel,
@@ -404,13 +404,13 @@ FrostedAppBar _useChannelAppBar(
   final stableHeader =
       useMemoized(() => stableStreamChrome ? buildHeader() : null, [
         stableStreamChrome,
+        isChat,
         androidHeader,
         headerBottom,
         headerInsets,
         implyLeading,
         messageActionBackdropActive,
         dmHeader.label,
-        isChat,
         resolvedChannel.visibility,
         if (stableStreamChrome)
           for (final avatar in dmHeader.avatars)

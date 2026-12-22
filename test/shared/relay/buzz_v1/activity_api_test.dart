@@ -43,6 +43,20 @@ void main() {
     for (final MapEntry(key: name, value: (info, want)) in cases.entries) {
       test(name, () => expect(buzzV1Advertised(info), want));
     }
+
+    test('the read-state signal is offered only where it is listed, with '
+        'the relay key that signs it', () {
+      String? author(Object? extensions, {Object? self}) => buzzV1SignalAuthor({
+        'supported_extensions': extensions,
+        'self': self ?? hex('a'),
+      });
+      const signal = 'buzz-v1-read-state-signal';
+      expect(author(['nip-er', signal]), hex('a'));
+      expect(author(['buzz-v1-carry-state']), isNull);
+      expect(author(signal), isNull);
+      expect(author([signal], self: 'not a key'), isNull);
+      expect(buzzV1SignalAuthor(null), isNull);
+    });
   });
 
   group('rows', () {

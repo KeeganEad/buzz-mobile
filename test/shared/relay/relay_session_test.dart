@@ -1812,6 +1812,58 @@ void main() {
     expect(disposeTimer.isActive, isFalse);
   });
 
+  test(
+    'subscribeLive cancelled while disconnected does not replay on connect',
+    () async {
+      final keychain = nostr.Keys.generate();
+      final sockets = <_ControlledRelaySocket>[];
+      final session = RelaySessionNotifier(
+        socketFactory:
+            ({
+              required wsUrl,
+              required nsec,
+              required onMessage,
+              required onConnected,
+              required onDisconnected,
+            }) {
+              final socket = _ControlledRelaySocket(
+                wsUrl: wsUrl,
+                nsec: nsec,
+                onMessage: onMessage,
+                onConnected: onConnected,
+                onDisconnected: onDisconnected,
+              );
+              sockets.add(socket);
+              return socket;
+            },
+      );
+      final container = ProviderContainer(
+        overrides: [
+          relaySessionProvider.overrideWith(() => session),
+          relayConfigProvider.overrideWith(
+            () => _FakeRelayConfigNotifier(
+              baseUrl: 'https://relay.example',
+              nsec: keychain.nsec,
+            ),
+          ),
+          authProvider.overrideWith(() => _AuthenticatedAuthNotifier()),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(authProvider.future);
+      final listener = container.listen(relaySessionProvider, (_, _) {});
+      addTearDown(listener.close);
+      await Future<void>.delayed(Duration.zero);
+
+      final (:ready, :cancel) = session.subscribeLive(_channelFilter, (_) {});
+      cancel();
+      sockets.single.connectSuccessfully();
+      await ready;
+      await Future<void>.delayed(Duration.zero);
+      expect(sockets.single.sent, isEmpty);
+    },
+  );
+
   test('rate-limited live CLOSED honours the gate floor', () async {
     final retryTimers = <_ManualTimer>[];
     final gateTimers = <_ManualTimer>[];

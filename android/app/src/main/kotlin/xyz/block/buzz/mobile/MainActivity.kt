@@ -156,6 +156,11 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val hasHinge = packageManager.hasSystemFeature("android.hardware.sensor.hinge_angle")
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "buzz/form_factor")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "hasHinge") result.success(hasHinge) else result.notImplemented()
+            }
         conversationPopup = ConversationPopup(this, flutterEngine.dartExecutor.binaryMessenger)
         deviceTranscriptionPlugin = DeviceTranscriptionPlugin(flutterEngine.dartExecutor.binaryMessenger)
         pushRegistrationPlugin = PushRegistrationPlugin(this, flutterEngine.dartExecutor.binaryMessenger)

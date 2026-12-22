@@ -1,3 +1,4 @@
+import 'dart:ui' show DisplayFeatureType;
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'adaptive_conversation_pane.dart';
 import 'bottom_up_page_route.dart';
@@ -38,8 +39,22 @@ part 'frosted_title_room.dart';
 part 'frosted_title_semantics.dart';
 
 /// Space below the Android conversation toolbar controls.
-double conversationNavigationBottomPadding(BuildContext context) =>
-    Theme.of(context).platform == TargetPlatform.android ? Grid.xxs : 0;
+double conversationNavigationBottomPadding(
+  BuildContext context, {
+  bool detail = false,
+}) {
+  if (Theme.of(context).platform != TargetPlatform.android) return 0;
+  if (detail &&
+      ConversationPaneScope.maybeOf(context) != null &&
+      usesConversationPanes(
+        context,
+        windowSize: ProfileWorkspace.windowSizeOf(context),
+      )) {
+    // The title row already leaves 8 dp above the sheet.
+    return 0;
+  }
+  return Grid.xxs;
+}
 
 /// Minimum height of the frosted app bar content area below the safe area.
 const _kBarContentMinHeight = buzzNavigationRowHeight;
@@ -125,7 +140,18 @@ double _rowTop(
   BuildContext context,
   double height,
   bool alignWithStatusRegion,
+  bool stackedFoldTitle,
 ) {
+  // The open Fold has room for the centered portrait between status icons.
+  // Keep the full inset on displays with a camera cutout along the top.
+  if (stackedFoldTitle &&
+      !MediaQuery.displayFeaturesOf(context).any(
+        (feature) =>
+            feature.type == DisplayFeatureType.cutout &&
+            feature.bounds.top <= 0,
+      )) {
+    return 0;
+  }
   final camera = alignWithStatusRegion ? duoCoverCameraCenterY(context) : null;
   final safeTop = MediaQuery.paddingOf(context).top;
   return camera == null ? safeTop : max(safeTop, camera - height / 2);
@@ -144,6 +170,7 @@ double frostedAppBarHeight(
   bool nativeLargeTitle = false,
   bool useNativeNavigation = true,
   bool alignWithStatusRegion = false,
+  bool stackedFoldTitle = false,
 }) {
   final portraitHeader =
       alignWithStatusRegion && defaultTargetPlatform == TargetPlatform.iOS
@@ -172,7 +199,7 @@ double frostedAppBarHeight(
         bottomHeight;
   }
   final height = _barContentHeight(context, titleStyle, titleContentHeight);
-  return _rowTop(context, height, alignWithStatusRegion) +
+  return _rowTop(context, height, alignWithStatusRegion, stackedFoldTitle) +
       height +
       bottomHeight;
 }
@@ -244,6 +271,9 @@ class FrostedAppBar extends StatelessWidget {
   /// surrounding scroll scope reports content beneath the controls.
   final bool frosted;
 
+  /// A containing header already supplies the backdrop for these controls.
+  final bool externalBackdrop;
+
   /// Keeps the backdrop stable regardless of scroll state on both platforms.
   /// Conversation headers use this while their timeline and composer resize.
   final bool alwaysFrosted;
@@ -293,6 +323,7 @@ class FrostedAppBar extends StatelessWidget {
 
   /// Places the header beside the unfolded portrait status cluster.
   final bool alignWithStatusRegion;
+  final bool stackedFoldTitle;
 
   /// Duration for coordinated native header and overlapping control movement.
   final Duration nativeLayoutDuration;
@@ -334,6 +365,7 @@ class FrostedAppBar extends StatelessWidget {
     this.nativeTitleInsets = EdgeInsets.zero,
     this.useNativeNavigation = true,
     this.alignWithStatusRegion = false,
+    this.stackedFoldTitle = false,
     this.nativeLayoutDuration = Duration.zero,
     this.nativeLeading,
     this.nativeActions,
@@ -356,6 +388,7 @@ class FrostedAppBar extends StatelessWidget {
     this.horizontalInset,
     this.iconColor,
     this.frosted = true,
+    this.externalBackdrop = false,
     this.alwaysFrosted = false,
   }) : assert(bottom == null || bottomHeight > 0);
 
@@ -838,6 +871,7 @@ class FrostedAppBar extends StatelessWidget {
           context,
           barContentHeight,
           alignWithStatusRegion && !useNativeNavigation,
+          stackedFoldTitle,
         );
     // Standing in for the native bar, [bottom] stays where the native bar
     // put it, so it doesn't jump while a route covers the page.
@@ -964,9 +998,19 @@ class FrostedAppBar extends StatelessWidget {
                   ),
             actions: actions.isEmpty
                 ? null
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: joinNavigationButtons(actions),
+                : Padding(
+                    padding: EdgeInsets.only(
+                      top: stackedFoldTitle
+                          ? max(
+                              0.0,
+                              MediaQuery.paddingOf(context).top - topPadding,
+                            )
+                          : 0,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: joinNavigationButtons(actions),
+                    ),
                   ),
             centered: centerTitle,
             // Text is sized to its content, so filling its room means it's
@@ -1050,6 +1094,9 @@ class FrostedAppBar extends StatelessWidget {
       );
     }
 
+    if (externalBackdrop) {
+      return Positioned(top: 0, left: 0, right: 0, child: background);
+    }
     final child = NavigationBackdrop(
       active: paintsFrost,
       fade: seeThrough,

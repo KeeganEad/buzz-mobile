@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/android_foldable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -9,6 +10,7 @@ import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/theme/app_theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 import '../../shared/theme/grid.dart';
+import '../../shared/widgets/dm_header_cluster.dart';
 import '../../shared/widgets/dm_header_portrait.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import '../../shared/widgets/profile_workspace.dart';
@@ -19,7 +21,9 @@ import 'dm_channel_labels.dart';
 bool usesPhoneConversationHeader(BuildContext context) {
   if (defaultTargetPlatform != TargetPlatform.android) return false;
   final size = ProfileWorkspace.windowSizeOf(context);
-  return size.width < 600 && size.height > size.width;
+  return size.width < 600 &&
+      size.height > size.width &&
+      !AndroidFoldable.compactOf(context);
 }
 
 const _phoneTitleHeight = 18.0;
@@ -200,6 +204,32 @@ class _PhonePortraits extends StatelessWidget {
     );
   }
 }
+
+Widget conversationHeaderPortrait(
+  List<IosNavigationAction> avatars, {
+  Key? portraitKey,
+  double size = 36,
+}) => ExcludeSemantics(
+  child: SizedBox.square(
+    key: portraitKey,
+    dimension: size,
+    child: FittedBox(
+      child: DmHeaderCluster(
+        count: avatars.length,
+        builder: (i, size) => Transform.scale(
+          scale: avatars[i].avatarIsAgent ? 0.9 : 1,
+          child: DmHeaderPortrait(
+            imageUrl: avatars[i].imageUrl,
+            size: size,
+            standalone: avatars.length == 1,
+            isAgent: avatars[i].avatarIsAgent,
+            initial: avatars[i].avatarInitial ?? '?',
+          ),
+        ),
+      ),
+    ),
+  ),
+);
 
 @visibleForTesting
 VoidCallback? debugOnSelectHeaderPortraits;

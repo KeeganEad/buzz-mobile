@@ -37,6 +37,7 @@ class FrostedScaffold extends HookWidget {
       nativeLargeTitle: bar.nativeLargeTitle,
       useNativeNavigation: bar.useNativeNavigation,
       alignWithStatusRegion: bar.alignWithStatusRegion,
+      stackedFoldTitle: bar.stackedFoldTitle,
     );
   }
 
@@ -119,11 +120,7 @@ class FrostedScaffold extends HookWidget {
   Widget build(BuildContext context) {
     final contentInsets = duoContentInsetsOf(context);
     final sheet = conversationSheet && usesConversationSheet(context);
-    final headerColor = !sheet
-        ? null
-        : context.theme.brightness == Brightness.dark
-        ? context.buzz.surfacePopover
-        : context.buzz.surfaceApp;
+    final headerColor = sheet ? context.conversationCanvas : null;
     final fullWidthHeader =
         extendHeaderUnderRail || contentInsets != EdgeInsets.zero;
     final scrollOffset = useValueNotifier(0.0);
