@@ -12,7 +12,8 @@ import '../../shared/relay/relay.dart';
 const _editableKinds = {EventKind.streamMessage, EventKind.streamMessageV2};
 
 /// [item] as its row shows it: with the text and tags of its latest permitted
-/// edit. Reads and watches that message's edits only while [visible].
+/// edit. Reads and watches that message's edits, and what judges them, only
+/// while [visible]. A hidden row keeps what it last showed.
 FeedItem useEditedFeedItem(
   WidgetRef ref,
   FeedItem item, {
@@ -26,10 +27,12 @@ FeedItem useEditedFeedItem(
         : null,
     [id, channelId, visible],
   );
-  // Hidden rows keep their text without following changes to it.
-  final edits = activityEditsProvider.select((edits) => edits[id]);
-  final found =
-      (visible ? ref.watch(edits) : ref.read(edits)) ?? const <NostrEvent>[];
+  final shown = useRef(item);
+  // Without edits, [useEditAuthority] watches and requests nothing.
+  final found = visible
+      ? ref.watch(activityEditsProvider.select((edits) => edits[id])) ??
+            const <NostrEvent>[]
+      : const <NostrEvent>[];
   final events = useMemoized(
     () => found.isEmpty
         ? found
@@ -54,18 +57,20 @@ FeedItem useEditedFeedItem(
     agentOwners: authority.owners,
     relayPubkey: authority.relayKey,
   )[id];
-  if (edit == null) return item;
-  return FeedItem(
-    id: item.id,
-    kind: item.kind,
-    pubkey: item.pubkey,
-    content: edit.content,
-    createdAt: item.createdAt,
-    channelId: item.channelId,
-    channelName: item.channelName,
-    tags: edit.tags,
-    category: item.category,
-  );
+  if (!visible) return shown.value.id == item.id ? shown.value : item;
+  return shown.value = edit == null
+      ? item
+      : FeedItem(
+          id: item.id,
+          kind: item.kind,
+          pubkey: item.pubkey,
+          content: edit.content,
+          createdAt: item.createdAt,
+          channelId: item.channelId,
+          channelName: item.channelName,
+          tags: edit.tags,
+          category: item.category,
+        );
 }
 
 final _editScopeProvider = Provider(

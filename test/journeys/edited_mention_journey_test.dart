@@ -1,4 +1,5 @@
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -11,10 +12,18 @@ const _launch = '22222222-2222-4222-8222-222222222222';
 void main() {
   testWidgets('a teammate edits posts that mentioned me: Activity shows the '
       'new text, and reads edits only for the rows on screen', (tester) async {
+    final relayKeys = nostr.Keys.generate();
+    var keyReads = 0;
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general', _launch: 'launch'},
       private: {_general},
+      overrides: [
+        relayAuthorProvider.overrideWith((ref, url) async {
+          keyReads++;
+          return relayKeys.public;
+        }),
+      ],
     );
     final avery = nostr.Keys.generate();
     var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -106,28 +115,65 @@ void main() {
     app.expectSees(['Blake took the launch plan']);
     expect(newReads(), isEmpty);
 
+    // The relay posted this one for Avery, whose edit counts once the relay's
+    // key is known.
+    final posted = app.relay.sign(
+      kind: EventKind.streamMessage,
+      content: 'weekly report is due',
+      createdAt: ++clock,
+      author: relayKeys,
+      tags: [
+        ['h', _general],
+        ['p', app.relay.pubkey],
+        ['actor', avery.public],
+      ],
+    );
+    await arrives(posted);
+    await arrives(edit(posted, 'weekly report is in'));
+    app.expectSees(['weekly report is in']);
+    expect(newReads(), hasLength(1));
+
     // With another tab open, new mentions, a rotation and a reconnect cost no
     // reads. Opening Activity then reads every row, whatever its channel, in
     // one request, including an edit missed while disconnected.
     await app.openTab('Messages');
+    expect(
+      find.text('weekly report is in', findRichText: true, skipOffstage: false),
+      findsOneWidget,
+    );
     final budget = mention('please review the budget', _launch);
     await arrives(budget);
-    tester.view.physicalSize = const Size(844, 390);
-    await app.settle();
-    tester.view.physicalSize = const Size(390, 844);
-    await app.settle();
+    keyReads = 0;
+    Future<void> rotate() async {
+      tester.view.physicalSize = const Size(844, 390);
+      await app.settle();
+      tester.view.physicalSize = const Size(390, 844);
+      await app.settle();
+    }
+
     app.relay.seed([
       edit(budget, 'budget is done, thanks'),
       edit(plan, 'launch plan moved to May'),
     ]);
-    await reconnect();
+    final offline = app.relay.holdAuth();
+    app.relay.drop();
+    await app.settle(const Duration(seconds: 9));
+    await rotate();
+    offline.complete();
+    await app.settle();
+    await rotate();
     expect(newReads(), isEmpty);
+    expect(keyReads, 0);
     await app.openTab('Activity');
-    app.expectSees(['budget is done, thanks', 'launch plan moved to May']);
+    app.expectSees([
+      'budget is done, thanks',
+      'launch plan moved to May',
+      'weekly report is in',
+    ]);
     expect(newReads(), [
       [
         allOf(
-          containsPair('#e', unorderedEquals([budget.id, plan.id])),
+          containsPair('#e', unorderedEquals([budget.id, plan.id, posted.id])),
           containsPair('#h', unorderedEquals([_launch, _general])),
         ),
       ],
