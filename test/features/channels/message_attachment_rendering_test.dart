@@ -7,6 +7,7 @@ import 'package:buzz/features/channels/media_viewer_page.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/media_loading_placeholder.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -100,6 +101,7 @@ Widget _gallery(
 ) => ProviderScope(
   overrides: [
     mediaHttpClientProvider.overrideWithValue(client),
+    mediaDiskCacheProvider.overrideWithValue(null),
     mediaGetAuthServiceProvider.overrideWithValue(auth),
   ],
   child: MaterialApp(
@@ -391,15 +393,82 @@ void main() {
     final width = tester.getSize(viewerImage).width;
     expect(width, greaterThan(320));
     await _waitForWidth(tester, painted, width);
-    expect(tester.widget<MediaImage>(viewerImage).decodeWidth, isNotNull);
+    expect(tester.widget<MediaImage>(viewerImage).decodeWidth, isNull);
     await _pinch(tester, 0);
     await _waitForWidth(tester, painted, 1200);
     expect(requests, [url]);
   });
 
+  final response = ValueVariant<bool>({true, false});
+  testWidgets(
+    'settled viewer joins a fallback or unchanged medium without disk',
+    (tester) async {
+      const channel = MethodChannel('buzz/data_saver');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => false);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final fallback = response.currentValue!;
+      final extension = fallback ? 'jpg' : 'png';
+      final bytes = base64Decode(mediaCodecFixtures[extension]!);
+      final original = '$_base/media/${sha256.convert(bytes)}';
+      final url = '$original.$extension';
+      final medium = '$original.medium.webp';
+      final release = Completer<void>();
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        final source = request.url.toString();
+        requests.add(source);
+        if (fallback && source == medium) return http.Response('', 404);
+        await release.future;
+        return http.Response.bytes(bytes, 200);
+      });
+      await tester.pumpWidget(
+        _gallery(
+          ['$_base/unused.png', url],
+          client,
+          MediaGetAuthService(baseUrl: _base, nsec: null),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final expected = [medium, if (fallback) url];
+      expect(requests, expected);
+      release.complete();
+      final image = find.byKey(
+        const ValueKey('message-media-image-viewer-image:1'),
+      );
+      final pixels = find.descendant(
+        of: image,
+        matching: find.byType(RawImage),
+      );
+      // Allow the relay content hash and the full decode to finish outside
+      // the fake clock. A painted fallback alone is not the selected image.
+      final preview = find.descendant(
+        of: image,
+        matching: find.byType(MediaImage),
+      );
+      for (var i = 0; i < 150; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 10));
+        if (preview.evaluate().isEmpty &&
+            tester.widgetList<RawImage>(pixels).any((w) => w.image != null)) {
+          break;
+        }
+      }
+      expect(preview, findsNothing);
+      expect(tester.widget<RawImage>(pixels).image, isNotNull);
+      expect(tester.widget<MediaImage>(image).decodeWidth, isNull);
+      await _pinch(tester, 1);
+      expect(requests, expected);
+    },
+    variant: response,
+  );
+
   final network = ValueVariant<bool>({true, false});
-  testWidgets('a late preview stays visible while the viewer warms bytes '
-      'for pinch', (tester) async {
+  testWidgets('a late preview stays visible while the original '
+      'loads for pinch', (tester) async {
     const dataSaver = MethodChannel('buzz/data_saver');
     final messenger = tester.binding.defaultBinaryMessenger;
     var metered = false;
@@ -475,7 +544,7 @@ void main() {
     final viewerImage = find.byKey(
       const ValueKey('message-media-image-viewer-image:0'),
     );
-    expect(tester.widget<MediaImage>(viewerImage).decodeWidth, isNotNull);
+    expect(tester.widget<MediaImage>(viewerImage).decodeWidth, isNull);
     await waitFor(() => progress.evaluate().isNotEmpty, 'the original loading');
     final half = bytes.length ~/ 2;
     original.add(bytes.sublist(0, half));
@@ -651,6 +720,7 @@ void main() {
         await release.future;
         return http.Response('', 500);
       }
+      if (source == url) await release.future;
       return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
     });
     await tester.pumpWidget(
@@ -664,7 +734,6 @@ void main() {
     }
     await tester.pump(const Duration(seconds: 2));
     expect(requests, contains(medium));
-    expect(requests, isNot(contains(url)));
     release.complete();
     final painted = find.descendant(
       of: find.byKey(ValueKey('message-media-image-viewer-image:$index')),
@@ -759,6 +828,21 @@ void main() {
       ),
     );
     reversal.end(DragEndDetails(primaryVelocity: 0));
+    await until(() => !pager.position.isScrollingNotifier.value);
+    expect(pager.page, 1);
+    expect(originals(), [urls[1]]);
+    expect(cancelled, isEmpty);
+
+    // Catch a moving page. Touching it sends ScrollEnd at a fractional
+    // position before the next drag begins.
+    final flight = partialDrag(-pager.position.viewportDimension * .64);
+    flight.end(DragEndDetails(primaryVelocity: 0));
+    pager.position.hold(() {});
+    await tester.pump();
+    expect(pager.page, closeTo(1.64, .01));
+    expect(cancelled, isEmpty);
+    final back = partialDrag(pager.position.viewportDimension * .60);
+    back.end(DragEndDetails(primaryVelocity: 0));
     await until(() => !pager.position.isScrollingNotifier.value);
     expect(pager.page, 1);
     expect(originals(), [urls[1]]);

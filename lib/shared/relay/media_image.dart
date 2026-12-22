@@ -330,7 +330,14 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       // Each decode size is its own cache entry (see [ResizeImage]), so one
       // URL shown at two sizes resolves twice. Share the download instead of
       // fetching the same bytes once per size.
-      final fetch = _joinFetch();
+      final fetchKey = _fetchKey;
+      final fetch = _inFlight[fetchKey] ??= _SharedFetch(
+        _loadBytes,
+        onFinished: (fetch) {
+          _inFlight.removeWhere((_, shared) => shared == fetch);
+        },
+      );
+      fetch.join();
       onFetch(fetch);
       void reportProgress() {
         final event = fetch.progress.value;
@@ -462,7 +469,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// The original's bytes: from a variant download the relay served them
   /// at, or else downloaded, and saved once they decode.
   Future<Uint8List> _downloadOriginal(_SharedFetch fetch) async {
-    // A cancelled disk miss must not put its abandoned fetch back in the map.
+    // A cancelled disk miss must not re-register its abandoned fetch.
     if (fetch.isAborted) throw FetchCancelledException(Uri.parse(url));
     final key = _originalFetchKey;
     final other = _inFlight[key];
@@ -584,7 +591,6 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     fetch.source = source;
     // Refresh only after the decode, so a refresh can never land before the
     // removal of bytes that failed it.
-    fetch.stale = hit.isStale;
     if (hit.isStale) fetch.onDecoded = () => _scheduleRefresh(cache, source);
     fetch.onFailed = () => unawaited(cache.remove(source));
     return hit.bytes;
@@ -670,21 +676,21 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     }
   }
 
-  _SharedFetch _joinFetch() {
-    final fetch = _inFlight[_fetchKey] ??= _SharedFetch(
+  /// [url]'s encoded bytes for a native surface that decodes them itself,
+  /// such as the iOS emoji picker. Joins the same shared download as image
+  /// loads of [url], so it reads [diskCache] first and saves downloaded bytes
+  /// once they decode. Saved bytes that fail to decode are removed, so the
+  /// next request downloads them again. Completing [cancel] leaves the
+  /// download, which stops once no load is waiting for it.
+  Future<Uint8List> loadEncodedBytes({required Future<void> cancel}) async {
+    final fetchKey = _fetchKey;
+    final fetch = _inFlight[fetchKey] ??= _SharedFetch(
       _loadBytes,
-      onFinished: (fetch) =>
-          _inFlight.removeWhere((_, shared) => shared == fetch),
+      onFinished: (fetch) {
+        _inFlight.removeWhere((_, shared) => shared == fetch);
+      },
     );
-    return fetch..join();
-  }
-
-  /// A pinch can join retained bytes until [cancel] releases this reader.
-  Future<Uint8List> loadEncodedBytes({
-    required Future<void> cancel,
-    bool retainUntilCancelled = false,
-  }) async {
-    final fetch = _joinFetch();
+    fetch.join();
     var cancelled = false;
     var left = false;
     void leave() {
@@ -699,22 +705,21 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
         leave();
       }),
     );
-    var retained = false;
+    final Uint8List bytes;
     try {
-      final bytes = await fetch.bytes;
-      if (cancelled) throw StateError('Media bytes load cancelled');
-      try {
-        await _checkDecodes(bytes, fetch.source);
-      } on Object {
-        fetch.settle(decoded: false);
-        rethrow;
-      }
-      fetch.settle(decoded: true);
-      retained = retainUntilCancelled && !fetch.stale;
-      return bytes;
+      bytes = await fetch.bytes;
     } finally {
-      if (!retained) leave();
+      leave();
     }
+    if (cancelled) throw StateError('Media bytes load cancelled');
+    try {
+      await _checkDecodes(bytes, fetch.source);
+    } on Object {
+      fetch.settle(decoded: false);
+      rethrow;
+    }
+    fetch.settle(decoded: true);
+    return bytes;
   }
 
   /// Throws, and puts [source] on cooldown, when [bytes] do not decode. A
@@ -959,9 +964,6 @@ class MediaImage extends ConsumerWidget {
   final FilterQuality filterQuality;
   final double? decodeWidth;
   final bool boundDecodeToLayout;
-
-  /// Use the original provider even when resizing its decode to the viewer.
-  final bool originalOnly;
   final ValueChanged<Uint8List>? onBytesLoaded;
 
   /// Called with the bytes of whichever source this shows (the original or a
@@ -995,7 +997,6 @@ class MediaImage extends ConsumerWidget {
     this.filterQuality = FilterQuality.medium,
     this.decodeWidth,
     this.boundDecodeToLayout = true,
-    this.originalOnly = false,
     this.onBytesLoaded,
     this.onShownBytesLoaded,
     this.preferThumbnail = false,
@@ -1041,8 +1042,7 @@ class MediaImage extends ConsumerWidget {
       onBytesLoaded: onLoaded,
       isThumbnailFallback: isThumbnailFallback,
       variant: isThumbnailFallback ? null : variant,
-      fullResolution:
-          originalOnly || decodeWidth == null && !boundDecodeToLayout,
+      fullResolution: decodeWidth == null && !boundDecodeToLayout,
     );
 
     if (decodeWidth != null) {

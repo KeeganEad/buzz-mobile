@@ -291,8 +291,8 @@ class _SharedFetch {
     required this.onFinished,
   }) {
     bytes = load(this).whenComplete(() {
-      // A viewer can keep completed bytes available for a later pinch.
       _done = true;
+      onFinished(this);
     });
     // Waiting loads handle errors; an abandoned download has none left.
     bytes.ignore();
@@ -303,7 +303,6 @@ class _SharedFetch {
   late final Future<Uint8List> bytes;
   var _waiting = 0;
   var _done = false;
-  bool stale = false;
 
   /// Completes when every load waiting for this download was abandoned.
   Future<void> get aborted => _abort.future;
@@ -346,8 +345,8 @@ class _SharedFetch {
   /// Called once per joined load, when it is abandoned or has its result.
   void leave() {
     _waiting--;
-    if (_waiting == 0 && !_abort.isCompleted) {
-      if (!_done) _abort.complete();
+    if (_waiting == 0 && !_done && !_abort.isCompleted) {
+      _abort.complete();
       onFinished(this);
     }
   }
