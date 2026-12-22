@@ -8632,22 +8632,14 @@ void main() {
             await openSettings();
             expect(row, findsOneWidget);
           }
-          // The conversation's details reads, retries included, stall until
-          // the relay loses the channel. A link's own read answers first.
-          final channelReads = <Map<String, dynamic>>[];
-          bool conversationRead(Map<String, dynamic> filter) {
-            if (!stalling || !readsChannel(filter)) return false;
-            var index = channelReads.indexWhere((r) => identical(r, filter));
-            if (index < 0) {
-              channelReads.add(filter);
-              index = channelReads.length - 1;
-            }
-            return index >= (from == 'Search' ? 0 : 1);
-          }
-
+          // The link lookup uses HTTP. Only the conversation's details
+          // reads and retries need to stall on the socket.
           if (stalling) {
             for (var i = 0; i < 20; i++) {
-              relay.stallReplay(conversationRead, after: 0);
+              relay.stallReplay(
+                (filter) => stalling && readsChannel(filter),
+                after: 0,
+              );
             }
             await open();
             expect(container.read(details).hasValue, isFalse);
