@@ -56,6 +56,7 @@ void main() {
   Future<ProviderContainer> pumpDispatcher(
     WidgetTester tester, {
     void Function(NavigatorState navigator)? openPages,
+    bool openedAhead = false,
   }) async {
     final storage = CommunityStorage(secure: FakeSecureStorage());
     await tester.runAsync(() async {
@@ -70,12 +71,21 @@ void main() {
           () => _FakePendingDeepLinkNotifier(const ShareDeepLink(_shareId)),
         ),
         channelsProvider.overrideWith(
-          () => _FakeChannelsNotifier(Future.value([_channel])),
+          () => _FakeChannelsNotifier(
+            Future.value(openedAhead ? [] : [_channel]),
+          ),
         ),
         relaySessionProvider.overrideWith(_ConnectedSession.new),
       ],
     );
     addTearDown(container.dispose);
+    if (openedAhead) {
+      await tester.runAsync(
+        () => container.read(activeCommunityProvider.future),
+      );
+      await container.read(channelsProvider.future);
+      container.read(channelsProvider.notifier).rememberOpened(_channel);
+    }
     final navigatorKey = GlobalKey<NavigatorState>();
     await tester.pumpWidget(
       UncontrolledProviderScope(
@@ -89,6 +99,7 @@ void main() {
         ),
       ),
     );
+
     if (openPages != null) {
       openPages(navigatorKey.currentState!);
       await tester.pump();
@@ -133,7 +144,7 @@ void main() {
     expect(share.files, ['${shares.path}/$_shareId/shot.png']);
   });
 
-  testWidgets('a share to a conversation already open stays with its page', (
+  testWidgets('a share stays with the open page before the list catches up', (
     tester,
   ) async {
     writeShare({
@@ -148,6 +159,7 @@ void main() {
 
     final container = await pumpDispatcher(
       tester,
+      openedAhead: true,
       openPages: (navigator) => navigator
         ..push(MaterialPageRoute<void>(builder: (_) => const _OpenChannel()))
         ..push(
@@ -210,6 +222,7 @@ void main() {
       );
       expect(find.text('Recording'), findsOneWidget);
       expect(find.text(voiceNoteHeldNotice), findsOneWidget);
+      expect(container.read(channelByIdProvider('new'))?.id, 'new');
       final share = container.read(composerShareInboxProvider)['new']!.single;
       expect(File(share.files.single).existsSync(), isTrue);
     },

@@ -341,6 +341,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
                 if (target == null) {
                   _rejectShare(link);
                 } else {
+                  ref
+                      .read(channelsProvider.notifier)
+                      .rememberLinkedChannel(target);
                   _deliverShare(target, link);
                   ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
                     SnackBar(

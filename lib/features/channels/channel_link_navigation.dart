@@ -118,6 +118,13 @@ Future<Channel?> resolveChannelToOpen(
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final notifier = container.read(channelsProvider.notifier);
+  // Search may have opened the share's composer before the list caught up.
+  // The route alone is not scoped to the current relay and identity.
+  if (onShareWithoutNavigation != null &&
+      container.read(openChannelRoutesProvider).latest(channelId) != null) {
+    final open = notifier.channelById(channelId);
+    if (open != null) return open;
+  }
   final listed = notifier.channelForLink(channelId);
   if (listed != null) return listed;
 
