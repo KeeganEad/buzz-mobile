@@ -10,6 +10,7 @@ import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/share/pending_share.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -173,6 +174,47 @@ void main() {
     );
   });
 
+  testWidgets(
+    'a recording keeps the page while an unlisted share reaches its composer',
+    (tester) async {
+      writeShare(
+        {
+          'version': 1,
+          'target': shareConversationIdentifier(
+            communityId: _community.id,
+            channelId: 'new',
+          ),
+          'text': <String>[],
+          'files': ['shot.png'],
+        },
+        files: ['shot.png'],
+      );
+      final container = await pumpDispatcher(
+        tester,
+        openPages: (navigator) {
+          navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => HookConsumer(
+                builder: (context, ref, _) {
+                  usePinPopGuard(
+                    context,
+                    () => true,
+                    lostWhenCovered: () => true,
+                  );
+                  return const Scaffold(body: Text('Recording'));
+                },
+              ),
+            ),
+          );
+        },
+      );
+      expect(find.text('Recording'), findsOneWidget);
+      expect(find.text(voiceNoteHeldNotice), findsOneWidget);
+      final share = container.read(composerShareInboxProvider)['new']!.single;
+      expect(File(share.files.single).existsSync(), isTrue);
+    },
+  );
+
   for (final (name, manifest) in [
     (
       'a community that fails to switch',
@@ -296,6 +338,27 @@ class _FakePendingDeepLinkNotifier extends PendingDeepLinkNotifier {
 class _ConnectedSession extends RelaySessionNotifier {
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> request, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [
+    if (request.first.tags['#d']?.contains('new') == true)
+      NostrEvent(
+        id: 'meta',
+        pubkey: 'relay',
+        createdAt: 1,
+        kind: 39000,
+        tags: const [
+          ['d', 'new'],
+          ['name', 'New'],
+          ['t', 'stream'],
+          ['public'],
+        ],
+        content: '',
+        sig: 'sig',
+      ),
+  ];
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {

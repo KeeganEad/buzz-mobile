@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:buzz/hosted_app_gate.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -201,6 +202,55 @@ void main() {
 
     expect(opened, [slow, next]);
   });
+
+  for (final id in ['first', 'second']) {
+    testWidgets('incoming $id follows an active in-app lookup', (tester) async {
+      final pending = _QueuedPendingDeepLinkNotifier([
+        ChannelDeepLink(channelId: id),
+      ]);
+      final gate = Completer<void>();
+      final session = _MetadataRelaySession([
+        _channelMeta('first', 'one', 'open'),
+        _channelMeta('second', 'two', 'open'),
+      ], gate: gate);
+      final enabled = ValueNotifier(false);
+      addTearDown(enabled.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            pendingDeepLinkProvider.overrideWith(() => pending),
+            relaySessionProvider.overrideWith(() => session),
+            channelsProvider.overrideWith(
+              () => _FakeChannelsNotifier(Future.value([])),
+            ),
+          ],
+          child: MaterialApp(
+            home: ValueListenableBuilder(
+              valueListenable: enabled,
+              builder: (_, ready, _) => DeepLinkDispatcher(
+                dispatchMessageLinks: ready,
+                destinationBuilder: (channel, _) =>
+                    Text('opened ${channel.id}'),
+                child: const Scaffold(),
+              ),
+            ),
+          ),
+        ),
+      );
+      final first = resolveChannelToOpen(
+        tester.element(find.byType(DeepLinkDispatcher)),
+        'first',
+      );
+      enabled.value = true;
+      await tester.pump();
+      await tester.pump();
+      expect(pending.consumeCalls, 0);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect((await first)?.id, 'first');
+      expect(find.text('opened $id'), findsOneWidget);
+    });
+  }
 
   testWidgets('opens DMs started since the channel list was saved', (
     tester,

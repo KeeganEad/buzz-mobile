@@ -157,7 +157,11 @@ const voiceNoteHeldNotice = 'Finish or discard your voice note first';
 /// the way the pane gate refuses it. Staged attachments survive being
 /// covered, so they don't count. [navigator] defaults to the one above
 /// [context].
-bool mayCoverConversation(BuildContext context, {NavigatorState? navigator}) {
+bool mayCoverConversation(
+  BuildContext context, {
+  NavigatorState? navigator,
+  bool notify = true,
+}) {
   final stack = navigator ?? Navigator.of(context);
   // A root presentation also covers recordings in nested detail panes.
   final covered = _coverGuards.entries.any((entry) {
@@ -168,6 +172,7 @@ bool mayCoverConversation(BuildContext context, {NavigatorState? navigator}) {
         entry.value.any((guard) => guard());
   });
   if (!covered) return true;
+  if (!notify) return false;
   ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
     const SnackBar(content: Text(voiceNoteHeldNotice)),
     kind: ToastKind.error,

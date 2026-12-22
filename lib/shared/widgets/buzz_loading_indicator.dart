@@ -5,6 +5,7 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../theme/theme.dart';
+import 'reduce_motion.dart';
 
 /// The shared mobile loading indicator, matching the desktop arc spinner.
 class BuzzLoadingIndicator extends HookConsumerWidget {
@@ -28,8 +29,7 @@ class BuzzLoadingIndicator extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // A hidden tab keeps its spinner still too.
-    final animate =
-        !MediaQuery.disableAnimationsOf(context) && Visibility.of(context);
+    final animate = !reduceMotionOf(context) && Visibility.of(context);
     final animation = useAnimationController(
       duration: const Duration(milliseconds: 500),
     );

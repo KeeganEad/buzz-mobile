@@ -1,4 +1,6 @@
 import '../../shared/widgets/native_profile_sheet.dart';
+import '../../shared/widgets/adaptive_conversation_pane.dart'
+    show voiceNoteHeldNotice;
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'dart:async';
 
@@ -85,6 +87,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   void _maybeDispatch(BuzzDeepLink? link) {
     if (link == null || _preparingInvite || _handlingOnboarding) return;
     if (_closingProfile || _openingChannel) return;
+    if (_waitForLookup()) return;
     final dismissal = dismissNativeProfilesForNavigation();
     if (dismissal != null) {
       _closingProfile = true;
@@ -297,8 +300,26 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     );
   }
 
+  // An in-app tap or Search can own the root dialog, including while
+  // preparing a share. Leave the head in place until its turn to navigate.
+  bool _waitForLookup() {
+    final active = activeChannelLookup(context);
+    if (active == null) return false;
+    _openingChannel = true;
+    unawaited(active.then((_) => _advanceAfterFrame()));
+    return true;
+  }
+
+  Future<void> _advanceAfterFrame() async {
+    await WidgetsBinding.instance.endOfFrame;
+    _openingChannel = false;
+    if (mounted) _maybeDispatch(ref.read(pendingDeepLinkProvider));
+  }
+
   Future<void> _dispatchNavigableLink(BuzzDeepLink link) async {
-    if (!widget.dispatchMessageLinks) return;
+    if (!widget.dispatchMessageLinks || _openingChannel || _waitForLookup()) {
+      return;
+    }
     final channelId = switch (link) {
       MessageDeepLink(:final channelId) => channelId,
       ChannelDeepLink(:final channelId) => channelId,
@@ -314,25 +335,52 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       final channel = await resolveChannelToOpen(
         context,
         channelId,
-        reportFailure: link is! ShareDeepLink,
+        onShareWithoutNavigation: link is ShareDeepLink
+            ? (target, recording) {
+                if (!mounted || !widget.dispatchMessageLinks) return;
+                if (target == null) {
+                  _rejectShare(link);
+                } else {
+                  _deliverShare(target, link);
+                  ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+                    SnackBar(
+                      content: Text(
+                        recording
+                            ? voiceNoteHeldNotice
+                            : 'Open that conversation to finish sharing',
+                      ),
+                    ),
+                    kind: recording ? ToastKind.error : ToastKind.generic,
+                  );
+                }
+              }
+            : null,
       );
       if (!mounted || !widget.dispatchMessageLinks) {
-        if (link is ShareDeepLink) {
-          _shares.remove(link);
+        if (link is ShareDeepLink && _shares.remove(link) != null) {
           unawaited(deletePendingShare(link.shareId));
         }
         return;
       }
       if (channel != null) {
         _pushChannel(channel, link);
-      } else if (link is ShareDeepLink) {
-        _rejectShare(link);
+      } else if (link is ShareDeepLink && _shares.remove(link) != null) {
+        // Identity or community changed. Never hand the files to another account.
+        unawaited(deletePendingShare(link.shareId));
+        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+          const SnackBar(content: Text('Sharing interrupted. Share again.')),
+          kind: ToastKind.error,
+        );
       }
     } finally {
-      await WidgetsBinding.instance.endOfFrame;
-      _openingChannel = false;
-      if (mounted) _maybeDispatch(ref.read(pendingDeepLinkProvider));
+      await _advanceAfterFrame();
     }
+  }
+
+  void _deliverShare(Channel channel, ShareDeepLink link) {
+    ref
+        .read(composerShareInboxProvider.notifier)
+        .deliver(composeDraftKey(channel.id), _shares.remove(link)!);
   }
 
   void _pushChannel(Channel channel, BuzzDeepLink link) {
@@ -340,9 +388,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (reuseShownChannel(context, channel.id, link)) return;
     final navigator = Navigator.of(context);
     if (link is ShareDeepLink) {
-      ref
-          .read(composerShareInboxProvider.notifier)
-          .deliver(composeDraftKey(channel.id), _shares.remove(link)!);
+      _deliverShare(channel, link);
       // A page already open for the conversation keeps the draft and its
       // attachments with one composer. Nothing covering it is closed, since
       // that could discard another draft; its composer takes the share once

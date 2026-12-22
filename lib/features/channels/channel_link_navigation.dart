@@ -105,12 +105,16 @@ bool reuseShownChannel(
 }
 
 // Also covers search and two taps delivered before the barrier's first frame.
-final _resolving = <(Object?, RelayConfig, String)>{};
+final _resolving = <NavigatorState, Completer<void>>{};
+
+Future<void>? activeChannelLookup(BuildContext context) =>
+    _resolving[Navigator.of(context, rootNavigator: true)]?.future;
 
 Future<Channel?> resolveChannelToOpen(
   BuildContext context,
   String channelId, {
-  bool reportFailure = true,
+  // A share can still reach its composer when another page must stay up.
+  void Function(Channel? channel, bool recording)? onShareWithoutNavigation,
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final notifier = container.read(channelsProvider.notifier);
@@ -118,14 +122,20 @@ Future<Channel?> resolveChannelToOpen(
   if (listed != null) return listed;
 
   final navigator = Navigator.of(context, rootNavigator: true);
-  if (!mayCoverConversation(context, navigator: navigator)) return null;
+  final canPresent = mayCoverConversation(
+    context,
+    navigator: navigator,
+    // Shares report one outcome after checking the target.
+    notify: onShareWithoutNavigation == null,
+  );
+  if (!canPresent && onShareWithoutNavigation == null) return null;
   final page = ModalRoute.of(context);
   final connection = container.read(relayConfigProvider);
-  final key = (page, connection, channelId);
-  if (!_resolving.add(key)) return null;
+  if (_resolving.containsKey(navigator)) return null;
+  final finished = _resolving[navigator] = Completer<void>();
   final signer = container.read(myPubkeyProvider);
   final progress = _LookupProgress();
-  unawaited(navigator.push(progress));
+  if (canPresent) unawaited(navigator.push(progress));
   final connected = Completer<void>();
   final interrupted = Completer<Channel?>();
   void stop() {
@@ -152,7 +162,10 @@ Future<Channel?> resolveChannelToOpen(
       navigator.mounted &&
       identical(container.read(relayConfigProvider), connection) &&
       container.read(myPubkeyProvider) == signer;
-  bool active() => progress.isCurrent && sameScope();
+  bool active() =>
+      !finished.isCompleted &&
+      (progress.isCurrent || onShareWithoutNavigation != null) &&
+      sameScope();
 
   final relay = container.read(relaySessionProvider.notifier);
   final deadline = relay.elapsed + _lookupLimit;
@@ -191,17 +204,25 @@ Future<Channel?> resolveChannelToOpen(
     config.close();
     identity.close();
     if (progress.isActive) navigator.removeRoute(progress);
-    _resolving.remove(key);
+    _resolving.remove(navigator);
+    finished.complete();
   }
-  if (!current || !sameScope() || progress.origin?.isCurrent != true) {
-    return null;
+  if (!navigator.mounted || !sameScope()) return null;
+  final canNavigate =
+      current &&
+      progress.origin?.isCurrent == true &&
+      (page?.navigator == navigator || page?.isCurrent != false);
+  if (!canNavigate || channel == null) {
+    if (onShareWithoutNavigation != null) {
+      onShareWithoutNavigation(channel, !canPresent);
+      return null;
+    }
+    if (!canNavigate) return null;
   }
-  if (page?.navigator != navigator && page?.isCurrent == false) return null;
   if (channel != null) {
     notifier.rememberLinkedChannel(channel);
     return channel;
   }
-  if (!reportFailure || !navigator.mounted) return null;
   ScaffoldMessenger.of(navigator.context).showFeedbackSnackBar(
     SnackBar(
       content: Text(
