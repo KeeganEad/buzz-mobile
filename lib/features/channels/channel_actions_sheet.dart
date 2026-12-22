@@ -233,7 +233,7 @@ void _markChannelReadNow(WidgetRef ref, String channelId) {
     channels.channelById(channelId)?.lastMessageAt,
   );
   for (final event
-      in channels.observedUnreadEventsByChannel[channelId]?.values ??
+      in channels.unreadForDisplayAndMarkRead[channelId]?.values ??
           const <ObservedUnreadEvent>[]) {
     if (timestamp == null || event.createdAt > timestamp) {
       timestamp = event.createdAt;

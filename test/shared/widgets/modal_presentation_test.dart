@@ -908,6 +908,19 @@ void main() {
       await tester.tap(find.text('Open sheet'));
       await tester.pumpAndSettle();
 
+      final material = tester.widget<Material>(
+        find
+            .descendant(
+              of: find.byType(BottomSheet),
+              matching: find.byType(Material),
+            )
+            .first,
+      );
+      expect(material.clipBehavior, Clip.antiAlias);
+      expect(
+        (material.shape! as RoundedRectangleBorder).borderRadius,
+        const BorderRadius.vertical(top: Radius.circular(28)),
+      );
       expect(
         tester.widget<BottomSheet>(find.byType(BottomSheet)).backgroundColor,
         lightColorScheme.surfaceContainerHighest,

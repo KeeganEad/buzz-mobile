@@ -151,6 +151,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;
   bool _hasLoaded = false;
+  // Latest markers have no complete message or history window. Only list
+  // highlights and explicit Mark read opt into them.
+  final _restoredMarkers = <String, Map<String, ObservedUnreadEvent>>{};
+  Future<void>? _loadingHighlights;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
   bool _backgroundRefreshInFlight = false;
@@ -278,6 +282,16 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // previous relay or identity and must not reach this scope's state.
       _refreshCoordinator.retireScope();
     }
+    // Load this identity's own threads before a cached list can show its
+    // messages, so their Follow labels are right before the first connect,
+    // and never another identity's.
+    if (pubkey != null) {
+      _loadThreadInterestStores(pubkey);
+    } else {
+      _threadInterestPubkey = null;
+      _participatedRootIds = {};
+      _authoredRootIds = {};
+    }
     final snapshot =
         (_hasLoaded ? state.value : null) ??
         _restoreSnapshot(pubkey, relayBaseUrl);
@@ -290,7 +304,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _listenQuietAgentMessages();
     _saveSnapshot = pubkey == null
         ? null
-        : _captureSnapshotWriter(pubkey, relayBaseUrl);
+        : _captureSnapshotWriter(pubkey, relayBaseUrl, snapshot);
     final connected = Completer<void>();
     var connectionVersion = 0;
     final sessionState = ref.read(relaySessionProvider);
@@ -356,6 +370,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _buildGeneration++;
       _refreshCoordinator.retireInFlight();
       _clearLiveSubscriptions();
+      _loadingHighlights = null;
+      _restoredMarkers.clear();
       _latestObservedByChannel.clear();
       _observedUnreadEventsByChannel.clear();
       _observedUnreadRevisions.touchAll();
@@ -372,9 +388,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // Install local data before starting work that can notify listeners.
       unawaited(
         Future<void>.microtask(() async {
-          if (waitingForInitialConnection) await connected.future;
+          await _loadingHighlights;
           if (!ref.mounted || buildGeneration != _buildGeneration) return;
           _listenThreadFollows();
+          if (waitingForInitialConnection) {
+            await connected.future;
+            if (!ref.mounted || buildGeneration != _buildGeneration) return;
+          }
           await _refreshInBackground();
         }),
       );
@@ -972,6 +992,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       mutedChannelIdsOf(ref.read(channelMutesProvider));
 
   void clearObservedUnreadForChannel(String channelId) {
+    // Live coverage says nothing about newer offline markers. The display
+    // view checks those against the read timestamp itself.
     _latestObservedByChannel.remove(channelId);
     _fullUnreadWindows.remove(channelId);
     if (_observedUnreadEventsByChannel.remove(channelId) != null) {

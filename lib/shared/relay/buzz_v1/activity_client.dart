@@ -67,12 +67,15 @@ Duration? parseRetryAfter(String? value, DateTime now) {
 
 /// The relay's `{"error": {"code", "request_id"}}`, read leniently: a body
 /// that isn't one leaves both null.
-({String? code, String? requestId}) _errorBody(http.Response response) {
+({String? code, String? requestId}) _errorBody(
+  Uint8List bytes,
+  String? contentType,
+) {
   try {
     final body = jsonDecode(
       relayResponseText(
-        response.bodyBytes,
-        response.headers['content-type'],
+        bytes,
+        contentType,
         maxInflatedBytes: buzzV1MaxResponseBytes,
       ),
     );
@@ -107,10 +110,15 @@ Object? _decodeJson(Uint8List bytes, String? contentType) {
   }
 }
 
-/// Runs a response decode off the calling isolate. Tests run it in place,
-/// since fake time never delivers another isolate's result.
+/// Runs a response decode, or a saved list's encode or decode, off the
+/// calling isolate. Tests run it in place, since fake time never delivers
+/// another isolate's result.
 @visibleForTesting
 Future<T> Function<T>(T Function() decode) debugRunBuzzV1Decode = Isolate.run;
+
+/// Runs [work] off the calling isolate, as [debugRunBuzzV1Decode] does.
+Future<T> runBuzzV1OffIsolate<T>(T Function() work) =>
+    debugRunBuzzV1Decode(work);
 
 // A page is up to 1 MiB and 500 rows, read on start, reconnect and
 // foreground, so inflating, UTF-8 decoding, JSON parsing and row checks run
@@ -122,6 +130,11 @@ Future<ActivityPage> _decodeActivityPage(
 ) => debugRunBuzzV1Decode(
   () => parseActivityPage(_decodeJson(bytes, contentType)),
 );
+
+Future<FollowPage> _decodeFollowPage(Uint8List bytes, String? contentType) =>
+    debugRunBuzzV1Decode(
+      () => parseFollowPage(_decodeJson(bytes, contentType)),
+    );
 
 Future<IntentResponse> _decodeIntentResponse(
   Uint8List bytes,
@@ -160,6 +173,15 @@ class BuzzV1Client {
       activityQuery(since: since, before: before),
     );
     return _decodeActivityPage(
+      response.bodyBytes,
+      response.headers['content-type'],
+    );
+  }
+
+  /// The thread follows that changed after [after]; 0 reads all of them.
+  Future<FollowPage> follows(int after) async {
+    final response = await _send('GET', followsQuery(after));
+    return _decodeFollowPage(
       response.bodyBytes,
       response.headers['content-type'],
     );
@@ -209,7 +231,9 @@ class BuzzV1Client {
       call: RelayCall.query,
     );
     if (response.statusCode != 200) {
-      final error = _errorBody(response);
+      final bytes = response.bodyBytes;
+      final type = response.headers['content-type'];
+      final error = await runBuzzV1OffIsolate(() => _errorBody(bytes, type));
       throw BuzzV1Exception(
         response.statusCode,
         code: error.code,

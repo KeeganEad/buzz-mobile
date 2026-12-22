@@ -153,13 +153,20 @@ class _HeaderEphemeralBadge extends HookWidget {
     final display = useEphemeralChannelDisplay(channel);
     if (display == null) return const SizedBox.shrink();
 
+    // The phone button already announces its own tooltip. Include the
+    // cleanup countdown in its label so neither disclosure masks the other.
+    final inline = usesPhoneConversationHeader(context);
     return Tooltip(
       message: display.tooltipLabel,
-      child: Icon(
-        BuzzIcons.clockFading,
-        key: const Key('chat-ephemeral-badge'),
-        size: 16,
-        color: context.colors.onSurfaceVariant,
+      excludeFromSemantics: inline,
+      child: Semantics(
+        label: inline ? display.tooltipLabel : null,
+        child: Icon(
+          BuzzIcons.clockFading,
+          key: const Key('chat-ephemeral-badge'),
+          size: 16,
+          color: context.colors.onSurfaceVariant,
+        ),
       ),
     );
   }

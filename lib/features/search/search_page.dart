@@ -1,3 +1,5 @@
+import 'package:buzz/shared/theme/expressive.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/top_edge_fade.dart';
 
@@ -25,6 +27,7 @@ import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/buzz_search_field.dart';
 import '../../shared/widgets/filter_chip_bar.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/concentric_sheet_surface.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/message_author_meta.dart';
@@ -53,22 +56,6 @@ part 'search_page/message_tile.dart';
 
 enum _SearchFilter { all, messages, channels, people }
 
-const _searchFilterChipVerticalPadding = Grid.xxs;
-const _searchFilterBarVerticalPadding = Grid.xxs;
-const _searchHeaderFiltersMinHeight = Grid.xl;
-
-double _searchHeaderFiltersHeight(BuildContext context) {
-  const style = filterChipTextStyle;
-  final scaledLabelHeight =
-      MediaQuery.textScalerOf(context).scale(style.fontSize ?? 15) *
-      (style.height ?? 1);
-  final chipHeight = scaledLabelHeight + _searchFilterChipVerticalPadding * 2;
-  final contentHeight = chipHeight + _searchFilterBarVerticalPadding * 2;
-  return contentHeight > _searchHeaderFiltersMinHeight
-      ? contentHeight
-      : _searchHeaderFiltersMinHeight;
-}
-
 class SearchPage extends HookConsumerWidget {
   const SearchPage({this.tabReselection, this.embedded = false, super.key});
 
@@ -91,18 +78,28 @@ class SearchPage extends HookConsumerWidget {
     // The tab appears immediately. Keep its field on the same surface from
     // the first frame instead of replacing a placeholder with UIKit glass.
     final glassField = nativeIos && !embedded;
-    final searchSurfaceColor = navigationSearchSurface(context);
+    final searchSurfaceColor =
+        lightHeaderFill(context) ?? navigationSearchSurface(context);
     final searchPrimaryColor = navigationPrimaryForeground(context);
-    final searchPlaceholderColor = navigationSecondaryForeground(context);
+    final toolbar = DuoToolbarScope.maybeOf(context);
+    final hasStrip = toolbar?.strip != null;
     final phoneTab = nativeIos && embedded;
+    final androidPhoneTab =
+        embedded &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !hasStrip &&
+        MediaQuery.sizeOf(context).shortestSide < 600;
     const controlSize = 44.0;
     final fieldHeight = buzzSearchPageFieldHeight(
       context,
       minimum: phoneTab ? controlSize : Grid.xl,
     );
-    final filtersHeight = nativeIos
-        ? FilterChipBar.slidingFilterHeight(context) + Grid.half * 2
-        : _searchHeaderFiltersHeight(context);
+    final portraitInsets = phoneTab && !hasStrip
+        ? duoPortraitSearchInsets(context, fieldHeight)
+        : null;
+    final filtersHeight = (phoneTab && hasStrip) || androidPhoneTab
+        ? topLevelFilterRowHeight(context)
+        : FilterChipBar.slidingFilterHeight(context) + Grid.half * 2;
 
     void activateSearch() => focusNode.requestFocus();
 
@@ -146,8 +143,6 @@ class SearchPage extends HookConsumerWidget {
       ref.read(searchProvider.notifier).search(query);
     }
 
-    final toolbar = DuoToolbarScope.maybeOf(context);
-    final hasStrip = toolbar?.strip != null;
     final compactDuo = hasStrip && isCompactDuoWindow(context);
     final expandedIos =
         nativeIos &&
@@ -175,14 +170,16 @@ class SearchPage extends HookConsumerWidget {
         body: SafeArea(
           left: !hasStrip,
           right: !hasStrip,
-          top: !hasStrip,
+          top: !hasStrip && portraitInsets == null,
           bottom: false,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               NavigationBackdrop(
-                active: hasStrip,
-                suppressNativeView: !hasStrip,
+                // Embedded results scroll below the field, so there is
+                // nothing behind this header to blur.
+                active: hasStrip && !embedded,
+                suppressNativeView: !hasStrip || embedded,
                 child: Padding(
                   padding: EdgeInsets.only(
                     top: hasStrip ? MediaQuery.paddingOf(context).top : 0,
@@ -193,18 +190,30 @@ class SearchPage extends HookConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          Grid.gutter,
-                          phoneTab
-                              ? (kToolbarHeight - controlSize) / 2
-                              : expandedIos
-                              ? Grid.twelve
-                              : compactDuo
-                              ? Grid.xs
-                              : Grid.half,
-                          Grid.gutter,
-                          phoneTab ? Grid.xs : Grid.xxs,
-                        ),
+                        padding:
+                            portraitInsets ??
+                            EdgeInsets.fromLTRB(
+                              Grid.gutter,
+                              phoneTab && hasStrip
+                                  ? duoSearchFieldTop(context, fieldHeight)
+                                  : phoneTab
+                                  ? (kToolbarHeight - controlSize) / 2
+                                  : expandedIos
+                                  ? Grid.twelve
+                                  : compactDuo
+                                  ? Grid.xs
+                                  : Grid.half,
+                              Grid.gutter,
+                              androidPhoneTab
+                                  ? phoneFilterTopGap +
+                                        Grid.half -
+                                        (expressiveAndroid ? Grid.xxs : 0)
+                                  : phoneTab && hasStrip
+                                  ? phoneFilterTopGap
+                                  : phoneTab
+                                  ? Grid.xs
+                                  : Grid.xxs,
+                            ),
                         child: Row(
                           children: [
                             if (!embedded && !hasStrip) ...[
@@ -249,26 +258,12 @@ class SearchPage extends HookConsumerWidget {
                                   color: searchSurfaceColor,
                                   minimumRadius: fieldHeight / 2,
                                   contentClipRadius: fieldHeight / 2,
-                                  child: BuzzSearchField(
-                                    leadingControlSize: phoneTab
-                                        ? controlSize
-                                        : null,
+                                  child: BuzzSearchField.page(
+                                    context,
+                                    embedded: embedded,
+                                    height: fieldHeight,
                                     controller: textController,
                                     focusNode: focusNode,
-                                    hintText: 'Search',
-                                    iconColor: searchPrimaryColor,
-                                    inputColor: searchPrimaryColor,
-                                    placeholderColor: searchPlaceholderColor,
-                                    cornerRadius: nativeIos && embedded
-                                        ? fieldHeight / 2
-                                        : null,
-                                    surfaceColor: glassField
-                                        ? Colors.transparent
-                                        : searchSurfaceColor,
-                                    isEditing: false,
-                                    reduceMotion: true,
-                                    motionDuration: Duration.zero,
-                                    onTap: activateSearch,
                                     onChanged: (value) => ref
                                         .read(searchProvider.notifier)
                                         .search(value),
@@ -286,6 +281,36 @@ class SearchPage extends HookConsumerWidget {
                                 ),
                               ),
                             ),
+                            if (embedded &&
+                                defaultTargetPlatform == TargetPlatform.android)
+                              ListenableBuilder(
+                                listenable: Listenable.merge([
+                                  focusNode,
+                                  textController,
+                                ]),
+                                builder: (context, _) {
+                                  final hasQuery =
+                                      textController.text.isNotEmpty;
+                                  final visible =
+                                      hasQuery || focusNode.hasFocus;
+                                  return androidSearchAction(
+                                    context,
+                                    visible: visible,
+                                    tooltip: hasQuery
+                                        ? 'Clear search'
+                                        : 'Dismiss keyboard',
+                                    onPressed: () {
+                                      if (!hasQuery) {
+                                        focusNode.unfocus();
+                                        return;
+                                      }
+                                      textController.clear();
+                                      ref.read(searchProvider.notifier).clear();
+                                      activateSearch();
+                                    },
+                                  );
+                                },
+                              ),
                           ],
                         ),
                       ),
@@ -293,13 +318,8 @@ class SearchPage extends HookConsumerWidget {
                         key: const ValueKey('search-header-filters'),
                         height: filtersHeight,
                         child: FilterChipBar<_SearchFilter>(
-                          sliding: nativeIos,
-                          expandItems: true,
-                          visualDensity: const VisualDensity(horizontal: -2),
-                          chipVerticalPadding: _searchFilterChipVerticalPadding,
-                          barVerticalPadding: nativeIos
-                              ? Grid.half
-                              : _searchFilterBarVerticalPadding,
+                          sliding: true,
+                          barVerticalPadding: Grid.half,
                           selected: activeFilter.value,
                           onSelected: (filter) {
                             if (activeFilter.value == filter) return;
@@ -597,38 +617,43 @@ class _RecentSearches extends StatelessWidget {
           ),
         ),
         for (var index = 0; index < searches.length; index++)
-          InkWell(
-            key: ValueKey('recent-search-$index'),
-            onTap: () => onSelected(searches[index]),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: Grid.xl),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: Grid.gutter,
-                  vertical: Grid.twelve,
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      BuzzIcons.clock,
-                      size: 18,
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: Grid.twelve),
-                    Expanded(
-                      child: Text(
-                        searches[index],
-                        style: contentListTitleTextStyle.copyWith(
-                          color: context.colors.onSurface,
+          segmentedRow(
+            context,
+            index,
+            searches.length,
+            InkWell(
+              key: ValueKey('recent-search-$index'),
+              onTap: () => onSelected(searches[index]),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: Grid.xl),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Grid.gutter,
+                    vertical: Grid.twelve,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        BuzzIcons.clock,
+                        size: 18,
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: Grid.twelve),
+                      Expanded(
+                        child: Text(
+                          searches[index],
+                          style: contentListTitleTextStyle.copyWith(
+                            color: context.colors.onSurface,
+                          ),
                         ),
                       ),
-                    ),
-                    Icon(
-                      BuzzIcons.chevronRight,
-                      size: 16,
-                      color: context.colors.onSurfaceVariant,
-                    ),
-                  ],
+                      Icon(
+                        BuzzIcons.chevronRight,
+                        size: 16,
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -652,50 +677,55 @@ class _ChannelsSection extends ConsumerWidget {
       itemBuilder: (context, index) {
         if (index == 0) return const _SectionLabel(label: 'Channels');
         final channel = channels[index - 1];
-        return ListTile(
-          key: ValueKey('search-channel-row-${channel.id}'),
-          contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
-          leading: Icon(
-            channelIcon(channel),
-            key: ValueKey('search-channel-leading-${channel.id}'),
-            size: 20,
-          ),
-          title: Text(
-            channel.name,
-            key: ValueKey('search-channel-title-${channel.id}'),
-            style: contentListTitleTextStyle,
-          ),
-          subtitle: channel.isMember
-              ? Text(
-                  '${channel.memberCount} member${channel.memberCount == 1 ? '' : 's'}',
-                  style: contentListBodyTextStyle.copyWith(
-                    color: context.colors.onSurfaceVariant,
-                  ),
-                )
-              : null,
-          trailing: !channel.isMember && !channel.isDm
-              ? Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Grid.half + 2,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: context.colors.primary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(Radii.sm),
-                  ),
-                  child: Text(
-                    'Open',
-                    style: context.textTheme.labelSmall?.copyWith(
-                      color: context.colors.primary,
-                      fontWeight: FontWeight.w600,
+        return segmentedRow(
+          context,
+          index - 1,
+          channels.length,
+          ListTile(
+            key: ValueKey('search-channel-row-${channel.id}'),
+            contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
+            leading: Icon(
+              channelIcon(channel),
+              key: ValueKey('search-channel-leading-${channel.id}'),
+              size: 20,
+            ),
+            title: Text(
+              channel.name,
+              key: ValueKey('search-channel-title-${channel.id}'),
+              style: contentListTitleTextStyle,
+            ),
+            subtitle: channel.isMember
+                ? Text(
+                    '${channel.memberCount} member${channel.memberCount == 1 ? '' : 's'}',
+                    style: contentListBodyTextStyle.copyWith(
+                      color: context.colors.onSurfaceVariant,
                     ),
-                  ),
-                )
-              : null,
-          onTap: () {
-            onResultSelected();
-            _openSearchChannel(context, channel);
-          },
+                  )
+                : null,
+            trailing: !channel.isMember && !channel.isDm
+                ? Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Grid.half + 2,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: context.colors.primary.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(Radii.sm),
+                    ),
+                    child: Text(
+                      'Open',
+                      style: context.textTheme.labelSmall?.copyWith(
+                        color: context.colors.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  )
+                : null,
+            onTap: () {
+              onResultSelected();
+              _openSearchChannel(context, channel);
+            },
+          ),
         );
       },
     );
@@ -725,41 +755,46 @@ class _PeopleSection extends ConsumerWidget {
       itemBuilder: (context, index) {
         if (index == 0) return const _SectionLabel(label: 'People');
         final user = users[index - 1];
-        return ListTile(
-          key: ValueKey('search-person-row-${user.pubkey}'),
-          contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
-          leading: AvatarImage(
-            key: ValueKey('search-person-leading-${user.pubkey}'),
-            imageUrl: user.avatarUrl,
-            radius: 20,
-            fallback: Text(user.initial),
-            isAgent: user.isAgent,
-          ),
-          title: Text(
-            names.labelFor(user.pubkey),
-            key: ValueKey('search-person-title-${user.pubkey}'),
-            style: contentListTitleTextStyle,
-          ),
-          subtitle: Text(
-            user.secondaryLabel,
-            style: contentListBodyTextStyle.copyWith(
-              color: context.colors.onSurfaceVariant,
+        return segmentedRow(
+          context,
+          index - 1,
+          users.length,
+          ListTile(
+            key: ValueKey('search-person-row-${user.pubkey}'),
+            contentPadding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
+            leading: AvatarImage(
+              key: ValueKey('search-person-leading-${user.pubkey}'),
+              imageUrl: user.avatarUrl,
+              radius: 20,
+              fallback: Text(user.initial),
+              isAgent: user.isAgent,
             ),
-          ),
-          onTap: () async {
-            onResultSelected();
-            final channel = await ref
-                .read(channelActionsProvider)
-                .openDm(pubkeys: [user.pubkey], waitForChannelList: false);
-            if (!context.mounted) return;
-            await openConversation(
-              context,
-              ConversationTarget(
-                channel: channel,
-                placement: ChannelRoutePlacement.ordinary,
+            title: Text(
+              names.labelFor(user.pubkey),
+              key: ValueKey('search-person-title-${user.pubkey}'),
+              style: contentListTitleTextStyle,
+            ),
+            subtitle: Text(
+              user.secondaryLabel,
+              style: contentListBodyTextStyle.copyWith(
+                color: context.colors.onSurfaceVariant,
               ),
-            );
-          },
+            ),
+            onTap: () async {
+              onResultSelected();
+              final channel = await ref
+                  .read(channelActionsProvider)
+                  .openDm(pubkeys: [user.pubkey], waitForChannelList: false);
+              if (!context.mounted) return;
+              await openConversation(
+                context,
+                ConversationTarget(
+                  channel: channel,
+                  placement: ChannelRoutePlacement.ordinary,
+                ),
+              );
+            },
+          ),
         );
       },
     );
@@ -798,13 +833,18 @@ class _MessagesSection extends HookConsumerWidget {
       itemBuilder: (context, index) {
         if (index == 0) return const _SectionLabel(label: 'Messages');
         final hit = hits[index - 1];
-        return _MessageTile(
-          hit: hit,
-          authorProfile: profiles[hit.pubkey.toLowerCase()],
-          userCache: profiles,
-          channel: channels.where((c) => c.id == hit.channelId).firstOrNull,
-          currentPubkey: currentPubkey,
-          onResultSelected: onResultSelected,
+        return segmentedRow(
+          context,
+          index - 1,
+          hits.length,
+          _MessageTile(
+            hit: hit,
+            authorProfile: profiles[hit.pubkey.toLowerCase()],
+            userCache: profiles,
+            channel: channels.where((c) => c.id == hit.channelId).firstOrNull,
+            currentPubkey: currentPubkey,
+            onResultSelected: onResultSelected,
+          ),
         );
       },
     );

@@ -17,14 +17,68 @@ class _NativeControlsGate extends HookWidget {
   }
 }
 
+Widget _bottomTabBar({
+  required bool tabletSplit,
+  required bool compactAndroid,
+  required Widget Function(Axis) navigationBar,
+  required List<HostedExtensionDestination> extensionDestinations,
+  required bool Function() mayCover,
+  required Widget Function(ValueChanged<bool>) newMessageButton,
+}) {
+  // Share the smaller gap between the two gutters to keep the tabs centered.
+  final composeGap = tabletSplit || compactAndroid ? Grid.xxs : Grid.xs;
+  return Padding(
+    padding: EdgeInsets.symmetric(
+      horizontal: Grid.gutter + (tabletSplit ? (Grid.xs - composeGap) / 2 : 0),
+    ),
+    child: LayoutBuilder(
+      builder: (_, constraints) {
+        final width = constraints.maxWidth;
+        final groupWidth = compactAndroid
+            ? math.max(
+                collapsedComposerWidth(width + 2 * Grid.gutter),
+                3 * kMinInteractiveDimension + 3 * Grid.xxs + floatingRowHeight,
+              )
+            : width;
+        return Center(
+          child: SizedBox(
+            width: groupWidth,
+            child: _BottomTabRow(
+              composeGap: composeGap,
+              tabs: navigationBar(Axis.horizontal),
+              extensions: ExtensionDestinationStrip(
+                destinations: extensionDestinations
+                    // Reserve the full phone gap for extension destinations.
+                    .take(
+                      _barExtensionRoom(
+                        groupWidth,
+                        tabletSplit ? composeGap : Grid.xs,
+                      ),
+                    )
+                    .toList(),
+                size: mobileTabBarHeight,
+                floating: true,
+                canOpen: mayCover,
+              ),
+              newButton: newMessageButton,
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
 /// Keep the native menu anchor fixed while the tabs behind it recede.
 class _BottomTabRow extends HookWidget {
   const _BottomTabRow({
+    required this.composeGap,
     required this.tabs,
     required this.extensions,
     required this.newButton,
   });
 
+  final double composeGap;
   final Widget tabs;
   final Widget extensions;
   final Widget Function(ValueChanged<bool>) newButton;
@@ -65,7 +119,7 @@ class _BottomTabRow extends HookWidget {
             ),
           ),
         ),
-        const SizedBox(width: Grid.xs),
+        SizedBox(width: composeGap),
         newButton((visible) => menuOpen.value = visible),
       ],
     );
@@ -151,7 +205,7 @@ class _TabBarFade extends StatelessWidget {
               tint: tint,
               opacities: defaultTargetPlatform == TargetPlatform.iOS
                   ? const [0, 0.01, 0.04, 0.10, 0.25, 1]
-                  : const [0, 0.03, 0.12, 0.34, 0.7, 1],
+                  : null,
             ),
           ),
   );

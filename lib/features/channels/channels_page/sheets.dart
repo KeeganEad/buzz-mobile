@@ -86,10 +86,12 @@ class _CreateChannelSheet extends HookConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const ExcludeSemantics(
-                  child: _CreateChannelFieldLabel(label: 'Name'),
-                ),
-                const SizedBox(height: Grid.xxs),
+                if (!expressiveAndroid) ...[
+                  const ExcludeSemantics(
+                    child: _CreateChannelFieldLabel(label: 'Name'),
+                  ),
+                  const SizedBox(height: Grid.xxs),
+                ],
                 _CreateChannelFieldShell(
                   label: 'Name',
                   child: TextField(
@@ -100,16 +102,24 @@ class _CreateChannelSheet extends HookConsumerWidget {
                     autocorrect: false,
                     enableSuggestions: false,
                     textCapitalization: TextCapitalization.none,
-                    decoration: InputDecoration(
-                      hintText: 'release-notes',
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: Grid.twelve,
-                        vertical: Grid.xs,
-                      ),
-                    ),
+                    decoration: expressiveAndroid
+                        ? connectedField(
+                            const InputDecoration(
+                              labelText: 'Name',
+                              hintText: 'release-notes',
+                            ),
+                            first: true,
+                          )
+                        : InputDecoration(
+                            hintText: 'release-notes',
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: Grid.twelve,
+                              vertical: Grid.xs,
+                            ),
+                          ),
                     textInputAction: TextInputAction.done,
                     onSubmitted: (_) {
                       if (canSubmit) {
@@ -118,32 +128,47 @@ class _CreateChannelSheet extends HookConsumerWidget {
                     },
                   ),
                 ),
-                const SizedBox(height: Grid.xs),
-                const ExcludeSemantics(
-                  child: _CreateChannelFieldLabel(
-                    label: 'Description',
-                    optional: true,
+                SizedBox(height: expressiveAndroid ? 2 : Grid.xs),
+                if (!expressiveAndroid) ...[
+                  const ExcludeSemantics(
+                    child: _CreateChannelFieldLabel(
+                      label: 'Description',
+                      optional: true,
+                    ),
                   ),
-                ),
-                const SizedBox(height: Grid.xxs),
+                  const SizedBox(height: Grid.xxs),
+                ],
                 _CreateChannelFieldShell(
                   label: 'Description, optional',
                   child: TextField(
                     key: const Key('create-channel-description'),
                     controller: descriptionController,
                     enabled: !isSubmitting.value,
-                    decoration: InputDecoration(
-                      hintText: 'What this channel is for',
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: Grid.twelve,
-                        vertical: Grid.xs,
-                      ),
-                    ),
-                    minLines: 2,
-                    maxLines: 3,
+                    decoration: expressiveAndroid
+                        ? connectedField(
+                            const InputDecoration(
+                              labelText: 'Description (optional)',
+                              hintText: 'What this channel is for',
+                              alignLabelWithHint: true,
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                            ),
+                            first: false,
+                          )
+                        : InputDecoration(
+                            hintText: 'What this channel is for',
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: Grid.twelve,
+                              vertical: Grid.xs,
+                            ),
+                          ),
+                    minLines: expressiveAndroid ? 4 : 2,
+                    maxLines: expressiveAndroid ? 6 : 3,
                     textInputAction: TextInputAction.done,
                     onSubmitted: (_) {
                       if (canSubmit) {
@@ -284,6 +309,7 @@ class _CreateChannelFieldShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (expressiveAndroid) return child;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: context.colors.surfaceContainerHighest,
@@ -498,6 +524,42 @@ class _NewDirectMessageSheet extends HookConsumerWidget {
       );
     }
 
+    // Keep the chips and editable query in one field as recipients wrap.
+    Widget recipientSurface(Widget child) {
+      if (expressiveAndroid) {
+        return ListenableBuilder(
+          listenable: queryFocusNode,
+          child: child,
+          builder: (context, contents) => InputDecorator(
+            isFocused: queryFocusNode.hasFocus,
+            isEmpty:
+                selectedUsers.value.isEmpty && queryController.text.isEmpty,
+            decoration: InputDecoration(
+              labelText: 'To',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
+              alignLabelWithHint: true,
+              enabled: !isSubmitting.value,
+            ).applyDefaults(Theme.of(context).inputDecorationTheme),
+            child: contents,
+          ),
+        );
+      }
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: context.colors.surface,
+          border: Border.all(color: context.colors.outlineVariant),
+          borderRadius: BorderRadius.circular(Radii.container),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.twelve,
+            vertical: Grid.xxs,
+          ),
+          child: child,
+        ),
+      );
+    }
+
     return _CreationSheetLayout(
       title: 'New DM',
       actionKey: const Key('new-dm-submit'),
@@ -530,36 +592,27 @@ class _NewDirectMessageSheet extends HookConsumerWidget {
                     child: ConstrainedBox(
                       key: const Key('new-dm-recipient-field'),
                       constraints: const BoxConstraints(minHeight: Grid.xl),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: context.colors.surface,
-                          border: Border.all(
-                            color: context.colors.outlineVariant,
-                          ),
-                          borderRadius: BorderRadius.circular(Radii.container),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: Grid.twelve,
-                            vertical: Grid.xxs,
-                          ),
-                          child: LayoutBuilder(
-                            builder: (context, constraints) {
-                              final hasSelectedUsers =
-                                  selectedUsers.value.isNotEmpty;
-                              final searchFieldWidth = hasSelectedUsers
-                                  ? 96.0
-                                  : (constraints.maxWidth - 32).clamp(
-                                      96.0,
-                                      constraints.maxWidth,
-                                    );
+                      child: recipientSurface(
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final hasSelectedUsers =
+                                selectedUsers.value.isNotEmpty;
+                            final searchFieldWidth = hasSelectedUsers
+                                ? 96.0
+                                : expressiveAndroid
+                                ? constraints.maxWidth
+                                : (constraints.maxWidth - 32).clamp(
+                                    96.0,
+                                    constraints.maxWidth,
+                                  );
 
-                              return Wrap(
-                                key: const Key('new-dm-recipient-wrap'),
-                                spacing: 6,
-                                runSpacing: 6,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
+                            return Wrap(
+                              key: const Key('new-dm-recipient-wrap'),
+                              spacing: 6,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (!expressiveAndroid)
                                   Padding(
                                     padding: const EdgeInsets.symmetric(
                                       vertical: Grid.half,
@@ -572,78 +625,82 @@ class _NewDirectMessageSheet extends HookConsumerWidget {
                                           ),
                                     ),
                                   ),
-                                  for (final user in selectedUsers.value)
-                                    _SelectedDmRecipientChip(
-                                      user: user,
-                                      label: labelFor(user),
-                                      enabled: !isSubmitting.value,
-                                      onDeleted: () {
-                                        selectedUsers.value = [
-                                          for (final candidate
-                                              in selectedUsers.value)
-                                            if (candidate.pubkey != user.pubkey)
-                                              candidate,
-                                        ];
-                                        opening.value++;
-                                        queryFocusNode.requestFocus();
-                                      },
-                                    ),
-                                  SizedBox(
-                                    width: searchFieldWidth,
-                                    child: TextField(
-                                      key: const Key('new-dm-search'),
-                                      controller: queryController,
-                                      focusNode: queryFocusNode,
-                                      autofocus: true,
-                                      autocorrect: false,
-                                      enableSuggestions: false,
-                                      enabled: !isSubmitting.value,
-                                      onChanged: (value) => query.value = value,
-                                      onSubmitted: (_) {
-                                        if (canSubmit) {
-                                          unawaited(submit());
-                                        }
-                                      },
-                                      decoration: InputDecoration(
-                                        hintText: hasSelectedUsers
-                                            ? null
-                                            : 'Search for people or agents',
-                                        border: InputBorder.none,
-                                        enabledBorder: InputBorder.none,
-                                        focusedBorder: InputBorder.none,
-                                        isDense: true,
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
+                                for (final user in selectedUsers.value)
+                                  _SelectedDmRecipientChip(
+                                    user: user,
+                                    label: labelFor(user),
+                                    enabled: !isSubmitting.value,
+                                    onDeleted: () {
+                                      selectedUsers.value = [
+                                        for (final candidate
+                                            in selectedUsers.value)
+                                          if (candidate.pubkey != user.pubkey)
+                                            candidate,
+                                      ];
+                                      opening.value++;
+                                      queryFocusNode.requestFocus();
+                                    },
+                                  ),
+                                SizedBox(
+                                  width: searchFieldWidth,
+                                  child: TextField(
+                                    key: const Key('new-dm-search'),
+                                    controller: queryController,
+                                    focusNode: queryFocusNode,
+                                    autofocus: true,
+                                    autocorrect: false,
+                                    enableSuggestions: false,
+                                    enabled: !isSubmitting.value,
+                                    onChanged: (value) => query.value = value,
+                                    onSubmitted: (_) {
+                                      if (canSubmit) {
+                                        unawaited(submit());
+                                      }
+                                    },
+                                    decoration: InputDecoration(
+                                      hintText: hasSelectedUsers
+                                          ? null
+                                          : 'Search for people or agents',
+                                      filled: expressiveAndroid ? false : null,
+                                      constraints: expressiveAndroid
+                                          ? const BoxConstraints()
+                                          : null,
+                                      border: InputBorder.none,
+                                      enabledBorder: InputBorder.none,
+                                      focusedBorder: InputBorder.none,
+                                      isDense: true,
+                                      contentPadding: expressiveAndroid
+                                          ? EdgeInsets.zero
+                                          : const EdgeInsets.symmetric(
                                               vertical: Grid.half,
                                             ),
-                                        suffixIcon: isSubmitting.value
-                                            ? const Padding(
-                                                padding: EdgeInsets.all(
-                                                  Grid.half,
+                                      suffixIcon: isSubmitting.value
+                                          ? const Padding(
+                                              padding: EdgeInsets.all(
+                                                Grid.half,
+                                              ),
+                                              child: SizedBox.square(
+                                                dimension: 16,
+                                                child: BuzzLoadingIndicator(
+                                                  size: 16,
+                                                  semanticLabel:
+                                                      'Creating conversation',
                                                 ),
-                                                child: SizedBox.square(
-                                                  dimension: 16,
-                                                  child: BuzzLoadingIndicator(
-                                                    size: 16,
-                                                    semanticLabel:
-                                                        'Creating conversation',
-                                                  ),
-                                                ),
-                                              )
-                                            : null,
-                                        suffixIconConstraints:
-                                            const BoxConstraints(
-                                              minHeight: 32,
-                                              minWidth: 32,
-                                            ),
-                                      ),
-                                      textInputAction: TextInputAction.done,
+                                              ),
+                                            )
+                                          : null,
+                                      suffixIconConstraints:
+                                          const BoxConstraints(
+                                            minHeight: 32,
+                                            minWidth: 32,
+                                          ),
                                     ),
+                                    textInputAction: TextInputAction.done,
                                   ),
-                                ],
-                              );
-                            },
-                          ),
+                                ),
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ),

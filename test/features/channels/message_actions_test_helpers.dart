@@ -53,6 +53,52 @@ final _listedChannel = Channel(
   isMember: true,
 );
 
+final _listedSoloChannel = Channel(
+  id: _channelId,
+  name: 'solo',
+  channelType: 'stream',
+  labels: const ['buzz.solo'],
+  visibility: 'private',
+  description: '',
+  createdBy: 'self',
+  createdAt: DateTime(2026),
+  memberCount: 1,
+  isMember: true,
+);
+
+final _listedDmChannel = Channel(
+  id: _channelId,
+  name: 'dm',
+  channelType: 'dm',
+  visibility: 'private',
+  description: '',
+  createdBy: 'self',
+  createdAt: DateTime(2026),
+  memberCount: 2,
+  isMember: true,
+);
+
+class _SheetMutes extends ChannelMutesNotifier {
+  _SheetMutes(this.initiallyMuted);
+
+  final Set<String> initiallyMuted;
+
+  @override
+  ChannelMutesState build() => _muted(initiallyMuted);
+
+  void unmute() => state = _muted(const {});
+
+  static ChannelMutesState _muted(Set<String> channelIds) => ChannelMutesState(
+    isReady: true,
+    store: ChannelMuteStore(
+      channels: {
+        for (final id in channelIds)
+          id: const ChannelMuteEntry(muted: true, updatedAt: 1),
+      },
+    ),
+  );
+}
+
 class _ListedChannelsNotifier extends ChannelsNotifier {
   @override
   Future<List<Channel>> build() async => [_listedChannel];
@@ -170,6 +216,8 @@ Future<void> _pumpSheet(
   bool nativePresentation = false,
   String? currentPubkey = 'self',
   bool listChannel = false,
+  Channel? openedAhead,
+  _SheetMutes? mutes,
 }) async {
   Future<void>? presentation;
   await tester.pumpWidget(
@@ -188,6 +236,7 @@ Future<void> _pumpSheet(
         reminderServiceProvider.overrideWithValue(reminderService),
         if (listChannel)
           channelsProvider.overrideWith(_ListedChannelsNotifier.new),
+        if (mutes != null) channelMutesProvider.overrideWith(() => mutes),
       ],
       child: MaterialApp(
         theme: AppTheme.light(),
@@ -197,20 +246,29 @@ Future<void> _pumpSheet(
               // The channel page keeps the channel list alive.
               if (listChannel) ref.watch(channelsProvider);
               return TextButton(
-                onPressed: () => presentation = showMessageActions(
-                  context: context,
-                  ref: ref,
-                  message: message,
-                  channelId: _channelId,
-                  canManageMessage: canManageMessage,
-                  anchorRect: anchorRect,
-                  captureAnchorSnapshot: nativePresentation
-                      ? _testMessageSnapshot
-                      : null,
-                  allMessages: allMessages,
-                  currentPubkey: currentPubkey,
-                  isMember: true,
-                ),
+                onPressed: () {
+                  // Known only as opened ahead of the list, so the real
+                  // notifier (and the viewer's own threads it loads) runs.
+                  if (openedAhead != null) {
+                    ref
+                        .read(channelsProvider.notifier)
+                        .rememberOpened(openedAhead);
+                  }
+                  presentation = showMessageActions(
+                    context: context,
+                    ref: ref,
+                    message: message,
+                    channelId: _channelId,
+                    canManageMessage: canManageMessage,
+                    anchorRect: anchorRect,
+                    captureAnchorSnapshot: nativePresentation
+                        ? _testMessageSnapshot
+                        : null,
+                    allMessages: allMessages,
+                    currentPubkey: currentPubkey,
+                    isMember: true,
+                  );
+                },
                 child: const Text('open'),
               );
             },

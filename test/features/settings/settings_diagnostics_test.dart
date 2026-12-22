@@ -4,6 +4,8 @@ import 'package:buzz/shared/community/community_membership_provider.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/app_list.dart';
+import 'package:buzz/shared/widgets/app_list_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -49,6 +51,19 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    if (reporter.reporting) {
+      final developer = find.text('Developer');
+      final card = find.ancestor(
+        of: developer,
+        matching: find.byType(AppListCard),
+      );
+      expect(
+        find.descendant(of: card, matching: find.byType(AppListRow)),
+        findsOneWidget,
+      );
+      await tester.tap(developer);
+      await tester.pumpAndSettle();
+    }
   }
 
   final sendRow = find.byKey(const Key('settings-send-test-report'));
@@ -57,6 +72,7 @@ void main() {
   testWidgets('a build without reporting offers no checks', (tester) async {
     await pumpSettings(tester, const NoopDiagnosticReporter());
 
+    expect(find.text('Developer'), findsNothing);
     expect(sendRow, findsNothing);
     expect(crashRow, findsNothing);
   });

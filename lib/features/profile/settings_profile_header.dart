@@ -22,7 +22,9 @@ import 'user_status_provider.dart';
 
 /// Profile avatar, display name, status, and presence shown above settings.
 class SettingsProfileHeader extends HookConsumerWidget {
-  const SettingsProfileHeader({super.key});
+  const SettingsProfileHeader({super.key, this.openPresence = false});
+
+  final bool openPresence;
 
   static const _avatarSize = 128.0;
 
@@ -133,6 +135,7 @@ class SettingsProfileHeader extends HookConsumerWidget {
               ),
             ),
           _PresencePill(
+            openOnEntry: openPresence,
             presence: presence,
             onSelected: (nextPresence) => unawaited(
               ref.read(presenceProvider.notifier).setPresence(nextPresence),
@@ -163,7 +166,13 @@ class _AvatarFallback extends StatelessWidget {
 }
 
 class _PresencePill extends StatelessWidget {
-  const _PresencePill({required this.presence, required this.onSelected});
+  const _PresencePill({
+    required this.presence,
+    required this.onSelected,
+    required this.openOnEntry,
+  });
+
+  final bool openOnEntry;
 
   final String presence;
   final ValueChanged<String> onSelected;
@@ -192,6 +201,7 @@ class _PresencePill extends StatelessWidget {
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
       return IosPresenceMenu(
+        openOnEntry: openOnEntry,
         presence: effectivePresence,
         label: label,
         foreground: foregroundColor,

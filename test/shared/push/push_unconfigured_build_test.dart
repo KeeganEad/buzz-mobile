@@ -211,6 +211,8 @@ void main() {
 
         // The saved opt-in stays visible so it can be turned off.
         expect(find.text('Notifications'), findsOneWidget);
+        await tester.tap(find.text('Notifications'));
+        await tester.pumpAndSettle();
         expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
 
         await tester.tap(find.byType(Switch));
@@ -218,7 +220,10 @@ void main() {
 
         // The relay rejected the tombstone: the row stays, back On, with the
         // warning and a Retry.
-        expect(find.text('Notifications'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('push-notifications-setting')),
+          findsOneWidget,
+        );
         expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
         expect(
           find.text('Could not confirm that notifications were turned off.'),

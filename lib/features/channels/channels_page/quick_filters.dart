@@ -109,14 +109,9 @@ class _QuickFilterBar extends StatelessWidget {
         ? projects[project]
         : null;
     return FilterChipBar<_QuickFilter>(
-      sliding: defaultTargetPlatform == TargetPlatform.iOS,
+      sliding: true,
       horizontalPadding: Grid.gutter,
-      // iOS paints its capsule a half step inside a taller touch target, so
-      // its padding is trimmed by that step to put the painted edge where
-      // Material's is.
-      barVerticalPadding: defaultTargetPlatform == TargetPlatform.iOS
-          ? Grid.half
-          : Grid.xxs,
+      barVerticalPadding: Grid.half,
       selected: selected,
       items: [
         for (final filter in _QuickFilter.values.where(

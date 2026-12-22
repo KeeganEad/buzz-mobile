@@ -188,8 +188,12 @@ public final class BuzzPushPresentationCacheStore: @unchecked Sendable {
   }
 
   /// Replaces the app's flattened, relay-accepted community query policy.
-  public func replaceCommunities(_ communities: [PushLeaseCommunity]) throws {
-    guard communities.count <= Self.maximumCommunities else { return }
+  /// Returns the unambiguous scopes just written, before the caller updates Keychain.
+  @discardableResult
+  public func replaceCommunities(_ communities: [PushLeaseCommunity]) throws
+    -> [String: BuzzNotificationCacheScope]
+  {
+    guard communities.count <= Self.maximumCommunities else { return [:] }
     lock.lock()
     defer { lock.unlock() }
     var snapshot = loadLocked()
@@ -206,7 +210,14 @@ public final class BuzzPushPresentationCacheStore: @unchecked Sendable {
     // presentation exports left by older app versions, including retained accounts.
     snapshot.profiles.removeAll()
     snapshot.channels.removeAll()
-    try writeLocked(snapshot)
+    // The extension ignores an oversized snapshot. Do not issue scopes it cannot read.
+    guard try writeLocked(snapshot) <= Self.maximumSnapshotBytes else { return [:] }
+    return Dictionary(grouping: snapshot.communities, by: \.id).compactMapValues { rows in
+      guard rows.count == 1, let row = rows.first, Self.isBoundedOpaqueID(row.id),
+        let scope = BuzzNotificationCacheScope(community: row), UUID(uuidString: scope.sessionID) != nil
+      else { return nil }
+      return scope
+    }
   }
 
   /// Saves verified kind-0 events and returns the event IDs still needing thumbnails.
@@ -462,7 +473,8 @@ public final class BuzzPushPresentationCacheStore: @unchecked Sendable {
     return BuzzPushPresentationCacheSnapshot.decode(try? Data(contentsOf: fileURL))
   }
 
-  private func writeLocked(_ snapshot: BuzzPushPresentationCacheSnapshot) throws {
+  @discardableResult
+  private func writeLocked(_ snapshot: BuzzPushPresentationCacheSnapshot) throws -> Int {
     let data = try Self.encodedBoundedSnapshot(snapshot)
     try data.write(to: fileURL, options: [.atomic])
     #if os(iOS)
@@ -471,6 +483,7 @@ public final class BuzzPushPresentationCacheStore: @unchecked Sendable {
         ofItemAtPath: fileURL.path
       )
     #endif
+    return data.count
   }
 
   static func encodedBoundedSnapshot(

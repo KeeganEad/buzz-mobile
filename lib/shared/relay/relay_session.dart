@@ -423,14 +423,22 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     resumeSince: resumeSince,
   );
 
-  Future<void Function()> _subscribe(
+  /// Registers a live subscription immediately and returns both its [cancel]
+  /// callback (usable before [ready] completes) and a [ready] future that
+  /// settles on EOSE, terminal CLOSED, or the startup timeout.
+  ({Future<void> ready, void Function() cancel}) subscribeLive(
     NostrFilter filter,
     void Function(NostrEvent) onEvent, {
     void Function(String message)? onClosed,
     void Function(RelaySubscriptionStatus status)? onStatusChanged,
     bool resumeSince = true,
-  }) async {
-    if (_disposed) throw StateError('Relay session is disposed');
+  }) {
+    if (_disposed) {
+      return (
+        ready: Future<void>.error(StateError('Relay session is disposed')),
+        cancel: () {},
+      );
+    }
     final subId = _nextSubId('l');
     final readyCompleter = Completer<void>();
 
@@ -448,22 +456,50 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     // The replay on connect sends it instead.
     if (_socketConnected) _sendLiveReq(subId, subscription);
 
-    try {
-      await readyCompleter.future.timeout(
-        const Duration(milliseconds: 500),
-        onTimeout: () {},
-      );
-    } catch (_) {
-      _liveSubscriptions.remove(subId);
-      _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
-      rethrow;
-    }
-    final liveSub = _liveSubscriptions[subId];
-    if (liveSub != null && liveSub.readyCompleter == readyCompleter) {
-      liveSub.readyCompleter = null;
+    var cancelled = false;
+    void cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      if (!readyCompleter.isCompleted) readyCompleter.complete();
+      _unsubscribe(subId);
     }
 
-    return () => _unsubscribe(subId);
+    final ready = () async {
+      try {
+        await readyCompleter.future.timeout(
+          const Duration(milliseconds: 500),
+          onTimeout: () {},
+        );
+      } catch (_) {
+        _liveSubscriptions.remove(subId);
+        _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
+        rethrow;
+      }
+      final liveSub = _liveSubscriptions[subId];
+      if (liveSub != null && liveSub.readyCompleter == readyCompleter) {
+        liveSub.readyCompleter = null;
+      }
+    }();
+
+    return (ready: ready, cancel: cancel);
+  }
+
+  Future<void Function()> _subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    void Function(RelaySubscriptionStatus status)? onStatusChanged,
+    bool resumeSince = true,
+  }) async {
+    final (:ready, :cancel) = subscribeLive(
+      filter,
+      onEvent,
+      onClosed: onClosed,
+      onStatusChanged: onStatusChanged,
+      resumeSince: resumeSince,
+    );
+    await ready;
+    return cancel;
   }
 
   /// Capture a fence for work whose authority must not cross a reconnect.
@@ -534,8 +570,12 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
   /// Force a reconnect (e.g., returning from background).
   Future<void> reconnect() async {
+    // Pending headers can finish while disconnect yields and schedule a retry.
+    final generation = ++_connectionGeneration;
+    _reconnectTimer?.cancel();
     _socketConnected = false;
     await _socket?.disconnect();
+    if (!_isActiveConnection(generation)) return;
     _reconnectDelayMs = _baseReconnectDelayMs;
     final config = ref.read(relayConfigProvider);
     await _connect(config);
@@ -578,6 +618,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }
 
   void _pauseNow() {
+    // Pending headers can finish after disconnect, before a channel exists.
+    _connectionGeneration++;
     _paused = true;
     _socketConnected = false;
     _resetLiveness();
@@ -663,7 +705,14 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     try {
       final auth = ref.read(hostedRelayAuthProvider);
       if (auth.protects(config)) {
-        socket.headers = await auth.headers(config, fresh: true);
+        socket.headers = await auth.headers(
+          config,
+          fresh: true,
+          isCurrentSocket: () =>
+              !_disposed &&
+              generation == _connectionGeneration &&
+              config.isSameCommunity(ref.read(relayConfigProvider)),
+        );
       }
       if (_disposed || generation != _connectionGeneration) return;
       await socket.connect();
@@ -712,6 +761,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     if (error is RelayAuthRejectedException ||
         (error is AccountFailure && error != AccountFailure.unavailable)) {
       _reconnectTimer?.cancel();
+      ref
+          .read(hostedRelayAuthProvider)
+          .connectionStopped(ref.read(relayConfigProvider));
       state = const SessionState(status: SessionStatus.disconnected);
       return;
     }
@@ -1130,7 +1182,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     if (subscription != null) {
       _removeLiveSubscription(subId, subscription);
     }
-    _sendClose(subId);
+    if (_socketConnected) _sendClose(subId);
   }
 
   void _removeLiveSubscription(String subId, _LiveSubscription subscription) {

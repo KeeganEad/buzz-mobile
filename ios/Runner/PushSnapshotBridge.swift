@@ -9,6 +9,7 @@ final class BuzzPushSnapshotBridge {
   private let endpointGrantStore: BuzzPushEndpointGrantKeychainStore
   private let interactionDeletionDeadline: BuzzInteractionDeletionDeadline
   private let keychainAccessGroup: String?
+  private let replaceSigningKeys: ([String: String], String?) throws -> Void
   // Flutter awaits every call here, and the age-gate restore runs during app
   // launch, when this process is busiest. At utility QoS these replies were the
   // lowest-priority work in the process and stalled for over 10 s on saturated
@@ -23,12 +24,25 @@ final class BuzzPushSnapshotBridge {
     return BuzzPushPresentationCacheStore(containerURL: container)
   }()
   private let ageRestrictionSession = BuzzAgeRestrictionSession()
+  private let loadSigningKey: @Sendable (String, String?) -> String?
+  /// Optional presentation state with its own serial queue, so a slow or failed
+  /// verified-name write never delays the required snapshot. Used only on `queue`.
+  private lazy var verifiedNameWriter: BuzzVerifiedNameWriter? = {
+    guard let container = containerURL() else { return nil }
+    let loadSigningKey = self.loadSigningKey
+    let accessGroup = keychainAccessGroup
+    return BuzzVerifiedNameWriter(containerURL: container) { loadSigningKey($0, accessGroup) }
+  }()
 
   init(
     appGroupIdentifier: String?,
     endpointGrantStore: BuzzPushEndpointGrantKeychainStore,
     keychainAccessGroup: String?,
     containerURL: (() -> URL?)? = nil,
+    replaceSigningKeys: @escaping ([String: String], String?) throws -> Void =
+      BuzzPushKeychain.replace(signingKeys:accessGroup:),
+    loadSigningKey: @escaping @Sendable (String, String?) -> String? =
+      BuzzPushKeychain.signingKey(communityID:accessGroup:),
     interactionDeletionDeadline: BuzzInteractionDeletionDeadline =
       BuzzInteractionDeletionDeadline(
         timeout: 5,
@@ -50,7 +64,9 @@ final class BuzzPushSnapshotBridge {
     }
     self.endpointGrantStore = endpointGrantStore
     self.keychainAccessGroup = keychainAccessGroup
+    self.replaceSigningKeys = replaceSigningKeys
     self.interactionDeletionDeadline = interactionDeletionDeadline
+    self.loadSigningKey = loadSigningKey
   }
 
   @discardableResult
@@ -87,9 +103,54 @@ final class BuzzPushSnapshotBridge {
       syncOrganizationSession(arguments, result: result)
     case "hostedSession":
       syncHostedSession(arguments, result: result)
+    case "verifiedNames":
+      syncVerifiedNames(arguments, result: result)
     default: return false
     }
     return true
+  }
+
+  /// Hands one verified-name frame to the optional writer. The app sends it as
+  /// JSON bytes in `frame`, encoded off its UI isolate, and the writer decodes
+  /// them on its own queue. Only a committed frame completes without an error,
+  /// so the app sends anything else again. Always claim the section: an
+  /// unhandled call would look like a successful send.
+  private func syncVerifiedNames(_ arguments: [String: Any], result: @escaping FlutterResult) {
+    let frame = (arguments["frame"] as? FlutterStandardTypedData)?.data
+    // Hop through `queue` so a frame sent right after a community sync is
+    // admitted against the snapshot that sync wrote.
+    queue.async { [weak self] in
+      guard let writer = self?.verifiedNameWriter else {
+        Self.complete(result, value: Self.verifiedNamesError(for: nil))
+        return
+      }
+      guard let frame else {
+        Self.complete(result, value: Self.verifiedNamesError(for: .rejected))
+        return
+      }
+      writer.apply(frame: frame) { outcome in
+        Self.complete(result, value: Self.verifiedNamesError(for: outcome))
+      }
+    }
+  }
+
+  static func verifiedNamesError(for outcome: BuzzVerifiedNameWriter.Outcome?) -> FlutterError? {
+    switch outcome {
+    case .committed:
+      return nil
+    case .notCurrent:
+      return FlutterError(code: "verified_names_not_current",
+        message: "The verified names are for a sign-in that is no longer current.", details: nil)
+    case .rejected:
+      return FlutterError(code: "verified_names_rejected",
+        message: "The verified names failed validation.", details: nil)
+    case .failed:
+      return FlutterError(code: "verified_names_failed",
+        message: "Unable to save the verified names.", details: nil)
+    case nil:
+      return FlutterError(code: "verified_names_unavailable",
+        message: "The notification container is unavailable.", details: nil)
+    }
   }
 
   private func purgeAgeRestrictedNotifications(result: @escaping FlutterResult) {
@@ -272,12 +333,17 @@ final class BuzzPushSnapshotBridge {
         let data = try JSONSerialization.data(withJSONObject: enriched, options: [.sortedKeys])
         let decoded = try JSONDecoder().decode([PushLeaseCommunity].self, from: data)
         // Ordinary snapshot maintenance never changes age access.
-        try store.replaceCommunities(decoded)
-        try BuzzPushKeychain.replace(
-          signingKeys: signingKeys,
-          accessGroup: self.keychainAccessGroup
-        )
-        Self.complete(result, value: nil)
+        let savedScopes = try store.replaceCommunities(decoded)
+        try replaceSigningKeys(signingKeys, keychainAccessGroup)
+        // No receipt on a partial failure or for a scope without its matching key.
+        // Use the scopes this write installed rather than rereading the file.
+        let receipts = savedScopes.compactMapValues { scope in
+          scope.matchesAccountKey(signingKeys[scope.communityID]) ? scope.sessionID : nil
+        }
+        // Reclaim verified names for sign-ins this write ended, after any frame
+        // already queued. The sweep rereads the saved snapshot itself.
+        verifiedNameWriter?.sweep()
+        Self.complete(result, value: receipts)
       } catch {
         Self.complete(
           result,

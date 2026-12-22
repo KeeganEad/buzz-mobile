@@ -121,7 +121,7 @@ final class NativeProfileTextEditorCoordinator: NSObject,
     if UIDevice.current.userInterfaceIdiom == .pad {
       navigation.modalPresentationStyle = .formSheet
     }
-    configureDuoPlacement(navigation, presenter: presenter)
+    NativeSheetRail.configurePlacement(navigation, presenter: presenter)
     pendingResult = result
     presentedController = navigation
     presenter.present(navigation, animated: true) { [weak self] in
@@ -217,23 +217,12 @@ final class NativeProfileTextEditorCoordinator: NSObject,
       navigationController.sheetPresentationController?.detents = [.large()]
     }
 
-    configureDuoPlacement(navigationController, presenter: presenter)
+    NativeSheetRail.configurePlacement(navigationController, presenter: presenter)
     pendingResult = result
     presentedController = navigationController
     presenter.present(navigationController, animated: true) { [weak self] in
       navigationController.presentationController?.delegate = self
     }
-  }
-
-  @MainActor
-  private func configureDuoPlacement(_ navigation: UINavigationController, presenter: UIViewController) {
-    #if canImport(UIKit, _version: 9127.0.85)
-    guard #available(iOS 27.1, *) else { return }
-    let insets = presenter.view.safeAreaInsets
-    guard insets.top == 0, insets.left > 0 || insets.right > 0 else { return }
-    navigation.sheetPresentationController?.preferredPlacement =
-      presenter.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .leading : .trailing
-    #endif
   }
 
   @MainActor
@@ -474,12 +463,7 @@ final class NativeProfileTextEditorViewController:
       target: self,
       action: #selector(setTapped)
     )
-    #if canImport(UIKit, _version: 9127.0.85)
-    if #available(iOS 27.1, *) {
-      navigationItem.leftBarButtonItem?.axisBehavior = .verticalPreferred
-      navigationItem.rightBarButtonItem?.axisBehavior = .verticalPreferred
-    }
-    #endif
+    NativeSheetRail.configureActions(navigationItem)
     updateNavigation()
   }
 
@@ -699,7 +683,7 @@ final class NativeProfileTextEditorViewController:
   }
 }
 
-private extension UIColor {
+extension UIColor {
   convenience init(argb: UInt32) {
     self.init(
       red: CGFloat((argb >> 16) & 0xff) / 255,

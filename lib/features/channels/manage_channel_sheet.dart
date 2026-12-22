@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'dart:async';
@@ -339,18 +340,31 @@ class ManageChannelSheet extends HookConsumerWidget {
             enabled: canEditDetails && !busy,
             textCapitalization: TextCapitalization.sentences,
             textInputAction: TextInputAction.next,
-            decoration: const InputDecoration(hintText: 'Name'),
+            decoration: expressiveAndroid
+                ? connectedField(
+                    const InputDecoration(labelText: 'Name'),
+                    first: true,
+                  )
+                : editorField('Name'),
           ),
-          const SizedBox(height: Grid.xs),
+          SizedBox(height: expressiveAndroid ? 2 : Grid.xs),
           TextField(
             key: const ValueKey('manage-channel-description'),
             controller: description,
             enabled: canEditDetails && !busy,
-            minLines: 4,
+            minLines: expressiveAndroid ? 5 : 4,
             maxLines: 6,
             textCapitalization: TextCapitalization.sentences,
             textInputAction: TextInputAction.newline,
-            decoration: const InputDecoration(hintText: 'Description'),
+            decoration: expressiveAndroid
+                ? connectedField(
+                    const InputDecoration(
+                      labelText: 'Description',
+                      alignLabelWithHint: true,
+                    ),
+                    first: false,
+                  )
+                : editorField('Description'),
           ),
           const SizedBox(height: Grid.xs),
           if (hasCanvas) ...[

@@ -6,9 +6,10 @@ FrostedAppBar _threadAppBar(
   Channel? channel,
   String? currentPubkey,
 ) {
+  final phone = usesPhoneConversationHeader(context);
   final channelDisplayName = channel == null
       ? ''
-      : channel.isDm
+      : !phone && channel.isDm
       ? ref.watch(
           identityNameSourcesProvider.select(
             (names) => resolveDmChannelDisplayLabel(
@@ -56,6 +57,33 @@ FrostedAppBar _threadAppBar(
       ? null
       : 'Thread, open $channelDisplayName';
 
+  // Own roster and profile subscriptions in the title. Reply and typing
+  // updates rebuild the page without rebuilding an unchanged header.
+  final phoneTitle = useMemoized(
+    () => phone && channel != null && onTitlePressed != null
+        ? HookConsumer(
+            builder: (context, ref, _) {
+              final header = useConversationHeader(
+                ref,
+                channel,
+                currentPubkey,
+                personalChat: channel.isSolo,
+              );
+              return PhoneConversationHeader(
+                avatars: header.avatars,
+                label: 'Thread',
+                prefix: 'thread',
+                subtitle: header.label,
+                onTap: onTitlePressed,
+                semanticLabel: header.label.isEmpty
+                    ? 'Thread'
+                    : 'Thread, open ${header.label}',
+              );
+            },
+          )
+        : null,
+    [phone, channel, currentPubkey],
+  );
   return FrostedAppBar(
     horizontalInset: Theme.of(context).platform == TargetPlatform.android
         ? Grid.gutter
@@ -67,6 +95,7 @@ FrostedAppBar _threadAppBar(
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: 'Thread',
+    stackedTitle: phoneTitle != null,
     nativeSubtitle: channelDisplayName,
     onNativeTitlePressed: onTitlePressed,
     nativeTitleAccessibilityLabel: titleLabel,
@@ -86,16 +115,21 @@ FrostedAppBar _threadAppBar(
     // Back, matching the native iOS header. Back returns to wherever the
     // thread was opened from; the title is the way into the conversation.
     centerTitle: true,
-    title: ConstrainedBox(
-      constraints: BoxConstraints(
-        maxWidth: conversationTitleMaxWidth(MediaQuery.sizeOf(context).width),
-      ),
-      child: _ThreadHeaderTitle(
-        subtitle: channelDisplayName,
-        label: titleLabel,
-        onTap: onTitlePressed,
-      ),
-    ),
+    titleContentHeight: phone ? phoneThreadHeaderHeight : 0,
+    title:
+        phoneTitle ??
+        ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: conversationTitleMaxWidth(
+              MediaQuery.sizeOf(context).width,
+            ),
+          ),
+          child: _ThreadHeaderTitle(
+            subtitle: channelDisplayName,
+            label: titleLabel,
+            onTap: onTitlePressed,
+          ),
+        ),
   );
 }
 
@@ -192,6 +226,9 @@ class _ThreadHeaderTitle extends StatelessWidget {
 
 double _threadHeaderHeight(BuildContext context) => frostedAppBarHeight(
   context,
+  titleContentHeight: usesPhoneConversationHeader(context)
+      ? phoneThreadHeaderHeight
+      : 0,
   bottomHeight: conversationNavigationBottomPadding(context),
   alignWithStatusRegion: true,
 );

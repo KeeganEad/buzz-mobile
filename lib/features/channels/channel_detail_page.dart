@@ -1,3 +1,5 @@
+import 'package:buzz/shared/theme/expressive.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
@@ -10,7 +12,7 @@ import 'package:duo_kit/duo_kit.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import 'bestie_transcription_status.dart';
 import '../../shared/widgets/duo_toolbar.dart';
-import 'composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
 import 'message_author_visibility.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -107,7 +109,7 @@ import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
 import 'date_formatters.dart';
 import 'day_divider.dart';
-import 'dm_channel_labels.dart';
+import 'conversation_header.dart';
 import 'ephemeral_channel_display.dart';
 import '../../shared/emoji/emoji_picker.dart';
 import 'ime_metrics_settle_observer.dart';
@@ -187,7 +189,7 @@ double _conversationHeaderHeight(
 }) => frostedAppBarHeight(
   context,
   titleContentHeight: titleContentHeight,
-  bottomHeight: conversationNavigationBottomPadding(context),
+  bottomHeight: _channelHeaderBottom(context),
   alignWithStatusRegion: true,
 );
 
@@ -567,12 +569,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isConnectionInProgress &&
         !messagesNotifier.hasLoadedMessages &&
         !timeline.isShowingPreview;
-    final appBarTitleContentHeight =
-        defaultTargetPlatform == TargetPlatform.android
+    final appBarTitleContentHeight = usesPhoneConversationHeader(context)
+        ? phoneChatHeaderHeight
+        : defaultTargetPlatform == TargetPlatform.android
         ? max(
             48.0,
             _scaledTextHeight(context, context.textTheme.titleSmall!) + 8,
           )
+        : isIosDuoCover(context)
+        ? 44.0
         : _twoLineAppBarTitleContentHeight(context) + 64;
 
     // Opening a forum, a DM or a Solo chat reads the whole channel: a forum
@@ -641,15 +646,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       });
     }, [channel.id, readStateReady, openReadActive, openReadTimestamp]);
 
-    final headerMembers = ref.watch(
-      latestChannelMembersProvider(resolvedChannel.id),
-    );
-    final dmHeader = _watchDmHeader(
+    final dmHeader = useConversationHeader(
       ref,
       resolvedChannel,
       currentPubkey,
-      agentPubkeys,
-      soloMembers: headerMembers,
+      agentPubkeys: agentPubkeys,
       personalChat: personalChat,
     );
     // Picker changes rebuild the conversation while its modal route is open.
@@ -765,6 +766,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       context,
       ref,
       resolvedChannel: resolvedChannel,
+      isChat: personalChat || resolvedChannel.isDm || resolvedChannel.isSolo,
       stableStreamChrome: stableStreamChrome,
       messageActionBackdropActive: messageActionBackdropActive,
       dmHeader: dmHeader,
@@ -818,6 +820,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     );
 
     return FrostedScaffold(
+      conversationSheet: true,
       yieldHeaderToLandscapeKeyboard: showsComposer || resolvedChannel.isForum,
       extendHeaderUnderRail: true,
       foreground: stickyDateOverlay,

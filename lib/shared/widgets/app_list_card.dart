@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/expressive_list.dart';
+import 'mobile_tab_footer_backdrop.dart' show expressiveToolbar;
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
@@ -72,8 +74,21 @@ class AppListCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final flat =
         context.dependOnInheritedWidgetOfExactType<FlatListSections>() != null;
+    final segmented = expressiveToolbar && !profileGlass;
     final separated = <Widget>[];
     for (var index = 0; index < children.length; index++) {
+      if (segmented) {
+        separated.add(
+          segmentedRow(
+            context,
+            index,
+            children.length,
+            SizedBox(width: double.infinity, child: children[index]),
+            inset: 0,
+          ),
+        );
+        continue;
+      }
       if (index > 0) {
         separated.add(
           Divider(
@@ -98,10 +113,10 @@ class AppListCard extends StatelessWidget {
       // full-width card at the pill's contrast reads heavier than the pill
       // does. The dividers carry the group structure, so the fill only has
       // to separate the card from the page.
-      color: flat || profileGlass
+      color: segmented || flat || profileGlass
           ? Colors.transparent
           : context.colors.surfaceContainerHighest,
-      shape: flat
+      shape: segmented || flat
           ? const Border()
           : outlined
           ? RoundedSuperellipseBorder(

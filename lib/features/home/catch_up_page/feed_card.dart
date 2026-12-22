@@ -6,6 +6,7 @@ class _FeedCard extends HookConsumerWidget {
     required this.item,
     this.openOnStack = false,
     this.onSwipedRead,
+    this.onOpened,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -18,9 +19,17 @@ class _FeedCard extends HookConsumerWidget {
 
   /// A swipe marked this card read; the height is the slot it may vacate.
   final ValueChanged<double>? onSwipedRead;
+  final ValueChanged<CatchUpEntry>? onOpened;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final splitIos =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        DuoToolbarScope.besideConversationOf(context);
+    ConversationPaneController? readPane(BuildContext context) => context
+        .getInheritedWidgetOfExactType<ConversationPaneScope>()
+        ?.notifier;
     final duoRoute =
+        !splitIos &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         (FoldGeometry.of(context).strip != null ||
             context
@@ -178,6 +187,9 @@ class _FeedCard extends HookConsumerWidget {
       windowSize: ProfileWorkspace.windowSizeOf(context),
     );
     final replyOnTap = phone && !openOnStack;
+    // In an iOS split view, tapping opens the chat without focusing its composer.
+    final duoUpdate = !openOnStack && (splitIos || duoRoute);
+    final showReplyFooter = !replyOnTap && !duoUpdate;
     void openMessage(
       CatchUpEntry item, {
       bool focusComposer = false,
@@ -191,13 +203,17 @@ class _FeedCard extends HookConsumerWidget {
       final messageId = reply?.id ?? selectedId ?? item.messageId;
       final compactThread =
           thread != null &&
+          !splitIos &&
           !usesConversationPanes(
             context,
             windowSize: MediaQuery.sizeOf(context),
           );
       final forumReply = item.channel.isForum && focusComposer;
       final phoneThread = phone && thread != null && !item.channel.isForum;
-      final inCenteredRoute = duoRoute && !openOnStack;
+      final pane = splitIos ? readPane(context) : null;
+      final preserveComposer =
+          pane != null && pane.holdsWork && !pane.losesWorkWhenHidden;
+      final inCenteredRoute = (duoRoute || preserveComposer) && !openOnStack;
       openConversation(
         context,
         ConversationTarget(
@@ -206,9 +222,17 @@ class _FeedCard extends HookConsumerWidget {
           focusComposer: focusComposer || phoneThread,
           threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
         ),
-        selectionId: messageId,
-        onOpened: forumReply ? () => markRead(item) : null,
-        // Phone and Duo navigation stack above Home, not in its pane.
+        // “See all replies” opens a root that may be absent from this card.
+        selectionId: splitIos && messageId == item.replyRootId
+            ? item.messageId
+            : messageId,
+        onOpened: () {
+          if (pane != null && !openOnStack && !inCenteredRoute) {
+            onOpened?.call(item);
+          }
+          if (forumReply) markRead(item);
+        },
+        // A split Duo opens cards in the detail pane. Compact threads push.
         usePane: !(inCenteredRoute || openOnStack || compactThread),
         routeBuilder: inCenteredRoute
             ? (builder) => CenteredConversationRoute(builder: builder)
@@ -432,10 +456,6 @@ class _FeedCard extends HookConsumerWidget {
       );
     }
 
-    final cardShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(40),
-    );
-
     final peers = item.channel.isDm
         ? item.channel.participantPubkeys
               .map((p) => p.toLowerCase())
@@ -475,7 +495,9 @@ class _FeedCard extends HookConsumerWidget {
       excludeFromSemantics: true,
       behavior: HitTestBehavior.opaque,
       onTap: openCard,
-      child: Padding(
+      // Fill the swipe area even when a short preview has no footer.
+      child: Container(
+        width: double.infinity,
         padding: const EdgeInsets.symmetric(
           horizontal: Grid.sm,
           vertical: Grid.md,
@@ -527,7 +549,7 @@ class _FeedCard extends HookConsumerWidget {
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: !replyOnTap || (hasMore && !threadCard)
+          footer: showReplyFooter || (hasMore && !threadCard)
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -537,7 +559,7 @@ class _FeedCard extends HookConsumerWidget {
                             openMessage(item, selectedId: allMessages.first.id),
                         child: const Text('View full conversation'),
                       ),
-                    if (!replyOnTap)
+                    if (showReplyFooter)
                       _ReplyFooter(
                         onReact: reactTo(
                           item.channel.id,
@@ -553,15 +575,17 @@ class _FeedCard extends HookConsumerWidget {
         ),
       ),
     );
-    return Semantics(
+    Widget frame(BuildContext context, bool? isSelected) => Semantics(
       container: true,
       explicitChildNodes: true,
+      selected: isSelected,
       onTap: openCard,
       onTapHint: replyOnTap ? 'Reply' : null,
       child: Padding(
         padding: const EdgeInsets.only(bottom: Grid.half),
         child: InboxReadSwipe(
           id: item.id,
+          fadeOnRead: true,
           onAction: () {
             // The last laid-out height; a card resizing right now still has one.
             // A card already scrolled above the screen leaves no gap to close:
@@ -583,12 +607,40 @@ class _FeedCard extends HookConsumerWidget {
             margin: EdgeInsets.zero,
             elevation: 0,
             color: cardColor,
-            shape: cardShape,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(40),
+              side: isSelected == true
+                  ? BorderSide(
+                      color: MediaQuery.highContrastOf(context)
+                          ? context.colors.onSurface
+                          : context.colors.onSurface.withValues(alpha: .30),
+                      width: Grid.quarter,
+                    )
+                  : BorderSide.none,
+            ),
             clipBehavior: Clip.antiAlias,
             child: content,
           ),
         ),
       ),
+    );
+
+    // Keep the preview above the visibility and selection listeners. Rebuilding
+    // it on departure can retry an expired profile lookup for a hidden card.
+    return HookBuilder(
+      builder: (context) {
+        final pane = useListenable(
+          splitIos && _HomeVisibility.of(context) ? readPane(context) : null,
+        );
+        if (!splitIos) return frame(context, null);
+        final active = pane?.selectedId;
+        return frame(
+          context,
+          active != null &&
+              DuoToolbarScope.showsAdjacentConversationOf(context) &&
+              (item.messageId == active || item.marks.containsKey(active)),
+        );
+      },
     );
   }
 }

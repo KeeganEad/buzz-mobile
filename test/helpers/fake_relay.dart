@@ -56,7 +56,10 @@ class FakeRelay {
   /// The subscription ids clients closed, in order.
   final closes = <String>[];
   final unanswerable = <String>[];
-  final _rejections = <({bool Function(NostrEvent) match, String message})>[];
+  final _rejections =
+      <
+        ({bool Function(NostrEvent) match, String message, Future<void>? after})
+      >[];
   final _requests = <bool Function(NostrEvent)>[];
   final _refusals =
       <({bool Function(Map<String, dynamic>) match, String message})>[];
@@ -70,6 +73,7 @@ class FakeRelay {
   Completer<void>? _reqHold;
   Completer<void>? _authHold;
   Completer<void>? _queryHold;
+  bool Function(Map<String, dynamic>)? _holdMatching;
   final DateTime Function()? _now;
   final Duration Function()? _elapsed;
 
@@ -178,9 +182,17 @@ class FakeRelay {
   }
 
   /// The next published event that [match]es is answered `OK false` and is
-  /// neither stored nor fanned out.
-  void rejectNext(String message, {bool Function(NostrEvent)? match}) =>
-      _rejections.add((match: match ?? (_) => true, message: message));
+  /// neither stored nor fanned out. The answer waits for [after], as a relay
+  /// that is slow to refuse would.
+  void rejectNext(
+    String message, {
+    bool Function(NostrEvent)? match,
+    Future<void>? after,
+  }) => _rejections.add((
+    match: match ?? (_) => true,
+    message: message,
+    after: after,
+  ));
 
   /// Published events that [match] are stored as requests, the way a relay
   /// answers a membership change in a channel with a membership authority
@@ -200,7 +212,10 @@ class FakeRelay {
   Completer<void> holdReq() => _reqHold = Completer<void>();
 
   /// Holds HTTP queries until the completer completes, as a slow relay would.
-  Completer<void> holdQuery() => _queryHold = Completer<void>();
+  Completer<void> holdQuery({bool Function(Map<String, dynamic>)? matching}) {
+    _holdMatching = matching;
+    return _queryHold = Completer<void>();
+  }
 
   /// Keeps the next connection unauthenticated until the completer completes.
   /// Like the relay, it answers a REQ sent before AUTH with CLOSED.
@@ -298,8 +313,11 @@ class FakeRelay {
     published.add(event);
     final index = _rejections.indexWhere((r) => r.match(event));
     if (index >= 0) {
-      final message = _rejections.removeAt(index).message;
-      scheduleMicrotask(() => socket._reply(['OK', event.id, false, message]));
+      final (:message, :after, match: _) = _rejections.removeAt(index);
+      scheduleMicrotask(() async {
+        await after;
+        socket._reply(['OK', event.id, false, message]);
+      });
       return;
     }
     stored.add(event);
@@ -426,7 +444,8 @@ class FakeRelay {
         .cast<Map<String, dynamic>>();
     queries.add(filters);
     final hold = _queryHold;
-    if (hold != null) {
+    if (hold != null &&
+        (_holdMatching == null || filters.any(_holdMatching!))) {
       await hold.future;
       if (identical(_queryHold, hold)) _queryHold = null;
     }

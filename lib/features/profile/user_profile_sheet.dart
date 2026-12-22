@@ -37,6 +37,7 @@ import '../channels/message_content.dart';
 import 'presence_cache_provider.dart';
 import 'set_status_sheet.dart';
 import 'profile_edit_page.dart';
+import 'profile_artwork_theme.dart';
 import 'profile_details.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import 'user_status_cache_provider.dart';
@@ -89,7 +90,7 @@ Future<void> showUserProfileSheet(
       nativeDuoProfile: true,
       // ProfileSheetLayout insets the scroll content and paints to every edge.
       padHorizontal: false,
-      padBottom: defaultTargetPlatform == TargetPlatform.android,
+      padBottom: false,
       initiallyExpanded: expanded,
       builder: (sheetContext) => UserProfileSheet(
         pubkey: key,
@@ -242,6 +243,15 @@ class UserProfileSheet extends HookConsumerWidget {
     this.contextualActionsSpacing = Grid.xs,
   });
 
+  Color _offlineBadgeColor(BuildContext context) {
+    final theme = Theme.of(context);
+    final outline = theme.colorScheme.outline;
+    return theme.brightness == Brightness.dark &&
+            outline == theme.scaffoldBackgroundColor
+        ? context.buzz.statusOffline
+        : outline;
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final pk = pubkey?.toLowerCase();
@@ -389,7 +399,7 @@ class UserProfileSheet extends HookConsumerWidget {
       required String label,
       required VoidCallback? onPressed,
     }) {
-      final sampled = !isAgent && appTheme.platform == TargetPlatform.iOS;
+      final sampled = !isAgent && usesProfileSampling(appTheme.platform);
       final chip = ProfileActionChip(
         label: label,
         onPressed: onPressed,
@@ -470,7 +480,7 @@ class UserProfileSheet extends HookConsumerWidget {
                                   ? context.appColors.success
                                   : presence == 'away'
                                   ? context.appColors.warning
-                                  : context.colors.outline,
+                                  : _offlineBadgeColor(context),
                             ),
                           ),
                         ),

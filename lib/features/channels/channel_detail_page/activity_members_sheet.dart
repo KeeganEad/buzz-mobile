@@ -18,7 +18,9 @@ class _ActivityMembersSheet extends ConsumerWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 400),
         child: Material(
-          color: context.colors.surfaceContainerHighest,
+          color: expressiveAndroid
+              ? Colors.transparent
+              : context.colors.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(Radii.container),
           clipBehavior: Clip.antiAlias,
           child: ListTileTheme.merge(
@@ -29,19 +31,29 @@ class _ActivityMembersSheet extends ConsumerWidget {
               key: const ValueKey('activity-members-list'),
               shrinkWrap: true,
               scrollCacheExtent: const ScrollCacheExtent.pixels(0),
-              padding: const EdgeInsets.symmetric(horizontal: Grid.xs),
+              padding: expressiveAndroid
+                  ? EdgeInsets.zero
+                  : const EdgeInsets.symmetric(horizontal: Grid.xs),
               itemCount: pubkeys.length,
-              separatorBuilder: (context, index) => Divider(
-                height: 1,
-                thickness: 1,
-                indent: Grid.xs * 2 + 22,
-                endIndent: Grid.xs,
-                color: context.colors.onSurface.withValues(alpha: 0.07),
-              ),
-              itemBuilder: (context, index) => _ActivityMemberRow(
-                key: ValueKey('activity-member-${pubkeys[index]}'),
-                pubkey: pubkeys[index],
-                channelId: channelId,
+              separatorBuilder: (context, index) => expressiveAndroid
+                  ? const SizedBox.shrink()
+                  : Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: Grid.xs * 2 + 22,
+                      endIndent: Grid.xs,
+                      color: context.colors.onSurface.withValues(alpha: 0.07),
+                    ),
+              itemBuilder: (context, index) => segmentedRow(
+                context,
+                index,
+                pubkeys.length,
+                _ActivityMemberRow(
+                  key: ValueKey('activity-member-${pubkeys[index]}'),
+                  pubkey: pubkeys[index],
+                  channelId: channelId,
+                ),
+                inset: 0,
               ),
             ),
           ),

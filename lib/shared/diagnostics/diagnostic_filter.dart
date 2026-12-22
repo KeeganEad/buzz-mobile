@@ -33,7 +33,15 @@ abstract final class DiagnosticFilter {
   static const installIdTag = 'install.id';
 
   /// Attributes the app itself sets on counts and breadcrumbs.
-  static const appAttributes = {'backend', 'endpoint', 'outcome', 'failure'};
+  static const appAttributes = {
+    'backend',
+    'endpoint',
+    'outcome',
+    'failure',
+    // Push wake counts.
+    'reason',
+    'age',
+  };
 
   /// Attribute prefixes the SDK sets on every count: its own name and
   /// version, the release, the member, and the operating system and device.

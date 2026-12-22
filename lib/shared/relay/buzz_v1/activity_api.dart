@@ -28,6 +28,28 @@ bool buzzV1Advertised(Object? info) {
       descriptor['base_path'] == buzzV1BasePath;
 }
 
+/// Whether a NIP-11 document lists `buzz-v1-follow-sync`: the relay takes a
+/// dated `set_follow` and serves `/me/follows`.
+bool followSyncAdvertised(Object? info) {
+  final extensions = info is Map ? info['supported_extensions'] : null;
+  return extensions is List && extensions.contains('buzz-v1-follow-sync');
+}
+
+/// Who signs the read-state signal, by which the relay tells a person's
+/// connections that another of their devices changed read state: the relay's
+/// own key, or null when its NIP-11 document lists no signal or no key.
+String? buzzV1SignalAuthor(Object? info) {
+  if (info is! Map) return null;
+  final extensions = info['supported_extensions'];
+  final self = info['self'];
+  return extensions is List &&
+          extensions.contains('buzz-v1-read-state-signal') &&
+          self is String &&
+          _hex.hasMatch(self)
+      ? self
+      : null;
+}
+
 enum ActivityRowKind { channel, dm, solo, thread }
 
 /// One conversation or thread. The preview keeps only its id, author and
@@ -58,6 +80,22 @@ class ActivityRow {
   /// The key rows are replaced by, `(kind, id)` as the contract says.
   String get key => activityRowKey(kind, id);
 
+  @override
+  bool operator ==(Object other) =>
+      other is ActivityRow &&
+      other.kind == kind &&
+      other.id == id &&
+      other.channelId == channelId &&
+      other.rootId == rootId &&
+      other.at == at &&
+      other.preview == preview &&
+      other.unread == unread &&
+      other.muted == muted;
+
+  @override
+  int get hashCode =>
+      Object.hash(kind, id, channelId, rootId, at, preview, unread, muted);
+
   /// Back in the relay's shape, so a saved list is parsed again exactly as
   /// a relay page is.
   Map<String, Object?> toWire() => {
@@ -86,6 +124,16 @@ class ActivityPreview {
 
   /// The author's time, for display only.
   final int createdAt;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ActivityPreview &&
+      other.id == id &&
+      other.pubkey == pubkey &&
+      other.createdAt == createdAt;
+
+  @override
+  int get hashCode => Object.hash(id, pubkey, createdAt);
 
   Map<String, Object?> toWire() => {
     'id': id,
@@ -153,7 +201,14 @@ class ActivityFormatException extends FormatException {
 final _hex = RegExp(r'^[0-9a-f]{64}$');
 final _channel = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
 final _cursor = RegExp(r'^[A-Za-z0-9_-]{1,512}$');
-final _marker = RegExp(r'^[0-9.]{1,64}$');
+final _marker = RegExp(r'^[0-9]+[.][0-9]+$');
+
+/// Match the relay's two nonnegative signed 64-bit fields without
+/// interpreting or rewriting their values.
+bool validActivityMarker(String value) =>
+    value.length <= 64 &&
+    _marker.hasMatch(value) &&
+    value.split('.').every((field) => int.tryParse(field) != null);
 
 bool _matches(Object? value, RegExp pattern) =>
     value is String && pattern.hasMatch(value);
@@ -263,6 +318,10 @@ ActivityPage parseActivityPage(Object? raw) {
   if (raw is! Map || raw['rows'] is! List) {
     throw const ActivityFormatException();
   }
+  final marker = _token(raw['marker'], _marker);
+  if (marker != null && !validActivityMarker(marker)) {
+    throw const ActivityFormatException();
+  }
   final reset = raw['reset'];
   if (reset != null && reset is! bool) throw const ActivityFormatException();
   return ActivityPage(
@@ -270,7 +329,7 @@ ActivityPage parseActivityPage(Object? raw) {
     removed: _removed(raw['removed']),
     totals: _totals(raw['totals']),
     next: _token(raw['next'], _cursor),
-    marker: _token(raw['marker'], _marker),
+    marker: marker,
     reset: reset == true,
   );
 }
@@ -288,7 +347,94 @@ String activityQuery({String? since, String? before}) {
   return Uri(path: '/me/activity', queryParameters: query).toString();
 }
 
-enum ReadIntentType { markThrough, markRead, markUnread, carryUnread, setState }
+/// What a thread's follow is on the relay: `auto` when the person reset it.
+enum RelayFollowState { followed, unfollowed, auto }
+
+/// One thread the person followed, unfollowed or reset, and when, in Unix
+/// seconds: 0 when the relay has no time for it.
+class RelayFollow {
+  const RelayFollow({
+    required this.channelId,
+    required this.rootId,
+    required this.follow,
+    required this.at,
+  });
+
+  final String channelId;
+  final String rootId;
+  final RelayFollowState follow;
+  final int at;
+}
+
+/// One `GET /me/follows` page.
+class FollowPage {
+  const FollowPage({
+    required this.follows,
+    required this.next,
+    required this.more,
+    required this.reset,
+  });
+
+  final List<RelayFollow> follows;
+
+  /// Where the next read continues: the next page, or later changes.
+  final int next;
+  final bool more;
+
+  /// The relay never reached the position asked for: read from the start.
+  final bool reset;
+}
+
+RelayFollow _follow(Object? raw) {
+  final follow = raw is Map
+      ? RelayFollowState.values.asNameMap()[raw['follow']]
+      : null;
+  if (raw is! Map ||
+      follow == null ||
+      !_matches(raw['channel_id'], _channel) ||
+      !_matches(raw['root_id'], _hex) ||
+      !_whole(raw['at'])) {
+    throw const ActivityFormatException();
+  }
+  return RelayFollow(
+    channelId: raw['channel_id'] as String,
+    rootId: raw['root_id'] as String,
+    follow: follow,
+    at: raw['at'] as int,
+  );
+}
+
+/// A `GET /me/follows` response. A malformed follow fails the page, since
+/// [FollowPage.next] would move past that change.
+FollowPage parseFollowPage(Object? raw) {
+  if (raw is! Map ||
+      raw['follows'] is! List ||
+      (raw['follows'] as List).length > activityPageLimit ||
+      !_whole(raw['next']) ||
+      raw['more'] is! bool ||
+      raw['reset'] is! bool) {
+    throw const ActivityFormatException();
+  }
+  return FollowPage(
+    follows: [for (final value in raw['follows'] as List) _follow(value)],
+    next: raw['next'] as int,
+    more: raw['more'] as bool,
+    reset: raw['reset'] as bool,
+  );
+}
+
+/// The path and query of one follows read.
+String followsQuery(int after) =>
+    '/me/follows?after=$after&limit=$activityPageLimit';
+
+enum ReadIntentType {
+  markThrough,
+  markRead,
+  markUnread,
+  carryUnread,
+  setState,
+  setFollow,
+}
 
 /// One `POST /me/read-state` intent. A target without [rootId] is the
 /// channel timeline; with it, that thread.
@@ -299,6 +445,8 @@ class ReadIntent {
     this.rootId,
     this.messageId,
     this.muted,
+    this.follow,
+    this.at,
   });
 
   /// Moves the read position forward to [messageId] and clears a manual
@@ -348,11 +496,28 @@ class ReadIntent {
     String? rootId,
   }) : this._(ReadIntentType.setState, channelId, rootId: rootId, muted: muted);
 
+  /// Follows or unfollows a thread, as chosen at [at] in Unix seconds: a
+  /// newer choice the relay has stands.
+  const ReadIntent.setFollow(
+    String channelId,
+    String rootId, {
+    required bool follow,
+    required int at,
+  }) : this._(
+         ReadIntentType.setFollow,
+         channelId,
+         rootId: rootId,
+         follow: follow,
+         at: at,
+       );
+
   final ReadIntentType type;
   final String channelId;
   final String? rootId;
   final String? messageId;
   final bool? muted;
+  final bool? follow;
+  final int? at;
 
   static const _wireTypes = {
     ReadIntentType.markThrough: 'mark_through',
@@ -360,6 +525,7 @@ class ReadIntent {
     ReadIntentType.markUnread: 'mark_unread',
     ReadIntentType.carryUnread: 'carry_unread',
     ReadIntentType.setState: 'set_state',
+    ReadIntentType.setFollow: 'set_follow',
   };
 
   Map<String, Object?> toWire() => {
@@ -367,19 +533,24 @@ class ReadIntent {
     'target': {'channel_id': channelId, 'root_id': ?rootId},
     'message_id': ?messageId,
     if (muted != null) 'state': muted! ? 'muted' : 'default',
+    if (follow != null) 'follow': follow! ? 'followed' : 'unfollowed',
+    'at': ?at,
   };
 }
 
 enum IntentOutcome { applied, blocked, invalid, unknown }
 
 class IntentResponse {
-  const IntentResponse(this.outcomes, this.rows);
+  const IntentResponse(this.outcomes, this.rows, [this.follows = const []]);
 
   /// One per intent, in request order.
   final List<IntentOutcome> outcomes;
 
   /// The applied targets' rows as the relay now has them, when it sent them.
   final List<ActivityRow> rows;
+
+  /// What each thread an applied `set_follow` named is now.
+  final List<RelayFollow> follows;
 }
 
 /// The relay sends each outcome as `{"status": ...}`; anything else, a bare
@@ -410,8 +581,21 @@ IntentResponse parseIntentResponse(Object? raw, int count) {
       continue;
     }
   }
-  return IntentResponse([
-    for (var i = 0; i < count; i++)
-      _outcome(i < values.length ? values[i] : null),
-  ], rows);
+  final follows = <RelayFollow>[];
+  final named = body['follows'] is List ? body['follows'] as List : const [];
+  for (final value in named.take(count)) {
+    try {
+      follows.add(_follow(value));
+    } on ActivityFormatException {
+      continue;
+    }
+  }
+  return IntentResponse(
+    [
+      for (var i = 0; i < count; i++)
+        _outcome(i < values.length ? values[i] : null),
+    ],
+    rows,
+    follows,
+  );
 }

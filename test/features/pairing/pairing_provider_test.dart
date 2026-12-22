@@ -14,6 +14,7 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/features/pairing/pairing_socket.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/hosted/organization_environment.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/security/sensitive_action_authorizer.dart';
 
@@ -907,7 +908,12 @@ void main() {
         final state = container.read(pairingProvider);
         expect(socketsCreated, 0);
         expect(state.status, PairingStatus.error);
-        expect(state.errorMessage, startsWith('Invalid pairing code:'));
+        expect(
+          state.errorMessage,
+          OrganizationEnvironment.enabled
+              ? equals('Scan a desktop recovery code.')
+              : startsWith('Invalid pairing code:'),
+        );
       });
 
       test('recovery authorization honors biometric protection', () async {

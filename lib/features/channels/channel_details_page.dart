@@ -344,7 +344,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
         : null;
     final profileRow = !solo && counterpart != null
         ? AppListRow(
-            icon: BuzzIcons.user,
+            icon: BuzzIcons.userCircle,
             title: 'View profile',
             trailing: const _ChannelDetailsChevron(),
             onTap: () => showUserProfileSheet(

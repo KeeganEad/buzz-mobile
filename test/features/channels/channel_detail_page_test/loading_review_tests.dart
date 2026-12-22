@@ -230,7 +230,10 @@ void _loadingReviewTests() {
         closeTo(tester.getTopLeft(dock).dy, 1),
       );
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
   );
 
   for (final (count, target) in [(0, null), (3, null), (40, null), (40, 5)]) {
