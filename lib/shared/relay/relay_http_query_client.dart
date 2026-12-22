@@ -24,6 +24,21 @@ http.Client _defaultTransport() {
   return countedAppHttpClient(IOClient(HttpClient()..autoUncompress = false));
 }
 
+/// A shared transport may start a task before observing [abortTrigger].
+/// Check [expired] synchronously after sign-in, before handing it the request.
+final class BoundedRelayRequest extends http.Request with http.Abortable {
+  BoundedRelayRequest._(super.method, super.url);
+
+  final _abort = Completer<void>();
+  @override
+  Future<void> get abortTrigger => _abort.future;
+  bool get expired => _abort.isCompleted;
+
+  void _finish() {
+    if (!expired) _abort.complete();
+  }
+}
+
 /// Owns the reusable HTTP transport used for relay `/query` requests.
 ///
 /// Requests advertise gzip. A response body may therefore come back
@@ -110,27 +125,21 @@ class RelayHttpQueryClient {
   }) async {
     final callSite = StackTrace.current;
     // As in [post], a timed-out request on a shared session is aborted.
-    final abort = Completer<void>();
-    final sent =
-        http.AbortableRequest(
-            request.method,
-            request.url,
-            abortTrigger: abort.future,
-          )
-          ..followRedirects = false
-          ..headers.addAll(request.headers)
-          ..bodyBytes = request.bodyBytes;
+    final sent = BoundedRelayRequest._(request.method, request.url)
+      ..followRedirects = false
+      ..headers.addAll(request.headers)
+      ..bodyBytes = request.bodyBytes;
     final generation = _injectedClient == null
         ? (_currentGeneration ??= _createGeneration())
         : null;
     generation?.acquire();
     StreamIterator<List<int>>? iterator;
-    var finished = false;
     Future<http.Response> receive() async {
       final transport = _injectedClient ?? generation!.client;
-      final client = decorate?.call(transport, () => !finished) ?? transport;
+      final client =
+          decorate?.call(transport, () => !sent.expired) ?? transport;
       final response = await client.send(sent);
-      if (finished) {
+      if (sent.expired) {
         await response.stream.listen(null).cancel();
         throw StateError('Relay request already timed out');
       }
@@ -165,7 +174,7 @@ class RelayHttpQueryClient {
       return await receive().timeout(timeout);
     } on TimeoutException {
       noteHttpDeadline(sent);
-      if (!abort.isCompleted) abort.complete();
+      sent._finish();
       if (identical(_currentGeneration, generation)) {
         _currentGeneration = null;
       }
@@ -175,10 +184,9 @@ class RelayHttpQueryClient {
         trimCallSite(callSite),
       );
     } finally {
-      finished = true;
       // Cancelling an iterator that never listened leaves the body
       // downloading on a shared session, so abort on every exit.
-      if (!abort.isCompleted) abort.complete();
+      sent._finish();
       if (iterator != null) await iterator!.cancel();
       generation?.release();
     }

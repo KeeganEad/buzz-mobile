@@ -24,8 +24,8 @@ import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/widgets/concentric_sheet_surface.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -192,12 +192,9 @@ void main() {
         expect(tester.getRect(close).right, lessThan(fieldRect.left));
         expect(tester.getSize(close), const Size(48, 48));
         for (final label in ['All', 'Messages', 'Channels', 'People']) {
-          expect(
-            platform == TargetPlatform.iOS
-                ? find.byTooltip(label)
-                : find.text(label).hitTestable(),
-            findsOneWidget,
-          );
+          await tester.ensureVisible(find.text(label));
+          await tester.pumpAndSettle();
+          expect(find.text(label).hitTestable(), findsOneWidget);
         }
         final input = tester.element(find.byType(TextField));
         await tester.tap(find.byType(TextField));
@@ -210,11 +207,8 @@ void main() {
           isTrue,
         );
         await tester.enterText(find.byType(TextField), 'design');
-        if (platform == TargetPlatform.iOS) {
-          await _pressNativeFilter(tester, 'Channels');
-        } else {
-          await tester.tap(find.text('Channels'));
-        }
+        await tester.ensureVisible(find.text('Channels'));
+        await tester.tap(find.text('Channels'));
         await tester.pumpAndSettle();
         expect(tester.getRect(field), fieldRect);
         expect(tester.getRect(filters), filtersRect);
@@ -228,7 +222,7 @@ void main() {
         );
         expect(
           find.byType(IosGlassNavigationButton),
-          platform == TargetPlatform.iOS ? findsNWidgets(5) : findsNothing,
+          platform == TargetPlatform.iOS ? findsOneWidget : findsNothing,
         );
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -301,7 +295,7 @@ void main() {
     expect(find.byType(ComposeBar), findsOneWidget);
   });
 
-  testWidgets('iOS native filter press selects Channels and filters results', (
+  testWidgets('iOS sliding filter press selects Channels and filters results', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -341,31 +335,32 @@ void main() {
     final person = find.byKey(const ValueKey('search-person-row-maya'));
     expect(channel, findsOneWidget);
     expect(person, findsOneWidget);
+    final clicks = <Object?>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') clicks.add(call.arguments);
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final pill = find.byKey(const ValueKey('filter-selection'));
     expect(
-      tester.widget<IosGlassNavigationButton>(_nativeFilter('All')).isSelected,
+      tester.getRect(pill).contains(tester.getCenter(find.text('All'))),
       isTrue,
     );
-    expect(
-      tester
-          .widget<IosGlassNavigationButton>(_nativeFilter('Channels'))
-          .isSelected,
-      isFalse,
-    );
-
-    await _pressNativeFilter(tester, 'Channels');
+    await tester.tap(find.text('Channels').first);
     await tester.pumpAndSettle();
-
     expect(
       tester
-          .widget<IosGlassNavigationButton>(_nativeFilter('Channels'))
-          .isSelected,
+          .getRect(pill)
+          .contains(tester.getCenter(find.text('Channels').first)),
       isTrue,
-    );
-    expect(
-      tester.widget<IosGlassNavigationButton>(_nativeFilter('All')).isSelected,
-      isFalse,
     );
     expect(channel, findsOneWidget);
+    await tester.tap(find.text('Channels').first);
+    await tester.pumpAndSettle();
+    expect(clicks, ['HapticFeedbackType.selectionClick']);
     expect(person, findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -407,6 +402,93 @@ void main() {
     expect(find.byType(SearchPage), findsNothing);
     expect(find.text('Open search'), findsOneWidget);
   });
+
+  testWidgets('Android Search centers the magnifier in a field-height square', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          searchProvider.overrideWith(
+            () => _FakeSearchNotifier(const SearchState.initial()),
+          ),
+          recentSearchesProvider.overrideWith(
+            () => _FakeRecentSearchesNotifier(const ['design']),
+          ),
+          profileProvider.overrideWith(() => _FakeProfileNotifier()),
+        ],
+        child: const SearchPage(embedded: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = tester.getRect(
+      find.byKey(const Key('search-field-container')),
+    );
+    final icon = tester.getCenter(find.byKey(const Key('search-moving-icon')));
+    final slot = tester.getRect(find.byKey(const Key('search-leading-slot')));
+    expect(slot.size, Size.square(field.height));
+    expect(slot.left, field.left);
+    expect(icon, slot.center);
+    expect(icon.dy, field.center.dy);
+    expect(tester.getCenter(find.text('Search').first).dy, closeTo(icon.dy, 2));
+    expect(
+      tester.getRect(find.text('Search').first).left,
+      closeTo(slot.right, .01),
+    );
+    final input = find.byKey(const Key('search-field'));
+    final box = find.byKey(const Key('search-field-container'));
+    await tester.tap(input);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 110));
+    expect(
+      tester.getSize(box).width,
+      inExclusiveRange(field.width - field.height, field.width),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'design');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    await tester.tap(find.byTooltip('Dismiss keyboard'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(box), field);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('iPhone Search aligns with the Messages toolbar and chips', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          searchProvider.overrideWith(
+            () => _FakeSearchNotifier(const SearchState.initial()),
+          ),
+          recentSearchesProvider.overrideWith(
+            () => _FakeRecentSearchesNotifier(const ['design']),
+          ),
+          profileProvider.overrideWith(() => _FakeProfileNotifier()),
+        ],
+        child: const SearchPage(embedded: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = tester.getRect(
+      find.byKey(const Key('search-field-container')),
+    );
+    final icon = tester.getCenter(find.byKey(const Key('search-moving-icon')));
+    final chips = tester.getRect(
+      find.byKey(const Key('search-header-filters')),
+    );
+    final heading = tester.getCenter(
+      find.byKey(const Key('recent-searches-heading')),
+    );
+    expect(field.left, Grid.gutter);
+    expect(field.height, 44);
+    expect(icon, Offset(field.left + 22, field.center.dy));
+    expect(chips.center.dy - field.center.dy, 66);
+    expect(heading.dy - chips.center.dy, closeTo(50, 2));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('reselecting Search restores input focus without moving tabs', (
     tester,
@@ -1263,12 +1345,12 @@ void main() {
     ),
     // A failed channel list still leaves the channel's own metadata.
     ('opens its channel when the channel list failed', true, true, null),
-    // Without the list, a missing channel may be one the user belongs to.
+    // A successful targeted read settles a miss even if the list failed.
     (
-      'reports a failure when the channel list failed',
+      'reports a missing channel when the channel list failed',
       false,
       true,
-      'Could not open the conversation',
+      'Conversation not found here',
     ),
   ]) {
     testWidgets('a message result $name', (tester) async {
@@ -1330,6 +1412,16 @@ void main() {
         expect(page.channel.id, 'treasury');
         expect(page.channel.isMember, isFalse);
         expect(page.initialMessageId, 'message-1');
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).pop();
+        await tester.pumpAndSettle();
+        relay.metas.clear();
+        await tester.tap(
+          find.byKey(const ValueKey('search-message-row-message-1')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Conversation not found here'), findsOneWidget);
       } else {
         expect(find.byType(ChannelDetailPage), findsNothing);
         expect(find.text(toast), findsOneWidget);
@@ -1565,27 +1657,6 @@ void main() {
   });
 }
 
-Finder _nativeFilter(String label) => find.byWidgetPredicate(
-  (widget) => widget is IosGlassNavigationButton && widget.label == label,
-);
-
-Future<void> _pressNativeFilter(WidgetTester tester, String label) async {
-  final view = tester.widget<UiKitView>(
-    find.descendant(of: _nativeFilter(label), matching: find.byType(UiKitView)),
-  );
-  // Simulate the engine creating this view, then deliver the native tap through
-  // the same per-view channel used by the production UIKit control.
-  const viewId = 42;
-  view.onPlatformViewCreated!(viewId);
-  await tester.pump();
-  const channel = MethodChannel('buzz/navigation_glass/$viewId');
-  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-    channel.name,
-    channel.codec.encodeMethodCall(const MethodCall('pressed')),
-    (_) {},
-  );
-}
-
 class _FakeSearchNotifier extends SearchNotifier {
   _FakeSearchNotifier(this.initialState);
 
@@ -1645,6 +1716,15 @@ class _ChannelMetadataRelaySession extends RelaySessionNotifier {
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [
+    for (final filter in filters)
+      ...await fetchHistory(filter, timeout: timeout),
+  ];
 
   @override
   Future<List<NostrEvent>> fetchHistory(

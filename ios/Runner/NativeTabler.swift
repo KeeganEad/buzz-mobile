@@ -98,6 +98,7 @@ enum NativeTabler {
     "tray": 0xeac4, // inbox
     "sparkles": 0xf6d7, // sparkles
     "clock": 0xea70, // clock
+    "history": 0xebea, // history
     "leaf": 0xed4f, // leaf
     "cup.and.saucer": 0xef0e, // coffee
     "volleyball": 0xec2b, // ball-volleyball
@@ -134,6 +135,8 @@ enum NativeTabler {
     "link": 0xeade, // link
     "checkmark": 0xea5e, // check
     "checkmark.circle": 0xea67, // circle-check
+    "at": 0xea2b,
+    "bot": 0xf00b,
     "bell": 0xea35, // bell
     "bell.slash": 0xece9, // bell-off
     "number": 0xeabc, // hash — matches BuzzIcons.hash

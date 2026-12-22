@@ -155,6 +155,17 @@ void main() {
         {'backend', 'user.id'},
       ),
       (
+        'a push wake count keeps why it ended and how old it is',
+        () async => (await metric({
+          'outcome': SentryAttribute.string('generic'),
+          'reason': SentryAttribute.string('relayFailed'),
+          'failure': SentryAttribute.string('timeout'),
+          'age': SentryAttribute.string('underAnHour'),
+          'channel': SentryAttribute.string('secret-room'),
+        })).keys.toSet(),
+        {'outcome', 'reason', 'failure', 'age'},
+      ),
+      (
         'a count keeps the install ID',
         () async => (await metric({
           'backend': SentryAttribute.string('relay.example.org'),
@@ -706,6 +717,13 @@ void main() {
           operation: DiagnosticOperation.relayFrame,
         )
         ..countNetworkEvent(event)
+        ..countPushWake(
+          const PushWakeCount(
+            outcome: PushWakeOutcome.shown,
+            age: PushWakeAge.underAnHour,
+            duration: Duration(seconds: 1),
+          ),
+        )
         ..leaveBreadcrumb(const DiagnosticBreadcrumb(event))
         ..setMember('ab');
     }

@@ -1,3 +1,4 @@
+import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/features/channels/message_content/linked_message_author.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
@@ -5,6 +6,7 @@ import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
 import 'package:buzz/features/channels/local_send_bubble_surface.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/testing.dart';
 import 'package:buzz/shared/widgets/media_loading_placeholder.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
@@ -54,6 +56,8 @@ part 'message_content_bubble_cases.dart';
 part 'message_carousel_preview_cases.dart';
 part 'message_stack_cases.dart';
 
+final _openedLinks = Provider((ref) => <BuzzDeepLink>[]);
+
 Widget _testable(
   Widget child, {
   List<Override> overrides = const [],
@@ -64,6 +68,11 @@ Widget _testable(
   return ProviderScope(
     overrides: [
       appLifecycleProvider.overrideWith(_ResumedLifecycle.new),
+      conversationLinkOpenerProvider.overrideWith(
+        (ref) => (_, _, link) async {
+          ref.read(_openedLinks).add(link);
+        },
+      ),
       ...overrides,
     ],
     child: MaterialApp(
@@ -1476,7 +1485,7 @@ void main() {
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const MessageDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
             messageId:
@@ -1503,7 +1512,7 @@ void main() {
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const MessageDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
             messageId:
@@ -1533,7 +1542,7 @@ void main() {
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const MessageDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
             messageId:
@@ -1570,14 +1579,14 @@ void main() {
           await tester.tap(find.byWidget(link.widget));
           await tester.pump();
           expect(
-            container.read(pendingDeepLinkProvider),
+            container.read(_openedLinks).lastOrNull,
             const MessageDeepLink(
               channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
               messageId:
                   'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
             ),
           );
-          container.read(pendingDeepLinkProvider.notifier).state = null;
+          container.read(_openedLinks).clear();
         }
       });
 
@@ -1614,7 +1623,7 @@ void main() {
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const MessageDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
             messageId:
@@ -1622,7 +1631,7 @@ void main() {
           ),
         );
 
-        container.read(pendingDeepLinkProvider.notifier).consume();
+        container.read(_openedLinks).clear();
         await tester.tapAt(linkCenter(tester, joinUrl));
         await tester.pump();
         expect(
@@ -1652,7 +1661,7 @@ void main() {
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const MessageDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
             messageId:
@@ -1702,7 +1711,7 @@ void main() {
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const ChannelDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
           ),
@@ -1725,7 +1734,7 @@ void main() {
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const ChannelDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
           ),
@@ -1755,7 +1764,7 @@ void main() {
         final container = ProviderScope.containerOf(
           tester.element(find.byType(MessageContent)),
         );
-        expect(container.read(pendingDeepLinkProvider), isNull);
+        expect(container.read(_openedLinks).lastOrNull, isNull);
       });
 
       testWidgets('renders and routes autolinked Buzz channel links', (
@@ -1774,7 +1783,7 @@ void main() {
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const ChannelDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
           ),
@@ -3584,7 +3593,7 @@ Photos
             tester.element(find.byType(MessageContent)),
           );
           expect(
-            container.read(pendingDeepLinkProvider),
+            container.read(_openedLinks).lastOrNull,
             MessageDeepLink(channelId: channel, messageId: id),
           );
         },
@@ -3673,11 +3682,11 @@ Photos
                 );
                 await tester.pump();
                 expect(
-                  container.read(pendingDeepLinkProvider),
+                  container.read(_openedLinks).lastOrNull,
                   MessageDeepLink(channelId: link.channel, messageId: link.id),
                   reason: 'semantic tap on $label at $point',
                 );
-                container.read(pendingDeepLinkProvider.notifier).consume();
+                container.read(_openedLinks).clear();
               }
               for (final point in [icon, words.last]) {
                 owner.performActionAt(
@@ -4012,9 +4021,7 @@ Photos
         expect(tappedId, 'ch-id-1');
       });
 
-      testWidgets('resolved #channel defaults to in-app navigation', (
-        tester,
-      ) async {
+      ChannelsNotifier generalChannels() {
         final channels = Future.value([
           Channel(
             id: '580ca78b-9dae-46f3-8854-bd671853ba32',
@@ -4028,14 +4035,78 @@ Photos
             isMember: true,
           ),
         ]);
+        return _TestChannelsNotifier(channels);
+      }
+
+      for (final preview in [false, true]) {
+        testWidgets(
+          'relay navigation from ${preview ? 'preview' : 'message'}',
+          (tester) async {
+            const channel = '580ca78b-9dae-46f3-8854-bd671853ba32';
+            final id = 'a' * 64;
+            final root = 'b' * 64;
+            const origin = 'https://relay.example:8443';
+            const path = '/open/channel/$channel';
+            final message = '$origin/open/message?channel=$channel&id=$id';
+            const missing = '580ca78b-9dae-46f3-8854-bd671853ba33';
+            const relay = RelayConfig(baseUrl: 'wss://relay.example:8443');
+            final overrides = [
+              channelsProvider.overrideWith(generalChannels),
+              relayConfigProvider.overrideWith(() => _FixedRelayConfig(relay)),
+            ];
+            final launcher = _FakeUrlLauncher();
+            final cases = {
+              'https://other.example:8443$path': null,
+              'https://relay.example$path': null,
+              '$message&id=$root': null,
+              '$origin/open/profile/$id': null,
+              '$origin/open/channel/$missing': const ChannelDeepLink(
+                channelId: missing,
+              ),
+              '$origin/open/message?channel=$missing&id=$id': MessageDeepLink(
+                channelId: missing,
+                messageId: id,
+              ),
+              '$origin$path': const ChannelDeepLink(channelId: channel),
+              message: MessageDeepLink(channelId: channel, messageId: id),
+              '$message&thread=$root': MessageDeepLink(
+                channelId: channel,
+                messageId: id,
+                threadRootId: root,
+              ),
+            };
+            for (final MapEntry(key: url, value: expected) in cases.entries) {
+              final bare = url == '$origin$path';
+              final content = bare ? url : '[link]($url)';
+              final widget = preview
+                  ? MessagePreview(content: content, openLinks: true)
+                  : MessageContent(content: content);
+              await tester.pumpWidget(_testable(widget, overrides: overrides));
+              final scope = ProviderScope.containerOf(
+                tester.element(find.byWidget(widget)),
+              );
+              await scope.read(channelsProvider.future);
+              await tester.tapAt(linkCenter(tester, bare ? url : 'link'));
+              await tester.pump();
+              final pending = scope.read(_openedLinks).lastOrNull;
+              expect(pending, expected, reason: url);
+              if (expected != null) {
+                scope.read(_openedLinks).clear();
+              }
+            }
+            final external = cases.keys.where((url) => cases[url] == null);
+            expect(launcher.launched, external);
+          },
+        );
+      }
+
+      testWidgets('resolved #channel defaults to in-app navigation', (
+        tester,
+      ) async {
         await tester.pumpWidget(
           _testable(
             const MessageContent(content: 'See #general'),
-            overrides: [
-              channelsProvider.overrideWith(
-                () => _TestChannelsNotifier(channels),
-              ),
-            ],
+            overrides: [channelsProvider.overrideWith(generalChannels)],
           ),
         );
         await tester.pumpAndSettle();
@@ -4047,7 +4118,7 @@ Photos
           tester.element(find.byType(MessageContent)),
         );
         expect(
-          container.read(pendingDeepLinkProvider),
+          container.read(_openedLinks).lastOrNull,
           const ChannelDeepLink(
             channelId: '580ca78b-9dae-46f3-8854-bd671853ba32',
           ),

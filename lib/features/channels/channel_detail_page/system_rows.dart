@@ -38,8 +38,14 @@ class _SystemMessageRow extends HookConsumerWidget {
     final identityNames = ref.watch(channelIdentityNamesProvider(channelId));
     String resolveLabel(String? pubkey) {
       if (pubkey == null) return 'Someone';
-      if (userCache[pubkey.toLowerCase()] == null) {
-        ref.read(userCacheProvider.notifier).get(pubkey.toLowerCase());
+      final users = ref.read(userCacheProvider.notifier);
+      final key = pubkey.toLowerCase();
+      if (userCache[key] == null) {
+        users.get(key);
+      } else if (users.needsSeenTracking(key)) {
+        // A name only a background lookup cached still gets its verified
+        // name.
+        users.trackSeen([key]);
       }
       return identityNames.labelFor(pubkey);
     }
@@ -107,7 +113,12 @@ class _SystemMessageRow extends HookConsumerWidget {
       if (reactedMessages.isEmpty) {
         reportReactionFailure(
           pageContext,
-          actions.addReaction(message.id, emoji, targetAuthor: message.pubkey),
+          actions.addReaction(
+            message.id,
+            emoji,
+            channelId: channelId,
+            targetAuthor: message.pubkey,
+          ),
           adding: true,
         );
         return;
@@ -300,12 +311,14 @@ class _SystemMessageRow extends HookConsumerWidget {
                               onToggle: (emoji) => toggleReaction(
                                 context,
                                 container,
+                                channelId,
                                 message,
                                 emoji,
                               ),
                               showAddButton: isMember && !isArchived,
                               onAddReaction: addReactionPickerFor(
                                 context: context,
+                                channelId: channelId,
                                 message: message,
                               ),
                             ),
@@ -332,8 +345,13 @@ class _SystemMessageRow extends HookConsumerWidget {
                     channelId: channelId,
                     reactions: reactions,
                     onToggle: groupedMessages == null
-                        ? (emoji) =>
-                              toggleReaction(context, container, message, emoji)
+                        ? (emoji) => toggleReaction(
+                            context,
+                            container,
+                            channelId,
+                            message,
+                            emoji,
+                          )
                         : toggleGroupedReaction,
                   ),
                 ),

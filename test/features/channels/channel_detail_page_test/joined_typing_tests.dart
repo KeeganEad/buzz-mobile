@@ -5,6 +5,67 @@ part of '../channel_detail_page_test.dart';
 /// is. Everywhere else it stays a separate block with its own name and
 /// avatar.
 void joinedTypingTests() {
+  testWidgets(
+    'Solo fade keeps its height below messages and the Latest button',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 924);
+      tester.view.viewPadding = const FakeViewPadding(bottom: 36);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          personalChat: true,
+          signingPubkey: 'self',
+          messages: [
+            for (var i = 0; i < 30; i++)
+              _textMsg(
+                id: 'solo-$i',
+                pubkey: i.isEven ? 'self' : 'scout',
+                content: 'Message number $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final list = find.byKey(const ValueKey('channel-message-list'));
+      final latest = find.byKey(
+        const ValueKey('channel-message-group-solo-29'),
+      );
+      final gradient = find.byKey(const ValueKey('composer-footer-gradient'));
+      final dock = find.byKey(const ValueKey('channel-composer-dock'));
+      final button = find.byKey(const ValueKey('channel-jump-to-latest'));
+      final bubble = find.descendant(
+        of: latest,
+        matching: find.byKey(const ValueKey('message-text-bubble-0')),
+      );
+      void expectClear(Finder content) {
+        final fade = tester.getRect(gradient);
+        expect(fade.top, closeTo(tester.getRect(dock).top - Grid.xs, 0.1));
+        expect(fade.bottom, closeTo(tester.getRect(dock).bottom, 0.1));
+        expect(
+          tester.getRect(content).bottom,
+          lessThanOrEqualTo(fade.top + 0.1),
+        );
+      }
+
+      expectClear(bubble);
+      final height = tester.getSize(gradient).height;
+      await tester.drag(list, const Offset(0, 1200));
+      await tester.pumpAndSettle();
+      expectClear(button);
+      expect(tester.getSize(gradient).height, height);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expectClear(bubble);
+      expect(tester.getSize(gradient).height, height);
+      await tester.tap(find.text('Message'));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      expectClear(bubble);
+    },
+  );
+
   for (final (surface, kind) in const [
     ('timeline', 'channel'),
     ('timeline', 'dm'),
@@ -231,6 +292,17 @@ void joinedTypingTests() {
       // thread's head has the replies divider between it and the row.
       await frame(() => typing.setEntries([typingBy('scout', 1)]));
       expectSeparate(request, 'Scout', avatar: false, underDivider: inThread);
+      final gradient = onPage(
+        find.byKey(const ValueKey('composer-footer-gradient')),
+      );
+      expect(
+        tester.getRect(dots).bottom,
+        lessThanOrEqualTo(tester.getRect(gradient).top),
+      );
+      expect(
+        tester.getRect(typingAvatar).bottom,
+        lessThanOrEqualTo(tester.getRect(gradient).top),
+      );
       expect(spoken('Scout is typing'), findsOneWidget);
 
       // The reply ends the typing, as the provider's quiet period does.

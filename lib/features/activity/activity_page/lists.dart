@@ -30,7 +30,7 @@ class _RemindersList extends HookConsumerWidget {
     if (reminders.isEmpty) {
       return const _FillSurface(
         child: _EmptySurface(
-          icon: BuzzIcons.clock,
+          icon: Icon(BuzzIcons.clock),
           message: 'No reminders',
           detail: 'Reminders you set will show up here.',
         ),
@@ -48,24 +48,36 @@ class _RemindersList extends HookConsumerWidget {
           final title = reminder.note?.trim().isNotEmpty == true
               ? reminder.note!.trim()
               : reminder.target?.preview ?? 'Reminder';
-          return ListTile(
-            key: ValueKey('reminder-row-${reminder.id}'),
-            leading: Icon(
-              due ? BuzzIcons.bellRing : BuzzIcons.clock,
-              size: 20,
-              color: due
-                  ? context.colors.primary
-                  : context.colors.onSurfaceVariant,
+          return segmentedRow(
+            context,
+            index,
+            reminders.length,
+            _ActivityListItem(
+              child: ListTile(
+                key: ValueKey('reminder-row-${reminder.id}'),
+                leading: Icon(
+                  due ? BuzzIcons.bellRing : BuzzIcons.clock,
+                  size: 20,
+                  color: due
+                      ? context.colors.primary
+                      : context.colors.onSurfaceVariant,
+                ),
+                title: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: reminder.notBefore != null
+                    ? Text(
+                        due
+                            ? 'Due now'
+                            : 'Due ${_inboxTimestamp(reminder.notBefore!, clockNow)}',
+                      )
+                    : null,
+                onTap: () => onOpen(reminder),
+              ),
             ),
-            title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
-            subtitle: reminder.notBefore != null
-                ? Text(
-                    due
-                        ? 'Due now'
-                        : 'Due ${_inboxTimestamp(reminder.notBefore!, clockNow)}',
-                  )
-                : null,
-            onTap: () => onOpen(reminder),
+            fill: _activityRowColor(context),
           );
         },
       ),
@@ -96,7 +108,7 @@ class _DraftsList extends ConsumerWidget {
     if (drafts.isEmpty) {
       return const _FillSurface(
         child: _EmptySurface(
-          icon: BuzzIcons.edit,
+          icon: Icon(BuzzIcons.edit),
           message: 'No drafts',
           detail: 'Unsent messages you start composing will show up here.',
         ),
@@ -119,33 +131,41 @@ class _DraftsList extends ConsumerWidget {
                   names: names,
                 )
               : '#${channel.name}';
-          return ListTile(
-            key: ValueKey('draft-row-${draft.key}'),
-            leading: Icon(
-              BuzzIcons.edit,
-              size: 20,
-              color: context.colors.onSurfaceVariant,
+          return segmentedRow(
+            context,
+            index,
+            drafts.length,
+            _ActivityListItem(
+              child: ListTile(
+                key: ValueKey('draft-row-${draft.key}'),
+                leading: Icon(
+                  BuzzIcons.edit,
+                  size: 20,
+                  color: context.colors.onSurfaceVariant,
+                ),
+                title: Text(
+                  draft.text.trim().isEmpty
+                      ? (draft.attachments.length == 1
+                            ? 'Attachment'
+                            : '${draft.attachments.length} attachments')
+                      : draft.text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  draft.threadHeadId != null
+                      ? 'Thread in $destination'
+                      : destination,
+                ),
+                trailing: IconButton(
+                  icon: const Icon(BuzzIcons.trash2, size: 18),
+                  tooltip: 'Delete draft',
+                  onPressed: () => onDelete(draft),
+                ),
+                onTap: () => onOpen(draft),
+              ),
             ),
-            title: Text(
-              draft.text.trim().isEmpty
-                  ? (draft.attachments.length == 1
-                        ? 'Attachment'
-                        : '${draft.attachments.length} attachments')
-                  : draft.text,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              draft.threadHeadId != null
-                  ? 'Thread in $destination'
-                  : destination,
-            ),
-            trailing: IconButton(
-              icon: const Icon(BuzzIcons.trash2, size: 18),
-              tooltip: 'Delete draft',
-              onPressed: () => onDelete(draft),
-            ),
-            onTap: () => onOpen(draft),
+            fill: _activityRowColor(context),
           );
         },
       ),
@@ -184,4 +204,17 @@ String _inboxTimestamp(int unixSeconds, DateTime current) {
   ];
   final label = '${months[date.month - 1]} ${date.day}';
   return date.year == current.year ? label : '$label, ${date.year}';
+}
+
+/// Drafts and reminders have no swipe action. Keep their drags local too.
+class _ActivityListItem extends StatelessWidget {
+  const _ActivityListItem({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    excludeFromSemantics: true,
+    behavior: HitTestBehavior.opaque,
+    onHorizontalDragStart: (_) {},
+    child: child,
+  );
 }

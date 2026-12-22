@@ -4,8 +4,9 @@ class _FeedCard extends HookConsumerWidget {
   const _FeedCard({
     required super.key,
     required this.item,
-    this.anchor,
     this.openOnStack = false,
+    this.onSwipedRead,
+    this.onOpened,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -14,11 +15,21 @@ class _FeedCard extends HookConsumerWidget {
   /// that arrives meanwhile neither rebuilds nor animates this card.
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
-  final GlobalKey? anchor;
   final bool openOnStack;
+
+  /// A swipe marked this card read; the height is the slot it may vacate.
+  final ValueChanged<double>? onSwipedRead;
+  final ValueChanged<CatchUpEntry>? onOpened;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final splitIos =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        DuoToolbarScope.besideConversationOf(context);
+    ConversationPaneController? readPane(BuildContext context) => context
+        .getInheritedWidgetOfExactType<ConversationPaneScope>()
+        ?.notifier;
     final duoRoute =
+        !splitIos &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         (FoldGeometry.of(context).strip != null ||
             context
@@ -49,6 +60,7 @@ class _FeedCard extends HookConsumerWidget {
       selected.value = message.id;
       addReactionPickerFor(
         context: context,
+        channelId: channelId,
         message: message,
         onPicked: (emoji) {
           if (cached ||
@@ -81,7 +93,7 @@ class _FeedCard extends HookConsumerWidget {
         onAdded: (emoji) {
           if (cached || !context.mounted) return;
           ref.invalidate(
-            messageAuxHistoryProvider((
+            catchUpReactionHistoryProvider((
               channelId: channelId,
               messageId: message.id,
             )),
@@ -169,6 +181,15 @@ class _FeedCard extends HookConsumerWidget {
       }
     }
 
+    // Home's column may be narrower than the window on tablets.
+    final phone = !usesConversationPanes(
+      context,
+      windowSize: ProfileWorkspace.windowSizeOf(context),
+    );
+    final replyOnTap = phone && !openOnStack;
+    // In an iOS split view, tapping opens the chat without focusing its composer.
+    final duoUpdate = !openOnStack && (splitIos || duoRoute);
+    final showReplyFooter = !replyOnTap && !duoUpdate;
     void openMessage(
       CatchUpEntry item, {
       bool focusComposer = false,
@@ -182,26 +203,17 @@ class _FeedCard extends HookConsumerWidget {
       final messageId = reply?.id ?? selectedId ?? item.messageId;
       final compactThread =
           thread != null &&
+          !splitIos &&
           !usesConversationPanes(
             context,
             windowSize: MediaQuery.sizeOf(context),
           );
-      // Only an explicit Reply opens a forum thread directly. That page has
-      // no open-read, so read the card here.
       final forumReply = item.channel.isForum && focusComposer;
-      if (forumReply) markRead(item);
-      // A plain tap focuses the reply field only on phones. Home's column
-      // reports its own narrow MediaQuery, so check the whole window.
-      final phoneThread =
-          thread != null &&
-          !item.channel.isForum &&
-          !usesConversationPanes(
-            context,
-            windowSize:
-                View.of(context).physicalSize /
-                View.of(context).devicePixelRatio,
-          );
-      final inCenteredRoute = duoRoute && !openOnStack;
+      final phoneThread = phone && thread != null && !item.channel.isForum;
+      final pane = splitIos ? readPane(context) : null;
+      final preserveComposer =
+          pane != null && pane.holdsWork && !pane.losesWorkWhenHidden;
+      final inCenteredRoute = (duoRoute || preserveComposer) && !openOnStack;
       openConversation(
         context,
         ConversationTarget(
@@ -210,8 +222,17 @@ class _FeedCard extends HookConsumerWidget {
           focusComposer: focusComposer || phoneThread,
           threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
         ),
-        selectionId: messageId,
-        // Phone and Duo navigation stack above Home, not in its pane.
+        // “See all replies” opens a root that may be absent from this card.
+        selectionId: splitIos && messageId == item.replyRootId
+            ? item.messageId
+            : messageId,
+        onOpened: () {
+          if (pane != null && !openOnStack && !inCenteredRoute) {
+            onOpened?.call(item);
+          }
+          if (forumReply) markRead(item);
+        },
+        // A split Duo opens cards in the detail pane. Compact threads push.
         usePane: !(inCenteredRoute || openOnStack || compactThread),
         routeBuilder: inCenteredRoute
             ? (builder) => CenteredConversationRoute(builder: builder)
@@ -244,7 +265,7 @@ class _FeedCard extends HookConsumerWidget {
           : ref.watch(
               (openOnStack
                   ? channelThreadPreviewAuxProvider
-                  : messageAuxProvider)((
+                  : catchUpMessageAuxProvider)((
                 channelId: channelId,
                 messageId: event.id,
               )),
@@ -435,22 +456,29 @@ class _FeedCard extends HookConsumerWidget {
       );
     }
 
-    final cardShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(40),
-    );
-
     final peers = item.channel.isDm
         ? item.channel.participantPubkeys
               .map((p) => p.toLowerCase())
               .where((p) => p != viewer?.toLowerCase())
               .toSet()
         : const <String>{};
-    void openCard() => openMessage(
+    void replyToCard() => openMessage(
       item,
-      threadRootId: (openOnStack || item.section == 'Mentions') && threadCard
-          ? item.threadId ?? item.replyHeadId
+      focusComposer: true,
+      selectedId: threadCard ? messages.lastOrNull?.id : null,
+      threadRootId: threadCard
+          ? messages.lastOrNull?.parentEventId ?? item.replyHeadId
           : null,
     );
+    void openCard() => replyOnTap
+        ? replyToCard()
+        : openMessage(
+            item,
+            threadRootId:
+                (openOnStack || item.section == 'Mentions') && threadCard
+                ? item.threadId ?? item.replyHeadId
+                : null,
+          );
     final directMessage = item.section == 'DMs' && item.threadId == null;
     final mentionAuthor = standaloneMention
         ? ref.watch(userCacheProvider.select((p) => p[item.author]?.label)) ??
@@ -467,7 +495,9 @@ class _FeedCard extends HookConsumerWidget {
       excludeFromSemantics: true,
       behavior: HitTestBehavior.opaque,
       onTap: openCard,
-      child: Padding(
+      // Fill the swipe area even when a short preview has no footer.
+      child: Container(
+        width: double.infinity,
         padding: const EdgeInsets.symmetric(
           horizontal: Grid.sm,
           vertical: Grid.md,
@@ -483,7 +513,15 @@ class _FeedCard extends HookConsumerWidget {
                   avatar: senderAvatar,
                   openThread: (id) =>
                       openMessage(item, selectedId: id, threadRootId: id),
-                  openReply: (event) => openMessage(item, reply: event),
+                  openReply: (event) => openMessage(
+                    item,
+                    reply: event,
+                    focusComposer: replyOnTap,
+                    threadRootId: item.channel.isForum
+                        ? parseThreadReference(event.tags).rootId ??
+                              item.replyRootId
+                        : null,
+                  ),
                   reactionBubble: reactionBubble,
                 )
               : null,
@@ -499,7 +537,9 @@ class _FeedCard extends HookConsumerWidget {
           senderTitle: directMessage
               ? item.source
               : mentionAuthor != null
-              ? '$mentionAuthor mentioned you'
+              ? openOnStack
+                    ? '$mentionAuthor mentioned you'
+                    : '$mentionAuthor mentioned you in'
               : null,
           source: switch ((threadCard, openOnStack)) {
             (true, true) => 'Thread reply',
@@ -509,63 +549,103 @@ class _FeedCard extends HookConsumerWidget {
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (hasMore && !threadCard)
-                TextButton(
-                  onPressed: () =>
-                      openMessage(item, selectedId: allMessages.first.id),
-                  child: const Text('View full conversation'),
-                ),
-              _ReplyFooter(
-                onReact: reactTo(
-                  item.channel.id,
-                  _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
-                ),
-                onReply: () => openMessage(
-                  item,
-                  focusComposer: true,
-                  selectedId: threadCard ? messages.lastOrNull?.id : null,
-                  threadRootId: threadCard
-                      ? messages.lastOrNull?.parentEventId ?? item.replyHeadId
-                      : null,
-                ),
-              ),
-            ],
-          ),
+          footer: showReplyFooter || (hasMore && !threadCard)
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (hasMore && !threadCard)
+                      TextButton(
+                        onPressed: () =>
+                            openMessage(item, selectedId: allMessages.first.id),
+                        child: const Text('View full conversation'),
+                      ),
+                    if (showReplyFooter)
+                      _ReplyFooter(
+                        onReact: reactTo(
+                          item.channel.id,
+                          _originalMessage(
+                            messages.lastOrNull ?? _recapEvent(item),
+                          ),
+                        ),
+                        onReply: replyToCard,
+                      ),
+                  ],
+                )
+              : null,
         ),
       ),
     );
-    return Semantics(
-      key: anchor,
+    Widget frame(BuildContext context, bool? isSelected) => Semantics(
       container: true,
       explicitChildNodes: true,
+      selected: isSelected,
       onTap: openCard,
-      customSemanticsActions: {
-        const CustomSemanticsAction(label: 'Mark as read'): () =>
-            markRead(item),
-      },
+      onTapHint: replyOnTap ? 'Reply' : null,
       child: Padding(
         padding: const EdgeInsets.only(bottom: Grid.half),
-        child: _MarkReadSwipe(
+        child: InboxReadSwipe(
           id: item.id,
-          onRead: () => markRead(item),
+          fadeOnRead: true,
+          onAction: () {
+            // The last laid-out height; a card resizing right now still has one.
+            // A card already scrolled above the screen leaves no gap to close:
+            // the feed holds its position when that card goes.
+            final box = context.findRenderObject();
+            var height = 0.0;
+            if (box is RenderBox && box.hasSize && box.attached) {
+              final Object? viewport = RenderAbstractViewport.maybeOf(box);
+              final top = viewport is RenderBox
+                  ? viewport.localToGlobal(Offset.zero).dy
+                  : 0.0;
+              final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+              if (bottom > top) height = box.size.height;
+            }
+            onSwipedRead?.call(height);
+            markRead(item);
+          },
           child: Card(
             margin: EdgeInsets.zero,
             elevation: 0,
             color: cardColor,
-            shape: cardShape,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(40),
+              side: isSelected == true
+                  ? BorderSide(
+                      color: MediaQuery.highContrastOf(context)
+                          ? context.colors.onSurface
+                          : context.colors.onSurface.withValues(alpha: .30),
+                      width: Grid.quarter,
+                    )
+                  : BorderSide.none,
+            ),
             clipBehavior: Clip.antiAlias,
             child: content,
           ),
         ),
       ),
     );
+
+    // Keep the preview above the visibility and selection listeners. Rebuilding
+    // it on departure can retry an expired profile lookup for a hidden card.
+    return HookBuilder(
+      builder: (context) {
+        final pane = useListenable(
+          splitIos && _HomeVisibility.of(context) ? readPane(context) : null,
+        );
+        if (!splitIos) return frame(context, null);
+        final active = pane?.selectedId;
+        return frame(
+          context,
+          active != null &&
+              DuoToolbarScope.showsAdjacentConversationOf(context) &&
+              (item.messageId == active || item.marks.containsKey(active)),
+        );
+      },
+    );
   }
 }
 
-typedef _FeedRow = ({String id, String section});
+typedef _FeedRow = ({String id, String section, int at});
 
 final _feedIndexProvider = Provider(
   (ref) => {
@@ -575,18 +655,27 @@ final _feedIndexProvider = Provider(
 final _feedLayoutProvider = Provider(
   (ref) => _FeedLayout([
     for (final item in ref.watch(homeVisibleFeedProvider))
-      (id: item.id, section: item.section),
+      (id: item.id, section: item.section, at: item.at),
   ]),
 );
 
 class _FeedLayout {
   const _FeedLayout(this.rows);
   final List<_FeedRow> rows;
+  // A card's time alone does not change the layout: the page rebuilds only
+  // when a card arrives, leaves or moves, and reads the times then.
   @override
   bool operator ==(Object other) =>
-      other is _FeedLayout && listEquals(rows, other.rows);
+      other is _FeedLayout &&
+      rows.length == other.rows.length &&
+      Iterable<int>.generate(rows.length).every(
+        (i) =>
+            rows[i].id == other.rows[i].id &&
+            rows[i].section == other.rows[i].section,
+      );
   @override
-  int get hashCode => Object.hashAll(rows);
+  int get hashCode =>
+      Object.hashAll([for (final row in rows) (row.id, row.section)]);
 }
 
 class _SelectedEntry {

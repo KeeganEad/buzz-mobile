@@ -64,6 +64,7 @@ const _pillGlyphSize = 16.0;
 void toggleReaction(
   BuildContext context,
   ProviderContainer container,
+  String channelId,
   TimelineMessage message,
   String emoji,
 ) {
@@ -82,7 +83,12 @@ void toggleReaction(
     container.read(recentEmojiProvider.notifier).record(emoji);
     reportReactionFailure(
       context,
-      actions.addReaction(message.id, emoji, targetAuthor: message.pubkey),
+      actions.addReaction(
+        message.id,
+        emoji,
+        channelId: channelId,
+        targetAuthor: message.pubkey,
+      ),
       adding: true,
     );
   }
@@ -191,6 +197,7 @@ bool Function() captureReactionCommunity(ProviderContainer container) {
 /// container and navigator rather than the row's context.
 VoidCallback addReactionPickerFor({
   required BuildContext context,
+  required String channelId,
   required TimelineMessage message,
   ValueChanged<String>? onAdded,
   ValueChanged<String>? onPicked,
@@ -214,7 +221,12 @@ VoidCallback addReactionPickerFor({
           navigator.context,
           container
               .read(channelActionsProvider)
-              .addReaction(message.id, emoji, targetAuthor: message.pubkey)
+              .addReaction(
+                message.id,
+                emoji,
+                channelId: channelId,
+                targetAuthor: message.pubkey,
+              )
               .then(
                 (_) {
                   if (stillCurrent()) onAdded?.call(emoji);

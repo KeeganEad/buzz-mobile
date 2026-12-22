@@ -341,9 +341,20 @@ final linkedMessageLabelProvider = Provider.autoDispose
           return names.hasName(key) ? names.labelFor(key) : null;
         }),
       );
+      if (!args.cacheOnly && author != null) {
+        // A name only a background lookup cached still gets its verified
+        // name.
+        if (ref.read(userCacheProvider.notifier).needsSeenTracking(key)) {
+          scheduleMicrotask(() {
+            if (ref.mounted) {
+              ref.read(userCacheProvider.notifier).trackSeen([key]);
+            }
+          });
+        }
+      }
       if (!args.cacheOnly && author == null) {
         final users = ref.read(userCacheProvider.notifier);
-        if (users.needsLinkedLookup(key)) {
+        if (users.needsLinkedRequest(key)) {
           scheduleMicrotask(() {
             if (ref.mounted) {
               ref.read(userCacheProvider.notifier).requestLinked([key]);

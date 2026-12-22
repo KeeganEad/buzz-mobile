@@ -1,5 +1,6 @@
 import 'package:buzz/app.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/invites/invite_join_provider.dart';
 import 'package:buzz/shared/community/community.dart';
@@ -17,11 +18,13 @@ void main() {
   late _Channels channels;
   late ProviderContainer container;
   late Provider<InviteJoinRecovery> recovery;
+  late Future<void> Function(String channelId) join;
 
   setUp(() {
     keys = nostr.Keys.generate();
     scope = InviteJoinRecoveryScope(relayHttpOrigin: _relay, nsec: keys.nsec);
     channels = _Channels();
+    join = (channelId) async => channels.joined.add(channelId);
     // Production builds a fresh recovery for every attempt.
     recovery = Provider((ref) => buildMobileInviteJoinRecovery(ref, scope));
     container = ProviderContainer(
@@ -33,6 +36,9 @@ void main() {
               Community.create(name: 'Test', relayUrl: _relay, nsec: keys.nsec),
         ),
         channelsProvider.overrideWith(() => channels),
+        channelActionsProvider.overrideWith(
+          (ref) => _JoinActions(ref, (channelId) => join(channelId)),
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -77,11 +83,69 @@ void main() {
     expect(await retry, 'welcome-everyone');
     expect(channels.freshReads, 2);
   });
+
+  test(
+    'retry sends a starter join again after its request was dropped',
+    () async {
+      // NIP-MA: general's authority stores the join as a request, and
+      // welcome-everyone's join then fails. Before Retry the authority hands
+      // general back to the relay (`none`), which drops pending requests, so
+      // general's join now applies. Retry must send it again.
+      channels.joined.clear();
+      await container.read(activeCommunityProvider.future);
+      setStatus(SessionStatus.connected);
+      final sent = <String>[];
+      join = (channelId) async {
+        sent.add(channelId);
+        if (channelId == 'general') {
+          throw const MembershipRequestPending(
+            'Join requested. The membership authority will decide.',
+          );
+        }
+        throw Exception('relay refused');
+      };
+      await expectLater(attempt(), throwsA(isA<Exception>()));
+      expect(sent, ['general', 'welcome-everyone']);
+      expect(channels.joined, isEmpty);
+
+      join = (channelId) async {
+        sent.add(channelId);
+        channels.joined.add(channelId);
+      };
+      expect(await attempt(), 'welcome-everyone');
+      expect(sent, [
+        'general',
+        'welcome-everyone',
+        'general',
+        'welcome-everyone',
+      ]);
+      expect(channels.joined, {'general', 'welcome-everyone'});
+    },
+  );
+}
+
+class _JoinActions extends ChannelActions {
+  _JoinActions(Ref ref, this.onJoin)
+    : super(
+        ref: ref,
+        session: ref.read(relaySessionProvider.notifier),
+        signedEventRelay: SignedEventRelay(
+          session: ref.read(relaySessionProvider.notifier),
+          nsec: ref.read(relayConfigProvider).nsec,
+        ),
+        currentPubkey: null,
+      );
+
+  final Future<void> Function(String channelId) onJoin;
+
+  @override
+  Future<void> joinChannel(String channelId) => onJoin(channelId);
 }
 
 class _Channels extends ChannelsNotifier {
   int freshReads = 0;
-  final _starters = [
+  final joined = {'general', 'welcome-everyone'};
+  List<Channel> get _starters => [
     for (final name in ['general', 'welcome-everyone'])
       Channel(
         id: name,
@@ -92,7 +156,7 @@ class _Channels extends ChannelsNotifier {
         createdBy: 'me',
         createdAt: DateTime.utc(2026),
         memberCount: 1,
-        isMember: true,
+        isMember: joined.contains(name),
       ),
   ];
   @override

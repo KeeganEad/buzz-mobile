@@ -55,19 +55,30 @@ class _ActivityMenuButton<T> extends StatelessWidget {
         key: ValueKey(controlKey),
         style: _activityFilterStyle(context, active),
         onPressed: () async {
-          final selected = await showAnchoredPopover<T>(
+          final selected = await showAnchoredPopoverContent<T>(
             context: buttonContext,
             width: 240,
+            menuPadding: const EdgeInsets.all(appMenuInset),
             alignment: AnchoredPopoverAlignment.start,
             surfaceKey: ValueKey(popoverKey),
             items: [
               for (final entry in options.entries)
-                CheckedPopupMenuItem(
-                  value: entry.key,
-                  checked: value == entry.key,
-                  height: Grid.xl,
-                  child: Text(entry.value),
-                ),
+                if (defaultTargetPlatform == TargetPlatform.android)
+                  Builder(
+                    builder: (rowContext) => AppMenuRow(
+                      label: entry.value,
+                      selected: value == entry.key,
+                      useSelectionCheckmark: true,
+                      onTap: () => Navigator.of(rowContext).pop(entry.key),
+                    ),
+                  )
+                else
+                  CheckedPopupMenuItem(
+                    value: entry.key,
+                    checked: value == entry.key,
+                    height: Grid.xl,
+                    child: Text(entry.value),
+                  ),
             ],
           );
           if (buttonContext.mounted && selected != null) onChanged(selected);
@@ -96,51 +107,6 @@ class _ActivityMenuButton<T> extends StatelessWidget {
   }
 }
 
-class _UnreadFilterButton extends StatelessWidget {
-  const _UnreadFilterButton({required this.selected, required this.onPressed});
-  final bool selected;
-  final VoidCallback onPressed;
-  @override
-  Widget build(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      final scaler = MediaQuery.textScalerOf(context);
-      final height = max(48.0, scaler.scale(16) * 1.4 + 16);
-      final width =
-          (TextPainter(
-            text: TextSpan(
-              text: 'Unread',
-              style: filterChipTextStyle.copyWith(fontWeight: FontWeight.w600),
-            ),
-            textScaler: scaler,
-            textDirection: Directionality.of(context),
-          )..layout()).width +
-          32;
-      return IosGlassNavigationButton(
-        key: const ValueKey('activity-unread-filter'),
-        icon: IosGlassNavigationIcon.more,
-        label: 'Unread',
-        semanticLabel: 'Unread',
-        isSelected: selected,
-        onPressed: onPressed,
-        width: width,
-        height: height,
-        controlSize: height - 8,
-        fillWidth: true,
-        foregroundColor: context.colors.primary,
-      );
-    }
-    return Semantics(
-      toggled: selected,
-      child: TextButton(
-        key: const ValueKey('activity-unread-filter'),
-        style: _activityFilterStyle(context, selected),
-        onPressed: onPressed,
-        child: const Text('Unread'),
-      ),
-    );
-  }
-}
-
 ButtonStyle _activityFilterStyle(BuildContext context, bool active) =>
     TextButton.styleFrom(
       minimumSize: Size(
@@ -162,3 +128,223 @@ ButtonStyle _activityFilterStyle(BuildContext context, bool active) =>
           ? context.colors.primaryContainer
           : context.controlSurface,
     );
+
+const _senderOptions = {
+  'Anyone': 'Anyone',
+  'People': 'People',
+  'Agents': 'Agents',
+};
+
+/// Keep UIKit controls below the scrim until the sheet has finished closing.
+Future<T?> showInboxSheet<T>({
+  required BuildContext context,
+  required String title,
+  required WidgetBuilder builder,
+  SheetConfirmation<T>? confirmation,
+  bool useMediumDetent = false,
+}) async {
+  final presenting = defaultTargetPlatform == TargetPlatform.iOS
+      ? ModalRoute.of(context)
+      : null;
+  final release = presenting == null
+      ? null
+      : BottomUpPageRoute.retainControlsForSheet(presenting);
+  ModalRoute<dynamic>? route;
+  try {
+    final result = await showBuzzModalBottomSheet<T>(
+      context: context,
+      title: title,
+      confirmation: confirmation,
+      useMediumDetent: useMediumDetent,
+      showDragHandle: useMediumDetent,
+      isScrollControlled: true,
+      useSafeArea: true,
+      nativeIosBarrier: presenting != null,
+      builder: (sheet) {
+        route = ModalRoute.of(sheet);
+        return builder(sheet);
+      },
+    );
+    // Start the title roll only once the sheet is out of the way.
+    if (release != null || confirmation != null) await route?.completed;
+    return result;
+  } finally {
+    release?.call();
+  }
+}
+
+Future<void> showActivityFilters(
+  BuildContext context,
+  ValueNotifier<InboxFilter> type,
+  ValueNotifier<String> sender,
+  ValueNotifier<ActivitySort> view,
+) async {
+  const views = {
+    ActivitySort.chronological: 'Chronological',
+    ActivitySort.unreadFirst: 'Unread first',
+  };
+  const icons = {
+    'Unread first': ('mail', BuzzIcons.mail),
+    'Chronological': ('history', BuzzIcons.history),
+    'All': ('bell', BuzzIcons.bell),
+    'Threads': ('thread-spool', null),
+    'Mentions': ('at', BuzzIcons.atSign),
+    'DMs': ('message.circle', BuzzIcons.messageCircle),
+    'Reminders': ('clock', BuzzIcons.clock),
+    'Drafts': ('square.and.pencil', BuzzIcons.edit),
+    'Anyone': ('person.2', BuzzIcons.users),
+    'People': ('person', BuzzIcons.user),
+    'Agents': ('agent', null),
+  };
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
+    const channel = MethodChannel('buzz/activity_filters');
+    Map<String, String> row(String id, String label) => {
+      'id': id,
+      'label': label,
+      'icon': icons[label]!.$1,
+    };
+    try {
+      final sheetTheme = utilitySheetThemeData(Theme.of(context));
+      final result = await channel.invokeMapMethod<String, String>('present', {
+        'dark': sheetTheme.brightness == Brightness.dark,
+        'pageBackgroundArgb': sheetTheme.colorScheme.surface.toARGB32(),
+        'containerBackgroundArgb': sheetTheme
+            .colorScheme
+            .surfaceContainerHighest
+            .toARGB32(),
+        'type': type.value.name,
+        'sender': sender.value,
+        'view': view.value.name,
+        'views': [for (final e in views.entries) row(e.key.name, e.value)],
+        'types': [
+          for (final e in _activityTypeOptions.entries)
+            row(e.key.name, e.value),
+        ],
+        'senders': [
+          for (final e in _senderOptions.entries) row(e.key, e.value),
+        ],
+      });
+      if (!context.mounted || result == null) return;
+      final next = _activityTypeOptions.keys
+          .where((k) => k.name == result['type'])
+          .firstOrNull;
+      if (next != null && _senderOptions.containsKey(result['sender'])) {
+        type.value = next;
+        sender.value = result['sender'] as String;
+        view.value =
+            views.keys.where((v) => v.name == result['view']).firstOrNull ??
+            view.value;
+      }
+      return;
+    } on MissingPluginException {
+      // Embedded engines without the native presenter use the shared sheet.
+    } on PlatformException catch (error) {
+      if (error.code != 'unavailable') rethrow;
+    }
+    if (!context.mounted) return;
+  }
+  final coverRail =
+      isCompactDuoWindow(context) &&
+      (DuoToolbarScope.maybeStripOf(context) ??
+              FoldGeometry.of(context).strip) !=
+          null;
+  final pendingType = ValueNotifier(type.value);
+  final pendingSender = ValueNotifier(sender.value);
+  final pendingView = ValueNotifier(view.value);
+  try {
+    final apply = await showInboxSheet<bool>(
+      confirmation: (
+        label: 'Apply filters',
+        result: true,
+        changes: Listenable.merge([pendingType, pendingSender, pendingView]),
+        visible: () =>
+            pendingType.value != type.value ||
+            pendingSender.value != sender.value ||
+            pendingView.value != view.value,
+      ),
+      context: context,
+      title: 'Activity filters',
+      useMediumDetent: coverRail,
+      builder: (sheet) {
+        Widget choices<T>(
+          String title,
+          Map<T, String> options,
+          T choice,
+          ValueChanged<T> select,
+        ) => SheetActionSection(
+          label: title,
+          children: [
+            for (final entry in options.entries)
+              Semantics(
+                selected: choice == entry.key,
+                child: ListTile(
+                  key: ValueKey('activity-choice-${entry.value}'),
+                  iconColor: sheet.colors.onSurface,
+                  leading: switch (entry.value) {
+                    'Threads' => _threadSpool(sheet, 24),
+                    'Agents' => const AgentNavigationIcon(),
+                    _ => Icon(icons[entry.value]!.$2),
+                  },
+                  title: Text(entry.value),
+                  trailing: choice == entry.key
+                      ? const Icon(BuzzIcons.check)
+                      : null,
+                  onTap: () => select(entry.key),
+                ),
+              ),
+          ],
+        );
+        return SingleChildScrollView(
+          primary: coverRail ? true : null,
+          physics: coverRail ? const AlwaysScrollableScrollPhysics() : null,
+          padding: const EdgeInsets.fromLTRB(
+            Grid.gutter,
+            Grid.xxs,
+            Grid.gutter,
+            Grid.xs,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (pendingType.value != InboxFilter.reminders &&
+                  pendingType.value != InboxFilter.drafts) ...[
+                choices(
+                  'Sort by',
+                  views,
+                  pendingView.value,
+                  (value) => pendingView.value = value,
+                ),
+                const SizedBox(height: Grid.sm),
+              ],
+              choices(
+                'What to show',
+                _activityTypeOptions,
+                pendingType.value,
+                (value) => pendingType.value = value,
+              ),
+              if (pendingType.value != InboxFilter.reminders &&
+                  pendingType.value != InboxFilter.drafts) ...[
+                const SizedBox(height: Grid.sm),
+                choices(
+                  'From',
+                  _senderOptions,
+                  pendingSender.value,
+                  (value) => pendingSender.value = value,
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+    if (apply == true && context.mounted) {
+      type.value = pendingType.value;
+      sender.value = pendingSender.value;
+      view.value = pendingView.value;
+    }
+  } finally {
+    pendingType.dispose();
+    pendingSender.dispose();
+    pendingView.dispose();
+  }
+}

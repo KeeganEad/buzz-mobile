@@ -73,7 +73,7 @@ final identityArchivesProvider = FutureProvider<Set<String>>((ref) async {
     } finally {
       await chunks.cancel();
     }
-    sync.check();
+    if (sync.disposed || sync.config.nsec == null) return {};
     final info = jsonDecode(utf8.decode(bytes));
     // NIP-11 self is the signing authority; pubkey is only a contact key.
     final authority = info is Map<String, dynamic> ? info['self'] : null;
@@ -88,16 +88,25 @@ final identityArchivesProvider = FutureProvider<Set<String>>((ref) async {
     // stamped strictly later than the previous one, which the relay does
     // except when two lists are published in the same second; then the
     // second can be missed until a later list arrives or the app restarts.
-    final events = await sync.session.fetchHistory(
-      NostrFilter(
-        kinds: const [13535],
-        authors: [authority],
-        since: known == null ? null : known.createdAt + 1,
-        limit: 1,
-      ),
-      timeout: const Duration(seconds: 3),
+    final filter = NostrFilter(
+      kinds: const [13535],
+      authors: [authority],
+      since: known == null ? null : known.createdAt + 1,
+      limit: 1,
     );
-    sync.check();
+    List<NostrEvent> events;
+    try {
+      events = sync.connected
+          ? await sync.session.fetchHistory(
+              filter,
+              timeout: const Duration(seconds: 3),
+            )
+          : await sync.session.queryRelay([filter]);
+    } on TimeoutException {
+      if (sync.disposed || sync.config.nsec == null) return {};
+      events = await sync.session.queryRelay([filter]);
+    }
+    if (sync.disposed || sync.config.nsec == null) return {};
     // Hand back the known instance when it does not name the viewer, so an
     // unchanged list does not rebuild every watcher.
     Set<String> visible(Set<String> archived) => archived.contains(sync.pubkey)

@@ -1,3 +1,4 @@
+import '../../shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'dart:async';
 
@@ -14,9 +15,10 @@ import '../invites/invite_join_provider.dart';
 import '../invites/invite_join_sheet.dart';
 import 'channel.dart';
 import 'channel_detail_page.dart';
+import 'channel_link_navigation.dart';
 import 'channels_provider.dart';
 import 'me/me_page.dart';
-import 'open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'open_conversation.dart';
 
 /// Routes pending `buzz://message` deep links into the channel view.
@@ -51,6 +53,7 @@ class DeepLinkDispatcher extends ConsumerStatefulWidget {
 }
 
 class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
+  bool _closingProfile = false;
   bool _preparingInvite = false;
   bool _preparingShare = false;
 
@@ -100,6 +103,18 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
   void _maybeDispatch(BuzzDeepLink? link) {
     if (link == null || _preparingInvite || _handlingOnboarding) return;
+    if (_closingProfile) return;
+    final dismissal = dismissNativeProfilesForNavigation();
+    if (dismissal != null) {
+      _closingProfile = true;
+      unawaited(
+        dismissal.whenComplete(() {
+          _closingProfile = false;
+          if (mounted) _maybeDispatch(ref.read(pendingDeepLinkProvider));
+        }),
+      );
+      return;
+    }
     if (link is AgentCreationDeepLink) {
       // Held until signed in and the community is hydrated.
       if (!widget.dispatchMessageLinks) return;
@@ -308,7 +323,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       ShareDeepLink() => _shares[link]!.target!.channelId,
       _ => throw StateError('unsupported navigable deep link: $link'),
     };
-    if (_reuseShownChannel(channelId, link)) {
+    if (reuseShownChannel(context, channelId, link)) {
       ref.read(pendingDeepLinkProvider.notifier).consume();
       return;
     }
@@ -419,27 +434,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
   }
 
-  bool _reuseShownChannel(String channelId, BuzzDeepLink link) {
-    if (link is! ChannelDeepLink && link is! MessageDeepLink) return false;
-    final open = ref
-        .read(openChannelRoutesProvider)
-        .latest(channelId, shownOn: Navigator.of(context));
-    if (open == null) return false;
-    if (link is MessageDeepLink) {
-      // An earlier target still being placed keeps this page; the new one
-      // gets its own, as before reuse.
-      if (open.pendingTarget?.placed == false) return false;
-      open.messageTarget.value = ChannelMessageTarget(
-        link.messageId,
-        link.threadRootId,
-      );
-    }
-    return true;
-  }
-
   void _pushChannel(Channel channel, BuzzDeepLink link) {
     // A channel may have opened while metadata or an invite was resolving.
-    if (_reuseShownChannel(channel.id, link)) return;
+    if (reuseShownChannel(context, channel.id, link)) return;
     final navigator = Navigator.of(context);
     if (link is ShareDeepLink) {
       ref

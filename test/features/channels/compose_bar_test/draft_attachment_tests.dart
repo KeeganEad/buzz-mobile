@@ -75,7 +75,16 @@ void draftAttachmentTests() {
             mediaTags: mediaTags,
           ),
           onQueueText:
-              (id, text, content, recipients, tags, {possiblySent}) async {
+              (
+                id,
+                text,
+                content,
+                recipients,
+                tags, {
+                possiblySent,
+                bool failed = false,
+                List<String>? dmPartners,
+              }) async {
                 await store.enqueue(scope, id, (
                   channelId: 'channel-1',
                   parentId: 'parent',
@@ -86,6 +95,8 @@ void draftAttachmentTests() {
                   tags: tags,
                   implicitSoloAgent: null,
                   personal: false,
+                  dmPartners: null,
+                  mentions: null,
                 ), possiblySent: possiblySent);
                 queued = true;
               },

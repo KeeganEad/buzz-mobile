@@ -66,7 +66,65 @@ class _RootLookupRelay extends _FakeRelaySession {
   }
 }
 
+class _QuietScopes extends QuietAgentScopesNotifier {
+  @override
+  QuietAgentScopes build() => QuietAgentScopes.none;
+
+  void set(QuietAgentScopes scopes) => state = scopes;
+}
+
 void _threadInterestCases() {
+  for (final named in [false, true]) {
+    _testWithClock(
+      'a reply admitted by the root lookup is classified after it: '
+      '${named ? 'a channel named meanwhile quiets an agent' : 'an agent counts outside named channels'}',
+      (clock) {
+        final reply = NostrEvent(
+          id: 'reply-a',
+          pubkey: 'scout',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          kind: 9,
+          tags: [
+            ['h', _channelA],
+            ['e', 'a' * 64, '', 'reply'],
+          ],
+          content: 'step done',
+          sig: '',
+        );
+        final relay = _RootLookupRelay([reply])..hold = Completer<void>();
+        final container = _buildContainer(
+          session: relay,
+          overrides: [
+            quietAgentScopesProvider.overrideWith(_QuietScopes.new),
+            knownAgentPubkeysProvider.overrideWithValue({'scout'}),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(channelsProvider);
+        clock.flushMicrotasks();
+        expect(relay.attempts, 1, reason: 'the root lookup is in flight');
+        if (named) {
+          (container.read(quietAgentScopesProvider.notifier) as _QuietScopes)
+              .set(
+                QuietAgentScopes.of(const [
+                  QuietAgentConversation.channel(_channelA),
+                ]),
+              );
+          // The change lands while the lookup is still out (the app's
+          // widgets read the classifier), so there is no recorded reply for
+          // it to prune.
+          container.read(quietAgentMessagesProvider);
+          clock.flushMicrotasks();
+        }
+        relay.hold!.complete();
+        clock.flushMicrotasks();
+        final observed = container
+            .read(channelsProvider.notifier)
+            .observedUnreadEventsByChannel[_channelA]?['reply-a'];
+        expect(observed, named ? isNull : isNotNull);
+      },
+    );
+  }
   for (final unavailable in ['connected', 'background', 'offline']) {
     _testWithClock(
       'root lookup retries the original replies after the unread cursor advances and remembers successful misses: $unavailable',

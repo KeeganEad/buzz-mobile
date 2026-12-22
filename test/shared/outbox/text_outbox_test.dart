@@ -1,19 +1,26 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/local_message_send_animation_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/text_outbox_delivery.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+
+import 'main_build/main_text_outbox_delivery.dart';
 
 final _keys = nostr.Keys.generate();
 final _scope = (communityId: 'first-community', pubkey: _keys.public);
@@ -26,6 +33,8 @@ TextOutboxDraft _draft(
   String text, {
   String channelId = 'channel',
   List<String> recipients = const [],
+  List<String>? dmPartners,
+  List<String>? mentions,
 }) => (
   channelId: channelId,
   parentId: 'parent',
@@ -38,6 +47,8 @@ TextOutboxDraft _draft(
   ],
   personal: false,
   implicitSoloAgent: null,
+  dmPartners: dmPartners,
+  mentions: mentions,
 );
 
 /// Signs [draft] as delivery would have, [age] ago.
@@ -54,6 +65,7 @@ NostrEvent _sign(
       ['h', draft.channelId],
       ['e', draft.rootId!, '', 'root'],
       ['e', draft.parentId!, '', 'reply'],
+      for (final recipient in draft.recipients) ['p', recipient],
       ['mention', _reference],
       ...identity,
     ],
@@ -142,13 +154,15 @@ void main() {
     List<NostrEvent>? accepted,
     List<ChannelMember> members = const [],
     Future<void> Function(TextOutboxMessage)? prepare,
+    Future<List<ChannelMember>> Function(String)? fetchMembers,
+    Map<String, UserProfile> profiles = const {},
   }) => TextOutboxDelivery(
     store: store,
     releaseDraft: (_) async => true,
     sender: SendMessage(
       signedEventRelay: SignedEventRelay(session: relay, nsec: _keys.nsec),
-      fetchMembers: (_) async => members,
-      readUserCache: () => const {},
+      fetchMembers: fetchMembers ?? (_) async => members,
+      readUserCache: () => profiles,
       addLocalMessage: (_, _) {},
       completeLocalMessage: (_, _) {},
       removeLocalMessage: (_, _) {},
@@ -156,6 +170,408 @@ void main() {
     prepare: prepare,
     showAccepted: (_, event) => accepted?.add(event!),
   );
+
+  test('a DM queued before the app knew its partner keeps the partner '
+      'through a restart, and tags it when signed', () async {
+    // Queued offline, before the agent directory or the conversation list
+    // loaded: the row keeps the DM's partners.
+    final agent = 'a' * 64;
+    await store.enqueue(
+      _scope,
+      'send',
+      _draft('hi agent', dmPartners: [_keys.public, agent]),
+    );
+    reopen();
+    expect((await store.list(_scope)).single.draft.dmPartners, [
+      _keys.public,
+      agent,
+    ]);
+
+    // Nothing about the partner is cached yet, and a member read would never
+    // finish: delivery reads neither, and tags the unknown partner.
+    final relay = _Relay([RelayAckLostError()]);
+    expect(
+      await delivery(
+        relay,
+        fetchMembers: (_) => Completer<List<ChannelMember>>().future,
+      ).drain(_scope, () => true),
+      isTrue,
+    );
+    expect(
+      relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+      [
+        ['p', agent],
+      ],
+    );
+
+    // The retry republishes the saved bytes without deciding tags again,
+    // checking them against the members as any saved send does.
+    expect(
+      await delivery(
+        relay,
+        members: [
+          for (final pubkey in [_keys.public, agent])
+            ChannelMember(
+              pubkey: pubkey,
+              role: 'member',
+              joinedAt: DateTime(2026),
+            ),
+        ],
+      ).drain(_scope, () => true),
+      isFalse,
+    );
+    expect(relay.published, hasLength(2));
+    expect(relay.published.last.toJson(), relay.published.first.toJson());
+    expect(relay.stored.map((event) => event.id), [relay.published.first.id]);
+    expect(await store.list(_scope), isEmpty);
+  });
+
+  test('queueing a DM saves partners from the latest cached roster while a '
+      'member read is still loading, over older metadata', () async {
+    final agent = 'a' * 64;
+    final human = 'b' * 64;
+    // The conversation metadata predates the agent replacing the person.
+    final dm = Channel(
+      id: 'channel',
+      name: '',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: _keys.public,
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      participantPubkeys: [_keys.public, human],
+      isMember: true,
+    );
+    ChannelMember member(String pubkey) =>
+        ChannelMember(pubkey: pubkey, role: 'member', joinedAt: DateTime(2026));
+    final container = ProviderContainer(
+      overrides: [
+        textOutboxScopeProvider.overrideWithValue(_scope),
+        textOutboxStoreProvider.overrideWithValue(store),
+        // A refresh is in flight, and the last roster read named the agent.
+        channelMembersProvider(
+          dm.id,
+        ).overrideWith((ref) => Completer<List<ChannelMember>>().future),
+        latestChannelMembersProvider(
+          dm.id,
+        ).overrideWithValue([member(_keys.public), member(agent)]),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(queueConversationTextProvider)(
+      scope: _scope,
+      id: 'send',
+      channelId: dm.id,
+      channel: dm,
+      text: 'hello',
+      content: 'hello',
+      recipients: const [],
+      tags: const [],
+    );
+    reopen();
+    expect((await store.list(_scope)).single.draft.dmPartners, [agent]);
+
+    // After a restart, the agent is tagged when the row signs.
+    final relay = _Relay();
+    expect(
+      await delivery(
+        relay,
+        profiles: {
+          human: UserProfile(pubkey: human),
+          agent: UserProfile(pubkey: agent, ownerPubkey: human),
+        },
+      ).drain(_scope, () => true),
+      isFalse,
+    );
+    expect(
+      relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+      [
+        ['p', agent],
+      ],
+    );
+  });
+
+  test(
+    'queueing a mention of a member who joined a DM in place, after the '
+    'roster read failed, saves partners from the metadata and sends',
+    () async {
+      final human = 'b' * 64;
+      final joined = 'c' * 64;
+      // The metadata names the member who joined; the roster cached before
+      // the failed read does not.
+      final dm = Channel(
+        id: 'channel',
+        name: '',
+        channelType: 'dm',
+        visibility: 'private',
+        description: '',
+        createdBy: _keys.public,
+        createdAt: DateTime(2026),
+        memberCount: 3,
+        participantPubkeys: [_keys.public, human, joined],
+        isMember: true,
+      );
+      ChannelMember member(String pubkey) => ChannelMember(
+        pubkey: pubkey,
+        role: 'member',
+        joinedAt: DateTime(2026),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          channelMembersProvider(dm.id).overrideWith(
+            (ref) async => throw StateError('membership unavailable'),
+          ),
+          latestChannelMembersProvider(
+            dm.id,
+          ).overrideWithValue([member(_keys.public), member(human)]),
+        ],
+      );
+      addTearDown(container.dispose);
+      await expectLater(
+        container.read(channelMembersProvider(dm.id).future),
+        throwsStateError,
+      );
+      await container.read(queueConversationTextProvider)(
+        scope: _scope,
+        id: 'send',
+        channelId: dm.id,
+        channel: dm,
+        text: 'welcome',
+        content: 'welcome',
+        recipients: [joined],
+        tags: const [],
+      );
+      expect((await store.list(_scope)).single.draft.dmPartners, [
+        human,
+        joined,
+      ]);
+
+      final relay = _Relay();
+      expect(
+        await delivery(
+          relay,
+          profiles: {
+            human: UserProfile(pubkey: human),
+            joined: UserProfile(pubkey: joined),
+          },
+        ).drain(_scope, () => true),
+        isFalse,
+      );
+      expect(
+        relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+        [
+          ['p', joined],
+        ],
+      );
+      expect(await store.list(_scope), isEmpty);
+    },
+  );
+
+  /// Main's own delivery, as a build from main runs it after a rollback.
+  MainBuildTextOutboxDelivery mainDelivery(_Relay relay) =>
+      MainBuildTextOutboxDelivery(
+        store: store,
+        releaseDraft: (_) async => true,
+        sender: SendMessage(
+          signedEventRelay: SignedEventRelay(session: relay, nsec: _keys.nsec),
+          // Mentions are checked against the DM's members.
+          fetchMembers: (_) async => [
+            for (final pubkey in [_keys.public, 'a' * 64])
+              ChannelMember(
+                pubkey: pubkey,
+                role: 'member',
+                joinedAt: DateTime(2026),
+              ),
+          ],
+          readUserCache: () => const {},
+          addLocalMessage: (_, _) {},
+          completeLocalMessage: (_, _) {},
+          removeLocalMessage: (_, _) {},
+        ),
+        showAccepted: (_, _) {},
+      );
+
+  /// Queues a 1:1 DM with an agent through the composer's path. With
+  /// [resolvedByDm], the cached profile is plain and only the DM page's own
+  /// identity lookup knows the partner is an agent.
+  ///
+  /// With [unknown], nothing about the partner is cached yet, so the queue
+  /// tags it only as the missing-profile fallback.
+  Future<String> queueAgentDm({
+    bool resolvedByDm = false,
+    bool unknown = false,
+  }) async {
+    final agent = 'a' * 64;
+    final dm = Channel(
+      id: 'channel',
+      name: '',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: _keys.public,
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      participantPubkeys: [_keys.public, agent],
+      isMember: true,
+    );
+    final container = ProviderContainer(
+      overrides: [
+        textOutboxScopeProvider.overrideWithValue(_scope),
+        textOutboxStoreProvider.overrideWithValue(store),
+        latestChannelMembersProvider(dm.id).overrideWithValue(null),
+        userCacheProvider.overrideWith(
+          () => _Cache({
+            if (!unknown)
+              agent: resolvedByDm
+                  ? UserProfile(pubkey: agent, declaresAgent: false)
+                  : UserProfile(pubkey: agent, ownerPubkey: _reference),
+          }),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    if (resolvedByDm) {
+      container.read(resolvedAgentPubkeysProvider.notifier).add(agent);
+    }
+    await container.read(queueConversationTextProvider)(
+      scope: _scope,
+      id: 'send',
+      channelId: dm.id,
+      channel: dm,
+      text: 'hello agent',
+      content: 'hello agent',
+      recipients: const [],
+      tags: const [],
+    );
+    return agent;
+  }
+
+  test('a 1:1 agent DM queued on this build and drained by a build from main '
+      'still wakes the agent', () async {
+    final agent = await queueAgentDm();
+    reopen();
+
+    final relay = _Relay();
+    expect(await mainDelivery(relay).drain(_scope, () => true), isFalse);
+    expect(
+      relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+      [
+        ['p', agent],
+      ],
+    );
+    expect(await store.list(_scope), isEmpty);
+  });
+
+  test('a 1:1 agent DM signed on this build, interrupted before the relay '
+      'stored it, is republished unchanged by a build from main', () async {
+    final agent = await queueAgentDm();
+    final relay = _Relay([RelayAckLostError()]);
+    expect(await delivery(relay).drain(_scope, () => true), isTrue);
+    final signed = relay.published.single;
+    expect(signed.tags.where((tag) => tag.first == 'p').toList(), [
+      ['p', agent],
+    ]);
+    expect(relay.stored, isEmpty);
+    reopen();
+
+    expect(await mainDelivery(relay).drain(_scope, () => true), isFalse);
+    expect(relay.published.last.toJson(), signed.toJson());
+    expect(relay.stored.single.id, signed.id);
+    expect(await store.list(_scope), isEmpty);
+  });
+
+  test('a 1:1 agent known when queued keeps its tag when signed after a '
+      'restart, before the directory loads, from a plain profile', () async {
+    final agent = await queueAgentDm();
+    reopen();
+
+    // Restored without its owner or declaration, and no directory held.
+    final relay = _Relay();
+    expect(
+      await delivery(
+        relay,
+        profiles: {agent: UserProfile(pubkey: agent, declaresAgent: false)},
+      ).drain(_scope, () => true),
+      isFalse,
+    );
+    expect(
+      relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+      [
+        ['p', agent],
+      ],
+    );
+  });
+
+  test(
+    'a 1:1 agent only the DM lookup resolved is tagged when the composer '
+    'queues it, through a restart, from a plain profile with no directory',
+    () async {
+      final agent = await queueAgentDm(resolvedByDm: true);
+      reopen();
+
+      final relay = _Relay();
+      expect(
+        await delivery(
+          relay,
+          profiles: {agent: UserProfile(pubkey: agent, declaresAgent: false)},
+        ).drain(_scope, () => true),
+        isFalse,
+      );
+      expect(
+        relay.published.single.tags.where((tag) => tag.first == 'p').toList(),
+        [
+          ['p', agent],
+        ],
+      );
+    },
+  );
+
+  test(
+    'a 1:1 partner tagged only because its profile was missing when '
+    'queued is not tagged once it resolves as a person, after a restart',
+    () async {
+      final partner = await queueAgentDm(unknown: true);
+      // A build from main still sends the fallback tag after a rollback.
+      expect((await store.list(_scope)).single.draft.recipients, [partner]);
+      reopen();
+
+      final relay = _Relay();
+      expect(
+        await delivery(
+          relay,
+          profiles: {
+            partner: UserProfile(pubkey: partner, declaresAgent: false),
+          },
+        ).drain(_scope, () => true),
+        isFalse,
+      );
+      expect(
+        relay.published.single.tags.where((tag) => tag.first == 'p'),
+        isEmpty,
+      );
+    },
+  );
+
+  test('a queued DM with a known person, as in a muted DM, signs without '
+      'tagging them', () async {
+    final human = 'b' * 64;
+    await store.enqueue(_scope, 'send', _draft('hi', dmPartners: [human]));
+    final relay = _Relay();
+    expect(
+      await delivery(
+        relay,
+        profiles: {human: UserProfile(pubkey: human)},
+      ).drain(_scope, () => true),
+      isFalse,
+    );
+    expect(
+      relay.published.single.tags.where((tag) => tag.first == 'p'),
+      isEmpty,
+    );
+  });
 
   test('offline text survives restart, waits for the orphan sweep, and signs '
       'in compose order', () async {
@@ -543,6 +959,115 @@ void main() {
     },
   );
 
+  test('version 3 rows without DM partners read as before, and the format '
+      'stays at version 3 so builds without the column still send', () async {
+    await store.enqueue(_scope, 'one', _draft('saved before upgrading'));
+    final path = p.join(directory.path, 'outbox.sqlite');
+    final database = sqlite3.open(path);
+    database
+      ..execute('ALTER TABLE outbox DROP COLUMN dm_partners')
+      ..execute('ALTER TABLE outbox DROP COLUMN mentions');
+    database.userVersion = 3;
+    database.close();
+
+    final upgraded = (await store.list(_scope)).single;
+    expect(upgraded.draft.text, 'saved before upgrading');
+    expect(upgraded.draft.dmPartners, isNull);
+    final reopened = sqlite3.open(path);
+    expect(reopened.userVersion, 3);
+    expect(
+      reopened
+          .select('PRAGMA table_info(outbox)')
+          .map((column) => column['name']),
+      containsAll(['dm_partners', 'mentions']),
+    );
+    reopened.close();
+  });
+
+  test('a version 4 database from an unreleased build of this branch opens, '
+      'gains the typed-mentions column and returns to version 3', () async {
+    await store.enqueue(
+      _scope,
+      'pending',
+      _draft('queued on that build', dmPartners: ['b' * 64]),
+    );
+    final path = p.join(directory.path, 'outbox.sqlite');
+    final database = sqlite3.open(path);
+    database
+      ..execute('ALTER TABLE outbox DROP COLUMN mentions')
+      // A send that build had marked unconfirmed is left as it was.
+      ..execute("UPDATE outbox SET status = 'unconfirmed'");
+    database.userVersion = 4;
+    database.close();
+
+    final upgraded = (await store.list(_scope)).single;
+    expect(upgraded.draft.text, 'queued on that build');
+    expect(upgraded.draft.dmPartners, ['b' * 64]);
+    final reopened = sqlite3.open(path);
+    expect(reopened.userVersion, 3);
+    expect(
+      reopened
+          .select('PRAGMA table_info(outbox)')
+          .map((column) => column['name']),
+      containsAll(['dm_partners', 'mentions']),
+    );
+    expect(
+      reopened.select('SELECT status FROM outbox').single['status'],
+      'unconfirmed',
+    );
+    reopened.close();
+  });
+
+  test('a database this build opened stays at version 3, so a build from '
+      'main still queues and reads text in it', () async {
+    await store.enqueue(
+      _scope,
+      'mine',
+      _draft('queued by this build', dmPartners: ['b' * 64]),
+    );
+    final path = p.join(directory.path, 'outbox.sqlite');
+    final database = sqlite3.open(path);
+    // Main opens only version 3, and inserts and reads named columns.
+    expect(database.userVersion, 3);
+    database.execute(
+      '''
+      INSERT INTO outbox (
+        id, community_id, pubkey, channel_id, parent_id, root_id, text,
+        content, recipients, tags, solo_agent, personal, signed_event
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        'main',
+        _scope.communityId,
+        _scope.pubkey,
+        'channel',
+        null,
+        null,
+        'queued by main',
+        'queued by main',
+        '[]',
+        '[]',
+        0,
+        0,
+        null,
+      ],
+    );
+    expect(
+      database
+          .select('SELECT text FROM outbox ORDER BY rowid')
+          .map((row) => row['text']),
+      ['queued by this build', 'queued by main'],
+    );
+    database.close();
+
+    final rows = await store.list(_scope);
+    expect(rows.map((row) => row.draft.text), [
+      'queued by this build',
+      'queued by main',
+    ]);
+    expect(rows.last.draft.dmPartners, isNull);
+  });
+
   for (final version in [1, 2]) {
     test('version $version rows keep their saved bytes as pending and '
         'republish them unchanged', () async {
@@ -558,6 +1083,9 @@ void main() {
       await store.saveSignature(_scope, 'one', original);
       final path = p.join(directory.path, 'outbox.sqlite');
       final database = sqlite3.open(path);
+      database
+        ..execute('ALTER TABLE outbox DROP COLUMN dm_partners')
+        ..execute('ALTER TABLE outbox DROP COLUMN mentions');
       database.execute(
         'ALTER TABLE outbox ADD COLUMN may_have_sent INTEGER NOT NULL '
         'DEFAULT 0',
@@ -600,12 +1128,12 @@ void main() {
   test('a newer schema retains the database and its original text', () async {
     await store.enqueue(_scope, 'first', _draft('keep this'));
     final database = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
-    database.userVersion = 4;
+    database.userVersion = 5;
     database.close();
     await expectLater(store.list(_scope), throwsStateError);
 
     final reopened = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
-    expect(reopened.userVersion, 4);
+    expect(reopened.userVersion, 5);
     expect(
       reopened.select('SELECT text FROM outbox').single['text'],
       'keep this',
@@ -637,4 +1165,13 @@ class _RecordingMessages extends ChannelMessagesNotifier {
 
   @override
   void removeLocalMessage(String eventId) => calls.add('remove $eventId');
+}
+
+class _Cache extends UserCacheNotifier {
+  _Cache(this._profiles);
+
+  final Map<String, UserProfile> _profiles;
+
+  @override
+  Map<String, UserProfile> build() => _profiles;
 }

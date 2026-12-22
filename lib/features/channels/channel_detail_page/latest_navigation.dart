@@ -5,19 +5,23 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
   required ItemScrollController itemScrollController,
   required ObjectRef<bool> isAutoScrolling,
   required int? Function(String?) reversedIndexOf,
-  required double Function() latestAlignment,
+  required double Function({double? inset}) latestAlignment,
+  required double Function() timelineBottomInset,
+  required bool Function() mayFollowLatest,
   required VoidCallback onStart,
   required ValueChanged<int> onArrived,
 }) {
   final latestNavigationRequest = useState(0);
   final latestNavigationTargetId = useRef<String?>(null);
 
-  Future<void> performLatestNavigation() async {
+  Future<void> performLatestNavigation({double? arrivalInset}) async {
     if (!context.mounted || !itemScrollController.isAttached) {
       isAutoScrolling.value = false;
       return;
     }
     try {
+      // A link or drag can take priority while an arrival waits for layout.
+      if (arrivalInset != null && !mayFollowLatest()) return;
       final targetIndex = reversedIndexOf(latestNavigationTargetId.value) ?? 0;
       if (latestNavigationTargetId.value != null) {
         itemScrollController.jumpTo(
@@ -29,7 +33,7 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
       }
       await itemScrollController.scrollTo(
         index: targetIndex,
-        alignment: latestAlignment(),
+        alignment: latestAlignment(inset: arrivalInset),
         duration: jumpToLatestScrollDuration,
         curve: jumpToLatestScrollCurve,
       );
@@ -48,10 +52,22 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
     onStart();
     latestNavigationTargetId.value = targetMessageId;
     if (afterArrival && targetMessageId == null) {
-      // Let the new row report its position before using the same scroll
-      // path. The next frame needn't rebuild the list to run this callback.
+      // Sample the padding used for layout, then let the list report its
+      // positions and viewport height before computing the alignment.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) unawaited(latestNavigation.value());
+        if (!context.mounted) return;
+        final inset = timelineBottomInset();
+        scheduleMicrotask(() async {
+          if (!context.mounted) return;
+          final updated = timelineBottomInset();
+          // The iOS dock can publish a settled height later in the same
+          // frame. Give the list one layout with that padding.
+          if (updated != inset) {
+            await WidgetsBinding.instance.endOfFrame;
+            if (!context.mounted) return;
+          }
+          await latestNavigation.value(arrivalInset: updated);
+        });
       });
       WidgetsBinding.instance.ensureVisualUpdate();
     } else {

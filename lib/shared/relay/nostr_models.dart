@@ -34,6 +34,7 @@ abstract final class EventKind {
   static const typingIndicator = 20002;
   static const auth = 22242;
   static const agentObserverFrame = 24200;
+  static const readStateSignal = 24260;
   static const huddleReaction = 24810;
   static const readState = 30078;
   static const eventReminder = 30300;
@@ -278,17 +279,27 @@ class NostrFilter {
 @immutable
 class ProfileData {
   final String pubkey;
+  final String? name;
   final String? displayName;
   final String? avatarUrl;
   final String? about;
+  final String? timeZone;
   final String? nip05;
+
+  /// The profile declares itself an agent (`is_agent` or `isAgent` true in
+  /// its content), as desktop reads it. Unverified: it decides only whether a
+  /// DM wakes this identity, never permission to act for it.
+  final bool declaresAgent;
 
   const ProfileData({
     required this.pubkey,
+    this.name,
     this.displayName,
     this.avatarUrl,
     this.about,
+    this.timeZone,
     this.nip05,
+    this.declaresAgent = false,
   });
 
   factory ProfileData.fromEvent(NostrEvent event) {
@@ -299,14 +310,23 @@ class ProfileData {
     } catch (_) {}
     return ProfileData(
       pubkey: event.pubkey,
+      name: meta['name'] as String?,
       displayName:
           (meta['display_name'] as String?) ?? (meta['name'] as String?),
       avatarUrl: meta['picture'] as String?,
       about: meta['about'] as String?,
+      timeZone: switch (meta['tz']) {
+        String zone => zone,
+        _ => null,
+      },
       nip05: meta['nip05'] as String?,
+      declaresAgent: meta['is_agent'] == true || meta['isAgent'] == true,
     );
   }
 }
+
+/// A 64-character lowercase hex key.
+final _hexKey = RegExp(r'^[0-9a-f]{64}$');
 
 /// Parsed kind:39000 channel metadata.
 @immutable
@@ -343,6 +363,12 @@ class ChannelData {
   /// means member; anything but a single `member` value fails closed to guest.
   final bool joinsAsGuest;
 
+  /// The key the relay says signs this channel's member list (NIP-MA
+  /// `membership_authority`): lowercase hex, or null for a relay-managed
+  /// channel. Relay-signed, so it says who manages membership but proves
+  /// nothing on its own.
+  final String? membershipAuthority;
+
   const ChannelData({
     required this.id,
     required this.name,
@@ -359,6 +385,7 @@ class ChannelData {
     this.isArchived = false,
     this.isUnlisted = false,
     this.joinsAsGuest = false,
+    this.membershipAuthority,
   });
 
   factory ChannelData.fromEvent(NostrEvent event) {
@@ -441,6 +468,10 @@ class ChannelData {
       isArchived: isArchived,
       isUnlisted: event.tags.any((t) => t.isNotEmpty && t[0] == 'unlisted'),
       joinsAsGuest: joinsAsGuest,
+      membershipAuthority: switch (event.getTagValue('membership_authority')) {
+        final key? when _hexKey.hasMatch(key) => key,
+        _ => null,
+      },
     );
   }
 }

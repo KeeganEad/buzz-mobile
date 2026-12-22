@@ -1,6 +1,258 @@
 part of 'catch_up_page_test.dart';
 
 void _reviewRegressionTests() {
+  testWidgets('Tied grouped cards keep their order on refresh and restore', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 1200);
+    addTearDown(tester.view.reset);
+    const connectivity = EventChannel(
+      'dev.fluttercommunity.plus/connectivity_status',
+    );
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockStreamHandler(
+      connectivity,
+      MockStreamHandler.inline(onListen: (_, _) {}),
+    );
+    addTearDown(() => messenger.setMockStreamHandler(connectivity, null));
+    String id(int digit) => '$digit'.padLeft(64, '0');
+    Widget shell() => HomePage(
+      settingsPageBuilder: (_) => const SizedBox(),
+      onAgents: (_) {},
+      openBestieConversation: (_, _, _) async {},
+    );
+    ProviderContainer scope() =>
+        ProviderScope.containerOf(tester.element(find.byType(HomePage)));
+
+    // A DM's top-level messages 1 and 3 share a second with thread reply 2.
+    // The group's latest message changes with response order; its place
+    // must not.
+    HomeFeedResponse dm(List<int> order) => HomeFeedResponse(
+      mentions: [],
+      needsAction: [],
+      activity: [
+        for (final i in order)
+          FeedItem(
+            id: id(i),
+            kind: 9,
+            pubkey: author,
+            content: 'Message $i',
+            createdAt: 1000,
+            channelId: 'DM',
+            channelName: 'DM',
+            tags: [
+              if (i == 2) ['e', id(4), '', 'reply'],
+            ],
+            category: 'activity',
+          ),
+      ],
+      agentActivity: [],
+    );
+    var response = dm([3, 1, 2]);
+    await _openHome(
+      tester,
+      historyReady: null,
+      useLiveRows: true,
+      includeDm: true,
+      viewer: root,
+      activityLoad: () async => response,
+      relay: _ReactionRelay(),
+      page: shell(),
+    );
+    List<String> dmCards() => [
+      for (final card in scope().read(catchUpFeedProvider))
+        if (card.section == 'DMs') card.id,
+    ];
+    expect(dmCards(), ['source:DM', 'dm-thread:DM:${id(4)}']);
+    response = dm([1, 2, 3]);
+    scope().invalidate(activityProvider);
+    await tester.pumpAndSettle();
+    expect(dmCards(), ['source:DM', 'dm-thread:DM:${id(4)}']);
+
+    // Mentions 1 and 3 reply in one thread, mention 2 stands alone, all in
+    // one second. Live delivery 3, 2, 1 saves the thread under mention 3;
+    // the next launch's history picks mention 1. The thread stays first.
+    await tester.pumpWidget(const SizedBox.shrink());
+    NostrEvent mention(int i) => NostrEvent(
+      id: id(i),
+      kind: 9,
+      pubkey: author,
+      createdAt: 200,
+      tags: [
+        ['h', 'mobile'],
+        ['p', root],
+        if (i != 2) ['e', nestedParentId, '', 'reply'],
+      ],
+      content: 'Mention $i',
+      sig: '',
+    );
+    final events = [mention(1), mention(2), mention(3)];
+    final path = Directory.systemTemp.createTempSync('tied_home_snapshot');
+    addTearDown(() => path.deleteSync(recursive: true));
+    final io = (await tester.runAsync(() async => Zone.current))!;
+    const relayUrl = 'https://test.example.org';
+    Future<void> launch(_HistoryRelay relay, _HomeSnapshotWrites saved) =>
+        _openHome(
+          tester,
+          relay: relay,
+          homeSnapshots: saved,
+          restoreChannels: true,
+          historyReady: null,
+          useLiveRows: true,
+          relayUrl: relayUrl,
+          viewer: root,
+          page: shell(),
+        );
+    List<String> mentionThreads() => [
+      for (final card in scope().read(homeVisibleFeedProvider))
+        card.replyRootId,
+    ];
+    final live = _HistoryRelay();
+    final snapshots = _HomeSnapshotWrites(path, io);
+    await launch(live, snapshots);
+    live.feed = events;
+    await scope().read(activityProvider.notifier).refresh();
+    await tester.pumpAndSettle();
+    for (final event in events.reversed) {
+      live.deliverChannelEvent!(event);
+    }
+    await tester.pumpAndSettle();
+    expect(mentionThreads(), [nestedParentId, id(2)]);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.runAsync(() => snapshots.written);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    final disk = _HomeSnapshotWrites(path, io);
+    await tester.runAsync(() => disk.load(disk.capture(root, relayUrl)));
+    final history = Completer<List<NostrEvent>>();
+    await launch(_HistoryRelay(hold: history.future), disk);
+    expect(scope().read(homeCachedFeedProvider), isNotNull);
+    expect(mentionThreads(), [nestedParentId, id(2)]);
+    history.complete(events);
+    await tester.pumpAndSettle();
+    expect(scope().read(homeCachedFeedProvider), isNull);
+    expect(mentionThreads(), [nestedParentId, id(2)]);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.runAsync(() => disk.written);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'Updates folds away its headline and keeps tied mentions in order',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final pending = Completer<HomeFeedResponse>();
+      HomeFeedResponse feed(List<String> ids) => HomeFeedResponse(
+        mentions: [
+          for (final id in ids)
+            FeedItem(
+              id: id,
+              kind: 9,
+              pubkey: author,
+              content: 'Mention $id',
+              createdAt: id == 'new' ? 101 : 100,
+              channelId: 'mobile',
+              channelName: 'mobile',
+              tags: const [],
+              category: 'mention',
+            ),
+        ],
+        needsAction: [],
+        activity: [],
+        agentActivity: [],
+      );
+      var response = pending.future;
+      Future<void> open() => _openHome(
+        tester,
+        historyReady: null,
+        useLiveRows: true,
+        activityLoad: () => response,
+        relay: _ReactionRelay(),
+        page: HomePage(
+          settingsPageBuilder: (_) => const SizedBox(),
+          onAgents: (_) {},
+          openBestieConversation: (_, _, _) async {},
+        ),
+        settle: false,
+      );
+      await open();
+      await tester.pump();
+      final placeholder = find.ancestor(
+        of: find.byType(SkeletonShimmer).first,
+        matching: find.byType(Card),
+      );
+      final greeting = find.byKey(const ValueKey('Collecting your updates'));
+      final title = find.descendant(of: greeting, matching: find.byType(Text));
+      expect(tester.widget<Text>(title).style!.fontSize, 40);
+      expect(
+        find.ancestor(of: greeting, matching: find.byType(Card)),
+        findsNothing,
+      );
+      final origin = tester.getTopLeft(placeholder);
+      expect(tester.getBottomLeft(greeting).dy, lessThan(origin.dy));
+      pending.complete(feed(['alpha', 'beta']));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      final first = find.byKey(const ValueKey('alpha'));
+      final early = tester.getTopLeft(first);
+      expect(tester.getTopLeft(placeholder), early);
+      await tester.pump(const Duration(milliseconds: 140));
+      final late = tester.getTopLeft(first);
+      expect(tester.getTopLeft(placeholder), late);
+      await tester.pumpAndSettle();
+      expect(greeting, findsNothing);
+      final settled = tester.getTopLeft(first);
+      expect(early.dy, lessThan(origin.dy));
+      expect(late.dy, inExclusiveRange(settled.dy, early.dy));
+      final second = find.byKey(const ValueKey('beta'));
+      expect(settled.dy, lessThan(tester.getTopLeft(second).dy));
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)),
+      );
+      Future<void> refresh(List<String> ids) async {
+        response = Future.value(feed(ids));
+        scope.invalidate(activityProvider);
+        await tester.pumpAndSettle();
+      }
+
+      await refresh(['beta', 'alpha']);
+      expect(tester.getTopLeft(first), settled);
+      await refresh(['beta', 'alpha', 'new']);
+      expect(tester.getTopLeft(find.byKey(const ValueKey('new'))), settled);
+
+      // A reduced-motion launch should skip the collapse on each platform.
+      final platform = Theme.of(tester.element(first)).platform;
+      await tester.pumpWidget(const SizedBox.shrink());
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          platform == TargetPlatform.iOS
+          ? const FakeAccessibilityFeatures(reduceMotion: true)
+          : const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final reduced = Completer<HomeFeedResponse>();
+      response = reduced.future;
+      await open();
+      await tester.pump();
+      expect(greeting, findsOneWidget);
+      reduced.complete(feed(['alpha', 'beta']));
+      await tester.pump();
+      await tester.pump();
+      expect(greeting, findsNothing);
+      expect(find.byType(SkeletonShimmer), findsNothing);
+      expect(tester.getTopLeft(first), settled);
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   testWidgets(
     'Opening a Home recap on the cover preserves the Messages selection',
     (tester) async {
@@ -46,30 +298,30 @@ void _reviewRegressionTests() {
     ];
     final mounted = [
       for (final t in targets.take(2))
-        container.listen(messageAuxHistoryProvider(t), (_, _) {}),
+        container.listen(catchUpReactionHistoryProvider(t), (_, _) {}),
     ];
     await Future.wait(
       targets
           .take(2)
-          .map((t) => container.read(messageAuxHistoryProvider(t).future)),
+          .map((t) => container.read(catchUpReactionHistoryProvider(t).future)),
     );
     expect(
       relay.queries.length,
       2,
     ); // Channel-scoped aux and unscoped deletions.
     expect(relay.queries.first.single.tags['#e'], ['message-0', 'message-1']);
-    container.listen(messageAuxHistoryProvider(targets.last), (_, _) {});
-    await container.read(messageAuxHistoryProvider(targets.last).future);
+    container.listen(catchUpReactionHistoryProvider(targets.last), (_, _) {});
+    await container.read(catchUpReactionHistoryProvider(targets.last).future);
     for (final subscription in mounted) {
       subscription.close();
     }
     await container.pump();
-    await container.read(messageAuxHistoryProvider(targets.first).future);
+    await container.read(catchUpReactionHistoryProvider(targets.first).future);
     relay.setStatus(SessionStatus.reconnecting);
     await container.pump();
     relay.setStatus(SessionStatus.connected);
     await container.pump();
-    await container.read(messageAuxHistoryProvider(targets.last).future);
+    await container.read(catchUpReactionHistoryProvider(targets.last).future);
     expect(relay.queries.length, 4);
     expect(relay.queries.last.single.tags['#e'], ['message-2']);
   });
@@ -125,14 +377,14 @@ void _reviewRegressionTests() {
         overrides: [
           myPubkeyProvider.overrideWithValue('me'),
           relaySessionProvider.overrideWith(() => relay),
-          messageAuxObserverProvider.overrideWithValue(relay.observe),
+          homeAuxObserverProvider.overrideWithValue(relay.observe),
         ],
       );
       addTearDown(container.dispose);
       const target = (channelId: 'room', messageId: 'message');
       final provider = catchUpReactionsProvider(target);
       final subscription = container.listen(provider, (_, _) {});
-      await container.read(messageAuxHistoryProvider(target).future);
+      await container.read(catchUpReactionHistoryProvider(target).future);
       NostrEvent event(String id, String target, int kind) => NostrEvent(
         id: id,
         pubkey: 'alice',
@@ -233,8 +485,11 @@ void _reviewRegressionTests() {
           )
           .first;
       final controller = tester.widget<CustomScrollView>(feed).controller!;
-      controller.jumpTo(controller.position.maxScrollExtent);
-      await tester.pumpAndSettle();
+      // The lazy list refines its extent as variable-height cards appear.
+      do {
+        controller.jumpTo(controller.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+      } while (controller.position.extentAfter > 0);
       final lastCard = find
           .descendant(of: feed, matching: find.byType(Card))
           .last;
@@ -431,7 +686,7 @@ void _reviewRegressionTests() {
       await tester.binding.setSurfaceSize(const Size(500, 1200));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await _openHome(tester);
-      await tester.tap(find.text('1 Solo update'));
+      await _scrollToCard(tester, 'Solo');
       await tester.pumpAndSettle();
       final card = find.byKey(const ValueKey('source:Walkthrough prep'));
       final container = ProviderScope.containerOf(
@@ -535,4 +790,23 @@ class _BusyChannels extends _Channels {
           ),
       },
   };
+}
+
+/// Serves the activity history query from [feed], or holds it on [hold].
+class _HistoryRelay extends _SnapshotDeletionRelay {
+  _HistoryRelay({this.hold});
+
+  final Future<List<NostrEvent>>? hold;
+  List<NostrEvent> feed = const [];
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (filters.any((filter) => filter.kinds.contains(46010))) {
+      return hold ?? feed;
+    }
+    return super.queryRelay(filters, timeout: timeout);
+  }
 }

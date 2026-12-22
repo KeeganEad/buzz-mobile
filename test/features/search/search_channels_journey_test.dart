@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
@@ -438,29 +439,33 @@ void main() {
     expect(channels.directoryRequests, 8);
     expect(general, findsNothing);
     // A message hit must not take its channel name from that old list.
-    session.searches.removeLast().complete([
-      NostrEvent(
-        id: 'a' * 64,
-        pubkey: 'b' * 64,
-        createdAt: 1,
-        kind: 9,
-        tags: const [
-          ['h', 'general-id'],
-        ],
-        content: 'general notes',
-        sig: '',
-      ),
-    ]);
-    actions.searches.removeLast().complete(const []);
-    await tester.pump();
-    expect(
-      find.byKey(ValueKey('search-message-row-${'a' * 64}')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(ValueKey('search-message-channel-${'a' * 64}')),
-      findsNothing,
-    );
+    Future<void> answerMessage() async {
+      session.searches.removeLast().complete([
+        NostrEvent(
+          id: 'a' * 64,
+          pubkey: 'b' * 64,
+          createdAt: 1,
+          kind: 9,
+          tags: const [
+            ['h', 'general-id'],
+          ],
+          content: 'general notes',
+          sig: '',
+        ),
+      ]);
+      actions.searches.removeLast().complete(const []);
+      await tester.pump();
+      expect(
+        find.byKey(ValueKey('search-message-row-${'a' * 64}')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(ValueKey('search-message-channel-${'a' * 64}')),
+        findsNothing,
+      );
+    }
+
+    await answerMessage();
     // The row's channel role lookup arms a relay subscription timeout.
     await tester.pump(const Duration(milliseconds: 500));
     reload.complete();
@@ -479,6 +484,28 @@ void main() {
     channels.finishDirectory();
     await tester.pump();
     expect(spinner, findsNothing);
+    final pending = channels.holdBuild = Completer<void>();
+    community.switchTo('http://fourth.test');
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'general');
+    await tester.pump(const Duration(milliseconds: 300));
+    await answerMessage();
+    // The hit belongs to the new relay. Its channel id is also present in
+    // the previous list, which Riverpod retains through the reload.
+    final store = container.read(membershipAuthorityStoreProvider);
+    expect(container.read(channelsProvider).asData, isNull);
+    expect(
+      container.read(channelsProvider).value!.first.membershipAuthority,
+      'a' * 64,
+    );
+    await tester.tap(find.byKey(ValueKey('search-message-row-${'a' * 64}')));
+    await tester.idle();
+    expect(store.tracks('general-id'), isFalse);
+    await tester.pump();
+    expect(find.bySemanticsLabel('Opening conversation'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    pending.complete();
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('the production directory refresh holds the spinner', (
@@ -710,6 +737,8 @@ void main() {
 
 Channel _channel(String name, {required bool isMember}) => Channel(
   id: '$name-id',
+  membershipAuthority: 'a' * 64,
+  metadataRevision: (createdAt: 300, id: 'a' * 64),
   name: name,
   channelType: 'stream',
   visibility: 'open',
@@ -841,6 +870,8 @@ class _DirectoryChannels extends ChannelsNotifier {
 enum _DirectoryOutcome { loaded, failed, displaced, retired }
 
 class _NoRecentSearches extends RecentSearchesNotifier {
+  @override
+  void record(String query) {}
   @override
   List<String> build() => const [];
 }

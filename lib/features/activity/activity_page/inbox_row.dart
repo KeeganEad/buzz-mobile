@@ -3,7 +3,7 @@ part of '../activity_page.dart';
 const _inboxReminderPreviewLength = 100;
 
 /// One conversation row, matching desktop's inbox item hierarchy:
-/// avatar | sender + unread dot + time | contextual label | preview.
+/// avatar | sender + time | contextual label | preview.
 ///
 /// Swiping left reveals the row's read-state action. Opening remains a tap or
 /// long-press action, so the swipe has one clear, easily recoverable outcome.
@@ -12,106 +12,37 @@ const _inboxRowPadding = EdgeInsets.symmetric(
   vertical: Grid.twelve,
 );
 
-const _editableKinds = {EventKind.streamMessage, EventKind.streamMessageV2};
-
-/// Reconnects in this community, and the count each row's edits were read
-/// at.
-final _reconnectsProvider = NotifierProvider.autoDispose<_Reconnects, int>(
-  _Reconnects.new,
-);
-
-class _Reconnects extends Notifier<int> {
-  final editsReadAt = <MessageAuxTarget, int>{};
-
-  @override
-  int build() {
-    ref.watch(relayConfigProvider);
-    ref.watch(myPubkeyProvider);
-    editsReadAt.clear();
-    ref.listen(relaySessionProvider.select((s) => s.status), (was, now) {
-      if (was == SessionStatus.reconnecting && now == SessionStatus.connected) {
-        state++;
-      }
-    });
-    return 0;
-  }
-}
-
-/// The message whose edits [item]'s row reads, if it can be edited.
-MessageAuxTarget? _editTarget(FeedItem item) => switch (item.channelId) {
-  final channelId? when _editableKinds.contains(item.kind) => (
-    channelId: channelId,
-    messageId: item.id,
-  ),
-  _ => null,
-};
-
-/// The text of [item] after its latest permitted edit. Like Home's cards,
-/// only rows the list builds read their edits, so a closed Activity reads
-/// none.
-String _useEditedContent(BuildContext context, WidgetRef ref, FeedItem item) {
-  final target = _editTarget(item);
-  // A row whose edits were read before a reconnect reads them again when it
-  // next shows, in case it missed one while disconnected.
-  final reconnects = ref.watch(_reconnectsProvider);
-  final shown = Visibility.of(context);
-  useEffect(() {
-    if (target == null || !shown) return null;
-    final readAt = ref.read(_reconnectsProvider.notifier).editsReadAt;
-    if ((readAt[target] ?? reconnects) < reconnects) {
-      ref.invalidate(messageAuxHistoryProvider(target));
-    }
-    readAt[target] = reconnects;
-    return null;
-  }, [target, reconnects, shown]);
-  final aux = target == null
-      ? const <NostrEvent>[]
-      : ref.watch(messageAuxProvider(target));
-  final events = useMemoized(
-    () => aux.any((e) => e.kind == EventKind.streamMessageEdit)
-        ? [
-            NostrEvent(
-              id: item.id,
-              pubkey: item.pubkey,
-              createdAt: item.createdAt,
-              kind: item.kind,
-              tags: item.tags,
-              content: item.content,
-              sig: '',
-            ),
-            ...aux,
-          ]
-        : const <NostrEvent>[],
-    [aux, item],
-  );
-  final authority = useEditAuthority(ref, events);
-  final edit = events.isEmpty
-      ? null
-      : latestMessageEdits(
-          events,
-          deletedEventIds(events),
-          agentOwners: authority.owners,
-          relayPubkey: authority.relayKey,
-        )[item.id.toLowerCase()];
-  final edited = edit?.content.trim() ?? '';
-  return edited.isEmpty ? item.displayContent : edited;
-}
-
 class _InboxRow extends HookConsumerWidget {
+  final MagneticStack stack;
+  final int position;
+  final String section;
+  final BorderRadius? segmentRadius;
   final InboxItem item;
+  final bool visible;
+  final DateTime today;
   final Channel? channel;
   final String? currentPubkey;
+  final bool chronological;
   final bool isDone;
+  final bool? selected;
   final VoidCallback onTap;
-  final VoidCallback onMarkRead;
+  final ValueChanged<_ReadAction> onMarkRead;
   final VoidCallback onMarkUnread;
 
   const _InboxRow({
     super.key,
+    required this.stack,
+    required this.position,
+    required this.section,
+    required this.segmentRadius,
     required this.item,
+    required this.visible,
+    required this.today,
     required this.channel,
     required this.currentPubkey,
+    required this.chronological,
     required this.isDone,
+    required this.selected,
     required this.onTap,
     required this.onMarkRead,
     required this.onMarkUnread,
@@ -119,16 +50,24 @@ class _InboxRow extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // Today's rows read Yesterday after midnight, with nothing else changed.
-    final today = useToday();
+    final message = useEditedFeedItem(ref, item.item, visible: visible);
+    final date = DateTime.fromMillisecondsSinceEpoch(
+      item.latestActivityAt * 1000,
+    );
+    // Day headings supply the date. Broader groups and older unreads
+    // still need a date on each row.
+    final timeOnly =
+        (isDone || chronological) &&
+        date.isAfter(
+          DateTime(today.year, today.month, today.day - 7, 23, 59, 59),
+        );
     final senderPubkey = item.item.pubkey.toLowerCase();
-    final mentionPubkeys = mentionedPubkeysFromTags(item.item.tags);
-    final content = _useEditedContent(context, ref, item.item);
+    final mentionPubkeys = mentionedPubkeysFromTags(message.tags);
     // Identity links name their own keys: resolve those for display only.
-    // Only links in the two-line preview render, so only those resolve.
+    // Resolve links in both visible preview lines.
     final linkedPubkeys = useMemoized(
-      () => messagePreviewIdentityKeys(content, maxLines: 2),
-      [content],
+      () => messagePreviewIdentityKeys(message.displayContent, maxLines: 2),
+      [message.displayContent],
     );
     final relevantPubkeys = {senderPubkey, ...mentionPubkeys, ...linkedPubkeys};
     final profiles = <String, UserProfile?>{
@@ -184,7 +123,7 @@ class _InboxRow extends HookConsumerWidget {
       agentMentionPubkeys: agentMentionPubkeys,
     );
 
-    final isDm = channel?.isDm ?? false;
+    final isDm = channel?.isDm == true || item.conversationId.startsWith('dm:');
     final channelName = channel != null && !isDm
         ? (channel!.name.isNotEmpty ? channel!.name : null)
         : null;
@@ -196,151 +135,222 @@ class _InboxRow extends HookConsumerWidget {
     );
 
     final mutedColor = context.colors.onSurfaceVariant;
-    final labelColor = item.isActionRequired && !isDone
+    // Increase Contrast emphasizes the existing destination label.
+    final emphasize = selected == true && MediaQuery.highContrastOf(context);
+    final labelColor = emphasize
+        ? context.colors.surface
+        : item.isActionRequired && !isDone
         ? context.colors.tertiary
         : mutedColor;
+    final labelFill = emphasize
+        ? context.colors.onSurface
+        : selected == true && context.theme.brightness == Brightness.light
+        ? InboxSelection.detailFill(context)
+        : context.colors.surfaceContainerHighest;
 
-    return SwipeReadAction(
-      contentPadding: _inboxRowPadding,
+    final splitDuo = selected != null;
+    final radius = BorderRadius.circular(Radii.container);
+    final row = InboxReadSwipe(
+      stack: stack,
+      position: position,
+      section: section,
+      segmentRadius: segmentRadius,
+      segmentColor: segmentRadius == null ? null : _activityRowColor(context),
+      id: 'inbox-swipe-read-${item.id}',
       isRead: isDone,
-      onMarkRead: onMarkRead,
-      onMarkUnread: onMarkUnread,
+      staysInPlace: chronological,
+      fadeOnRead: !chronological,
+      onAction: isDone ? onMarkUnread : () => onMarkRead(_ReadAction.swipe),
       backgroundKey: ValueKey('inbox-swipe-background-${item.id}'),
-      actionKey: ValueKey('inbox-swipe-read-${item.id}'),
       child: Material(
-        color: context.colors.surface,
+        color: segmentRadius == null
+            ? context.colors.surface
+            : Colors.transparent,
         child: InkWell(
           key: ValueKey('inbox-row-${item.id}'),
+          borderRadius: splitDuo ? radius : null,
           onTap: onTap,
-          onLongPress: () => _showRowActions(context, ref),
-          child: Padding(
-            padding: _inboxRowPadding,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _RowAvatar(
-                  pubkey: item.item.pubkey,
-                  profile: profile,
-                  isAgent: isAgent,
+          onLongPress: () => _showRowActions(context, ref, message),
+          child: Stack(
+            children: [
+              if (selected == true)
+                Positioned.fill(
+                  left: Grid.half,
+                  right: Grid.half,
+                  child: DecoratedBox(
+                    key: ValueKey('activity-selection-${item.id}'),
+                    decoration: BoxDecoration(
+                      color: InboxSelection.fill(context),
+                      borderRadius: radius,
+                    ),
+                  ),
                 ),
-                const SizedBox(width: messageAvatarContentGap),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Sender + unread dot + timestamp.
-                      Row(
-                        children: [
-                          Expanded(
-                            child: MessageAuthorMeta(
-                              displayName: senderLabel,
-                              username: messageUsernameLabel(profile),
-                              timestamp: _inboxTimestamp(
-                                item.latestActivityAt,
-                                today,
-                              ),
-                              nameColor: context.colors.onSurface,
-                              metadataColor: mutedColor,
-                              nameStyle: activityUsernameTextStyle,
-                              timestampStyle: activityTimestampTextStyle,
-                              displayNameKey: ValueKey(
-                                'activity-author-${item.id}',
-                              ),
-                              usernameKey: ValueKey(
-                                'activity-username-${item.id}',
-                              ),
-                              timestampKey: ValueKey(
-                                'activity-timestamp-${item.id}',
-                              ),
-                            ),
-                          ),
-                          if (!isDone) ...[
-                            const SizedBox(width: Grid.xxs),
-                            Container(
-                              key: ValueKey('inbox-unread-dot-${item.id}'),
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: context.colors.primary,
-                              ),
-                            ),
-                          ],
-                        ],
+              Padding(
+                padding: segmentRadius == null
+                    ? _inboxRowPadding
+                    : const EdgeInsets.all(12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    _ActivityAvatarBadge(
+                      item: item,
+                      isDm: isDm,
+                      isAgent: isAgent,
+                      child: _RowAvatar(
+                        pubkey: item.item.pubkey,
+                        profile: profile,
+                        isAgent: isAgent,
                       ),
-                      const SizedBox(height: Grid.quarter),
-                      // Contextual label: "Mentioned in #channel" etc.
-                      Row(
+                    ),
+                    const SizedBox(width: Grid.xs),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Flexible(
-                            child: Text(
-                              label.text,
-                              style: activityContextTextStyle.copyWith(
-                                color: labelColor,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (label.channelLabel != null) ...[
-                            const SizedBox(width: Grid.half),
-                            Flexible(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: Grid.half + Grid.quarter,
-                                  vertical: Grid.quarter / 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: context.colors.surfaceContainerHighest,
-                                  borderRadius: BorderRadius.circular(
-                                    Grid.half,
+                          // Keep the destination clear of the timestamp.
+                          Row(
+                            children: [
+                              Expanded(
+                                child: LayoutBuilder(
+                                  builder: (context, bounds) => Row(
+                                    children: [
+                                      ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: bounds.maxWidth * .6,
+                                        ),
+                                        child: Text(
+                                          senderLabel,
+                                          key: ValueKey(
+                                            'activity-author-${item.id}',
+                                          ),
+                                          style: activityUsernameTextStyle
+                                              .copyWith(
+                                                color: context.colors.onSurface,
+                                              ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      const SizedBox(width: Grid.xxs),
+                                      Flexible(
+                                        child: Container(
+                                          key: ValueKey(
+                                            'activity-destination-${item.id}',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal:
+                                                Grid.half + Grid.quarter,
+                                            vertical: Grid.quarter / 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: labelFill,
+                                            borderRadius: BorderRadius.circular(
+                                              Grid.half,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            isDm
+                                                ? 'DM'
+                                                : label.channelLabel ??
+                                                      label.text,
+                                            semanticsLabel: [
+                                              label.text,
+                                              ?label.channelLabel,
+                                            ].join(' '),
+                                            style: activityContextTextStyle
+                                                .copyWith(color: labelColor),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
+                                ),
+                              ),
+                              const SizedBox(width: Grid.twelve),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth:
+                                      MediaQuery.sizeOf(context).width * .32,
                                 ),
                                 child: Text(
-                                  '#${label.channelLabel}',
-                                  style: activityContextTextStyle.copyWith(
+                                  _inboxTimestamp(
+                                    item.latestActivityAt,
+                                    timeOnly ? date : today,
+                                  ),
+                                  key: ValueKey(
+                                    'activity-timestamp-${item.id}',
+                                  ),
+                                  style: activityTimestampTextStyle.copyWith(
                                     color: mutedColor,
                                   ),
+                                  maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
+                              if (chronological && !isDone) ...[
+                                const SizedBox(width: Grid.xxs),
+                                Semantics(
+                                  label: 'Unread',
+                                  child: Container(
+                                    key: ValueKey(
+                                      'inbox-unread-dot-${item.id}',
+                                    ),
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: context.colors.primary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: Grid.quarter),
+                          // Message preview.
+                          MessagePreview(
+                            plainReferences: true,
+                            content: message.displayContent,
+                            mentionNames: mentionNames,
+                            mentionLabels: contextualLabels,
+                            agentMentionPubkeys: agentMentionPubkeys,
+                            tags: message.tags,
+                            maxLines: 2,
+                            baseStyle: chatBodyTextStyle.copyWith(
+                              color: mutedColor,
                             ),
-                          ],
+                          ),
                         ],
                       ),
-                      const SizedBox(height: Grid.half),
-                      // Message preview.
-                      MessagePreview(
-                        content: content,
-                        mentionNames: mentionNames,
-                        mentionLabels: contextualLabels,
-                        agentMentionPubkeys: agentMentionPubkeys,
-                        tags: item.item.tags,
-                        maxLines: 2,
-                        baseStyle: activityPreviewTextStyle.copyWith(
-                          color: context.colors.onSurface,
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
     );
+    return splitDuo
+        ? Semantics(
+            selected: selected,
+            child: InboxSelection(selected: selected == true, child: row),
+          )
+        : row;
   }
 
   /// Messages, not other inbox activity, can start a Solo chat.
-  bool get _canStartSoloChat =>
-      item.item.channelId != null &&
-      item.item.content.trim().isNotEmpty &&
+  bool _canStartSoloChat(FeedItem message) =>
+      message.channelId != null &&
+      message.content.trim().isNotEmpty &&
       const {
         EventKind.streamMessage,
         EventKind.streamMessageV2,
         EventKind.forumPost,
         EventKind.forumComment,
-      }.contains(item.item.kind);
+      }.contains(message.kind);
 
   /// Thread root that Follow acts on: the conversation's root for thread
   /// rows, the message itself for top-level rows (matching the message
@@ -352,11 +362,17 @@ class _InboxRow extends HookConsumerWidget {
     return item.conversationId;
   }
 
-  void _showRowActions(BuildContext context, WidgetRef ref) {
+  /// [message] is the row's message as shown, with its latest edit.
+  void _showRowActions(BuildContext context, WidgetRef ref, FeedItem message) {
     final followRootId = _followRootId;
     final following =
         followRootId != null &&
-        ref.read(threadFollowsProvider).isFollowing(followRootId);
+        ref
+            .read(channelsProvider.notifier)
+            .followsThread(
+              followRootId,
+              channelId: channel?.id ?? item.item.channelId,
+            );
     final reminderChannelId = item.item.channelId;
     final canRemind =
         reminderChannelId != null && ref.read(reminderServiceProvider) != null;
@@ -383,7 +399,7 @@ class _InboxRow extends HookConsumerWidget {
                     title: Text(isDone ? 'Mark unread' : 'Mark as read'),
                     onTap: () {
                       Navigator.of(sheetContext).pop();
-                      isDone ? onMarkUnread() : onMarkRead();
+                      isDone ? onMarkUnread() : onMarkRead(_ReadAction.menu);
                     },
                   ),
                   if (followRootId != null)
@@ -420,7 +436,12 @@ class _InboxRow extends HookConsumerWidget {
                       onTap: () {
                         Navigator.of(sheetContext).pop();
                         unawaited(
-                          _remindMe(context, ref, channelId: reminderChannelId),
+                          _remindMe(
+                            context,
+                            ref,
+                            message,
+                            channelId: reminderChannelId,
+                          ),
                         );
                       },
                     ),
@@ -432,13 +453,12 @@ class _InboxRow extends HookConsumerWidget {
                       onTap();
                     },
                   ),
-                  if (_canStartSoloChat)
+                  if (_canStartSoloChat(message))
                     ListTile(
                       leading: const AppListRowIcon(BuzzIcons.messageCircle),
                       title: const Text('Start Solo chat'),
                       onTap: () {
                         Navigator.of(sheetContext).pop();
-                        final message = item.item;
                         unawaited(
                           openSoloChatFromMessage(
                             context,
@@ -447,7 +467,7 @@ class _InboxRow extends HookConsumerWidget {
                             channelId: message.channelId!,
                             messageId: message.id,
                             threadRootId: parseThreadReference(
-                              message.tags,
+                              item.item.tags,
                             ).rootId,
                             content: message.content,
                           ),
@@ -469,7 +489,8 @@ class _InboxRow extends HookConsumerWidget {
   /// Reminders filter).
   Future<void> _remindMe(
     BuildContext context,
-    WidgetRef ref, {
+    WidgetRef ref,
+    FeedItem message, {
     required String channelId,
   }) async {
     final List<Reminder> reminders;
@@ -498,7 +519,7 @@ class _InboxRow extends HookConsumerWidget {
       target: ReminderTarget(
         eventId: item.item.id,
         channelId: channelId,
-        preview: item.item.displayContent.characters
+        preview: message.displayContent.characters
             .take(_inboxReminderPreviewLength)
             .toString(),
         authorPubkey: item.item.pubkey,
@@ -540,7 +561,9 @@ class _RowAvatar extends StatelessWidget {
       imageUrl: profile?.avatarUrl,
       radius: activityAvatarSize / 2,
       notificationSender: pubkey,
-      backgroundColor: context.controlSurface,
+      backgroundColor: InboxSelection.of(context)
+          ? InboxSelection.detailFill(context)
+          : context.controlSurface,
       fallback: Text(
         initial,
         style: TextStyle(
@@ -553,3 +576,92 @@ class _RowAvatar extends StatelessWidget {
     );
   }
 }
+
+Widget _threadSpool(BuildContext context, double size) => SvgPicture.asset(
+  'ios/Runner/Assets.xcassets/thread-spool.imageset/icon.svg',
+  width: size,
+  height: size,
+  colorFilter: ColorFilter.mode(context.colors.onSurface, BlendMode.srcIn),
+);
+
+class _ActivityAvatarBadge extends StatelessWidget {
+  const _ActivityAvatarBadge({
+    required this.item,
+    required this.isDm,
+    required this.isAgent,
+    required this.child,
+  });
+  final InboxItem item;
+  final bool isDm;
+  final bool isAgent;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final shape = avatarShape(isAgent: isAgent);
+    final color = context.colors.onSurface;
+    Widget bubble(String asset) => Center(
+      child: SvgPicture.asset(
+        asset,
+        width: activityBadgeIconSize,
+        height: activityBadgeIconSize,
+        colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+      ),
+    );
+    Widget glyph(IconData data) =>
+        Icon(data, size: activityBadgeIconSize, color: color);
+    final icon = switch (item.item.category) {
+      _ when isDm => glyph(BuzzIcons.messageCircle),
+      'mention' => glyph(BuzzIcons.atSign),
+      'solo' => bubble('assets/images/tabler-message-circle-spark.svg'),
+      _ when item.threadRootId != null => Center(
+        child: _threadSpool(context, activityBadgeIconSize),
+      ),
+      'agent_activity' => AgentNavigationIcon(
+        size: activityBadgeIconSize,
+        color: color,
+      ),
+      _ => glyph(BuzzIcons.bot),
+    };
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        child,
+        PositionedDirectional(
+          end: -Grid.xxs - activityBadgeGap,
+          bottom: -Grid.xxs - activityBadgeGap,
+          child: ExcludeSemantics(
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: shape,
+                color: InboxSelection.of(context)
+                    ? InboxSelection.fill(context)
+                    : context.colors.surface,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(activityBadgeGap),
+                child: Container(
+                  key: ValueKey('activity-badge-${item.id}'),
+                  width: activityBadgeSize,
+                  height: activityBadgeSize,
+                  decoration: ShapeDecoration(
+                    shape: shape,
+                    color: InboxSelection.of(context)
+                        ? InboxSelection.detailFill(context)
+                        : context.colors.surfaceContainerHighest,
+                  ),
+                  child: icon,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+Color _activityRowColor(BuildContext context) =>
+    context.theme.brightness == Brightness.light
+    ? context.colors.surface
+    : segmentFill(context);

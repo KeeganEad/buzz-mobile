@@ -122,7 +122,7 @@ engine all come from the same Flutter version.
 
 ### iOS toolchain
 
-Use Xcode 27.1 for iOS development and build validation on an Apple silicon
+Use Xcode 27.2 for iOS development and build validation on an Apple silicon
 Mac running macOS Tahoe 26.6 or later, as required by the
 [Xcode 27 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes).
 Activate the repository's pinned Flutter SDK with Hermit as described above.
@@ -131,7 +131,7 @@ When multiple Xcode versions are installed, select the intended version for
 the command with `DEVELOPER_DIR`, for example:
 
 ```bash
-DEVELOPER_DIR=/Applications/Xcode-27.1.0.app/Contents/Developer xcodebuild -version
+DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer xcodebuild -version
 ```
 
 Adjust the path to your installation. Keep the compiler and SDK from the same
@@ -141,8 +141,9 @@ validate on a build machine whose default Xcode matches.
 
 The native cryptography dependency is pinned upstream C source in
 `ios/BuzzPushKit/Sources/CSecp256k1`; it requires no Swift build-plugin approval.
-GitHub's mobile CI uses Xcode 27.2 on its `xcode-27` runner. Release builds
-configure their toolchain separately.
+GitHub's mobile CI uses the same Xcode version on its `xcode-27` runner (see
+`DEVELOPER_DIR` in `.github/workflows/ci.yml`). Release builds configure their
+toolchain separately.
 
 ## Run
 

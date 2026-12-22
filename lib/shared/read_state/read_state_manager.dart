@@ -23,220 +23,7 @@ part 'read_state_capacity.dart';
 part 'read_state_overrides.dart';
 part 'read_state_retry.dart';
 
-/// Runs a snapshot's decrypts off the UI isolate when their total exceeds
-/// [ReadStateCrypto.defaultMinOffIsolateLength]. Tests run them in place,
-/// since fake time never delivers another isolate's result.
-@visibleForTesting
-Future<List<String?>> Function(List<String?> Function() decrypts)
-debugRunReadStateDecrypts = (decrypts) => Isolate.run(decrypts);
-
-class ReadStateCrypto {
-  final Uint8List conversationKey;
-  final String Function(Uint8List conversationKey, String ciphertext) _decrypt;
-  final int _maxRetainedLength;
-  final int _minOffIsolateLength;
-
-  /// Plaintext by ciphertext, least recently used first. Under one NIP-44
-  /// key a ciphertext always decrypts the same, and each publish and resume
-  /// re-reads up to [readStateFetchLimit] of our own blobs, so repeats of the
-  /// pure-Dart decrypt are served from this memo. [prefetch] fills it off the
-  /// UI isolate before a snapshot merges.
-  final Map<String, String> _plaintextByCiphertext = {};
-  int _retainedLength = 0;
-
-  /// Parsed blob by ciphertext, kept only while the ciphertext's plaintext is
-  /// retained above, so it shares that entry's lifetime and eviction.
-  /// [ReadStateBlob] is immutable.
-  final Map<String, (int, ReadStateBlob?)> _blobByCiphertext = {};
-
-  /// Upper bound on the code units the memo retains (keys and plaintexts).
-  /// A slot's blob costs up to about 95,000, so this holds about 80 slots;
-  /// a bound below the live slots' total would evict each entry before its
-  /// next use (27 slots measured about 2.6M).
-  static const defaultMaxRetainedLength = 8000000;
-
-  /// Missing ciphertext, in code units, above which [prefetch] decrypts off
-  /// the UI isolate. A full slot's ciphertext is 54,704 code units and costs
-  /// about 5 ms to decrypt on a Pixel 9a, so sets up to this (two full
-  /// slots, 109,408) cost at most about 15 ms in place, while a worker adds
-  /// 18 to 45 ms before the merge. Three full slots (164,112) and a real
-  /// account's cold start (27 slots, about 1.48M) still go off-isolate.
-  static const defaultMinOffIsolateLength = 160000;
-
-  ReadStateCrypto._(
-    this.conversationKey, {
-    String Function(Uint8List conversationKey, String ciphertext) decrypt =
-        nip44Decrypt,
-    int maxRetainedLength = defaultMaxRetainedLength,
-    int minOffIsolateLength = defaultMinOffIsolateLength,
-  }) : _decrypt = decrypt,
-       _maxRetainedLength = maxRetainedLength,
-       _minOffIsolateLength = minOffIsolateLength;
-
-  /// Builds a crypto around a known key with a counting or bounded memo.
-  @visibleForTesting
-  ReadStateCrypto.forTesting(
-    Uint8List conversationKey, {
-    String Function(Uint8List conversationKey, String ciphertext) decrypt =
-        nip44Decrypt,
-    int maxRetainedLength = defaultMaxRetainedLength,
-    int minOffIsolateLength = defaultMinOffIsolateLength,
-  }) : this._(
-         conversationKey,
-         decrypt: decrypt,
-         maxRetainedLength: maxRetainedLength,
-         minOffIsolateLength: minOffIsolateLength,
-       );
-
-  static ReadStateCrypto? tryCreate({
-    required String nsec,
-    required String pubkey,
-  }) {
-    try {
-      final privkeyHex = nostr.Nip19.decode(payload: nsec).data;
-      if (privkeyHex.isEmpty || pubkey.isEmpty) {
-        return null;
-      }
-      return ReadStateCrypto._(getConversationKey(privkeyHex, pubkey));
-    } catch (e) {
-      debugPrint('[ReadStateManager] crypto init failed: $e');
-      return null;
-    }
-  }
-
-  String encrypt(String plaintext) {
-    final ciphertext = nip44Encrypt(conversationKey, plaintext);
-    // The relay echoes this blob back, and the next publish fetches it.
-    _remember(ciphertext, plaintext);
-    return ciphertext;
-  }
-
-  /// Throws on a ciphertext that does not decrypt, every time: failures are
-  /// never memoized.
-  String decrypt(String ciphertext) {
-    final known = _plaintextByCiphertext.remove(ciphertext);
-    if (known != null) {
-      // Most recently used goes last, so superseded blobs are evicted first.
-      _plaintextByCiphertext[ciphertext] = known;
-      return known;
-    }
-    final plaintext = _decrypt(conversationKey, ciphertext);
-    _remember(ciphertext, plaintext);
-    return plaintext;
-  }
-
-  /// Decrypts off the UI isolate each read-state ciphertext in [events] the
-  /// memo lacks, when they total more than [defaultMinOffIsolateLength]
-  /// (smaller sets are decrypted in place by the merge, as they come up),
-  /// remembers the plaintexts, and returns the decrypt the merge of these
-  /// [events] uses. It holds this snapshot's plaintexts, memo hits
-  /// included, independent of memo eviction: a snapshot larger than the memo
-  /// would otherwise evict them before the merge reads them, and the merge
-  /// would decrypt each one again on the UI isolate. One that fails is left
-  /// out, so decrypting it again still throws. If the worker cannot run, the
-  /// merge decrypts the misses in place as before.
-  Future<ReadStateDecrypt> prefetch(Iterable<NostrEvent> events) async {
-    final known = <String, String>{};
-    final missing = <String>{};
-    var missingLength = 0;
-    for (final event in events) {
-      if (!hasValidReadStateTags(event) &&
-          !hasValidUnreadStateTags(event) &&
-          threadFollowsSlotOf(event) == null) {
-        continue;
-      }
-      final ciphertext = event.content;
-      if (_plaintextByCiphertext[ciphertext] case final plaintext?) {
-        known[ciphertext] = plaintext;
-      } else if (missing.add(ciphertext)) {
-        missingLength += ciphertext.length;
-      }
-    }
-    if (missingLength > _minOffIsolateLength) {
-      final ciphertexts = missing.toList();
-      try {
-        final plaintexts = await _decryptOffIsolate(
-          conversationKey,
-          _decrypt,
-          ciphertexts,
-        );
-        for (var i = 0; i < ciphertexts.length; i++) {
-          if (plaintexts[i] case final plaintext?) {
-            known[ciphertexts[i]] = plaintext;
-            _remember(ciphertexts[i], plaintext);
-          }
-        }
-      } catch (e) {
-        debugPrint('[ReadStateManager] decrypt worker failed: $e');
-      }
-    }
-    return (ciphertext) {
-      final plaintext = known[ciphertext];
-      if (plaintext == null) return known[ciphertext] = decrypt(ciphertext);
-      // Refresh recency only if still retained; re-adding an evicted entry
-      // here could evict another before this snapshot reads it.
-      final retained = _plaintextByCiphertext.remove(ciphertext);
-      if (retained != null) _plaintextByCiphertext[ciphertext] = retained;
-      return plaintext;
-    };
-  }
-
-  // Static, so the closure sent to the worker cannot capture this crypto and
-  // copy its memo across.
-  static Future<List<String?>> _decryptOffIsolate(
-    Uint8List key,
-    String Function(Uint8List conversationKey, String ciphertext) decrypt,
-    List<String> ciphertexts,
-  ) => debugRunReadStateDecrypts(
-    () => [
-      for (final ciphertext in ciphertexts)
-        () {
-          try {
-            return decrypt(key, ciphertext);
-          } catch (_) {
-            return null;
-          }
-        }(),
-    ],
-  );
-
-  ReadStateBlob? memoBlob(
-    String ciphertext,
-    int version,
-    ReadStateBlob? Function() parse,
-  ) {
-    final known = _blobByCiphertext[ciphertext];
-    if (known != null && known.$1 == version) return known.$2;
-    final blob = parse();
-    if (_plaintextByCiphertext.containsKey(ciphertext)) {
-      _blobByCiphertext[ciphertext] = (version, blob);
-    }
-    return blob;
-  }
-
-  @visibleForTesting
-  int get retainedBlobs => _blobByCiphertext.length;
-
-  void _remember(String ciphertext, String plaintext) {
-    final cost = ciphertext.length + plaintext.length;
-    if (cost > _maxRetainedLength) return;
-    final replaced = _plaintextByCiphertext.remove(ciphertext);
-    if (replaced != null) {
-      _retainedLength -= ciphertext.length + replaced.length;
-    }
-    _plaintextByCiphertext[ciphertext] = plaintext;
-    _retainedLength += cost;
-    while (_retainedLength > _maxRetainedLength) {
-      final oldest = _plaintextByCiphertext.keys.first;
-      final dropped = _plaintextByCiphertext.remove(oldest)!;
-      _blobByCiphertext.remove(oldest);
-      _retainedLength -= oldest.length + dropped.length;
-    }
-  }
-
-  @visibleForTesting
-  int get retainedLength => _retainedLength;
-}
+part 'read_state_crypto.dart';
 
 enum _ApplyRemoteContextResult { unchanged, advanced }
 
@@ -250,6 +37,7 @@ class ReadStateManager {
   final SignedEventRelay? _signedEventRelay;
   final bool _remoteEnabled;
   final VoidCallback _onChanged;
+  final VoidCallback? onSnapshotChanged;
   // Whether the relay session is connected. A reconnect re-syncs on its own,
   // so retries wait for one while disconnected.
   final bool Function() _isConnected;
@@ -296,6 +84,10 @@ class ReadStateManager {
   // Whether the newest snapshot read succeeded. A publish that skips its own
   // snapshot clears [syncError] only on this evidence.
   bool _lastSnapshotSucceeded = false;
+  bool _unreadable = false;
+  // Activity needs EOSE and a new snapshot, even on the first subscription.
+  // Ordinary override actions can still use a complete HTTP read.
+  bool _liveReady = false;
   // The error a failed snapshot read set: a later successful read clears
   // only this one, not a publish or capacity error.
   Object? _snapshotError;
@@ -330,6 +122,14 @@ class ReadStateManager {
   // [_followSlots] by [_followPlacement]. [_remoteFollows] is every follow
   // coordinate observed, by slot.
   final List<String> _followSlots = [];
+  // Own follow entries and edit generations last confirmed by the journal or
+  // an accepted own head. Reverts and relay follow sync read only these.
+  final Map<String, Map<String, Object?>> _savedOwnFollows = {};
+  final Map<String, int> _savedFollowEdits = {};
+  final VoidCallback? _onSavedFollowsChanged;
+  SyncedFollows _lastNotifiedSavedFollows = (all: const {}, own: const {});
+  // The relay's own copy of the choices (`/buzz/v1`), when it keeps one.
+  final RelayFollows Function() _relayFollows;
   List<Set<String>> _followPlacement = [];
   final Map<String, Map<String, Object?>> _ownFollows = {};
   // Each own slot's unknown top-level fields, carried with that slot.
@@ -392,8 +192,11 @@ class ReadStateManager {
     required SignedEventRelay? signedEventRelay,
     required bool remoteEnabled,
     required VoidCallback onChanged,
+    this.onSnapshotChanged,
+    VoidCallback? onSavedFollowsChanged,
     int Function()? now,
     bool Function()? isConnected,
+    RelayFollows Function()? relayFollows,
     required this.relayUrl,
   }) : _journalKey =
            '$pubkey:${Uri.encodeComponent(normalizeCommunityRelayUrl(relayUrl))}',
@@ -404,6 +207,8 @@ class ReadStateManager {
        _signedEventRelay = signedEventRelay,
        _remoteEnabled = remoteEnabled,
        _onChanged = onChanged,
+       _onSavedFollowsChanged = onSavedFollowsChanged,
+       _relayFollows = relayFollows ?? (() => const {}),
        _isConnected = isConnected ?? (() => true) {
     _journalOwner = _storage.claimJournal(_journalKey);
     _pendingViewportReads = _storage.pendingViewportReads(_journalKey);
@@ -411,6 +216,7 @@ class ReadStateManager {
     _slotId = _storage.getOrCreateSlotId(pubkey, relayUrl);
     _slots.add(_slotId);
     _hydrateFromLocalStorage();
+    _lastNotifiedSavedFollows = savedThreadFollows;
   }
 
   /// Whether the relay refused read state for this session, so publishing
@@ -487,12 +293,16 @@ class ReadStateManager {
   /// Whether the last full-state load succeeded, as override actions need.
   /// Deferred future groups leave it incomplete until they resolve.
   bool get _hasFullState =>
+      !_unreadable &&
       _lastSnapshotSucceeded &&
       _newestSettledSnapshot > _staleThrough &&
       _resolveDeferred();
 
   /// The live stream dropped: no read before its next ready is current.
-  void liveInterrupted() => _staleThrough = 1 << 62;
+  void liveInterrupted() {
+    _awaitLiveReady();
+    _invalidateSnapshot(1 << 62);
+  }
 
   /// The merged stored frontier synced overrides use, 0 if absent: the
   /// retention floor decides message reads only, never override liveness.
@@ -516,6 +326,27 @@ class ReadStateManager {
 
   void seedContextRead(String contextId, int unixTimestamp) {
     seedContextsRead({contextId: unixTimestamp});
+  }
+
+  /// Explicit message reads from one action share one save and notification.
+  /// Returns whether the manager notified its listener.
+  bool markMessagesRead(Map<String, int> messages) {
+    if (_disposed || !_ownsJournal) return false;
+    var changed = false;
+    for (final entry in messages.entries) {
+      if (_advanceContext(
+        msgContextKey(entry.key),
+        entry.value,
+        publishable: true,
+      )) {
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    _persistLocalState();
+    _onChanged();
+    _schedulePublish();
+    return true;
   }
 
   /// Advance local-only seeds together, saving and notifying once per batch.
@@ -639,8 +470,8 @@ class ReadStateManager {
       final events = await _relaySession!.fetchReadStateSnapshot();
       final decrypt = await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
-      final newest = _settleSnapshot(read, succeeded: true);
-      _mergeEvents(events, decrypt: decrypt);
+      final newest = _settleSnapshot(read);
+      _mergeSnapshot(read, events, decrypt);
       if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
       _followsLoaded = true;
       _applySeedBaseline();
@@ -666,7 +497,7 @@ class ReadStateManager {
       _onChanged();
       return true;
     } catch (error) {
-      if (_settleSnapshot(read, succeeded: false)) {
+      if (_settleSnapshot(read, error: error)) {
         syncError = error;
         _snapshotError = error;
       }
@@ -679,20 +510,27 @@ class ReadStateManager {
 
   /// Records snapshot read [read]'s outcome unless a newer read already
   /// settled. Returns whether it was recorded.
-  bool _settleSnapshot(int read, {required bool succeeded}) {
+  bool _settleSnapshot(int read, {Object? error}) {
     if (read < _newestSettledSnapshot) return false;
+    final wasCurrent = snapshotRead;
     _newestSettledSnapshot = read;
-    _lastSnapshotSucceeded = succeeded;
+    _lastSnapshotSucceeded = error == null;
+    // A queued flush may start its next read before publication notifies.
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
     return true;
   }
 
-  void _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
-    if (!_servesThisCommunity) return;
+  bool _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
+    var bad = false;
+    if (!_servesThisCommunity) return bad;
     decrypt ??= _crypto.decrypt;
+    var mergedFollow = false;
     for (final event in events) {
-      if (event.pubkey.toLowerCase() == pubkey.toLowerCase()) {
+      final mine = event.pubkey.toLowerCase() == pubkey.toLowerCase();
+      if (mine) {
         if (threadFollowsSlotOf(event) case final slot?) {
           _mergeFollowEvent(event, slot, decrypt);
+          mergedFollow = true;
           continue;
         }
       }
@@ -702,7 +540,10 @@ class ReadStateManager {
         decrypt: decrypt,
         blobMemo: _crypto.memoBlob,
       );
-      if (decoded == null) continue;
+      if (decoded == null) {
+        if (mine && _isRecord(event)) bad = true;
+        continue;
+      }
       if (_isPlausibleCreatedAt(event.createdAt)) {
         _maxFetchedCreatedAt = max(_maxFetchedCreatedAt, event.createdAt);
       }
@@ -752,6 +593,8 @@ class ReadStateManager {
         }
       }
     }
+    if (mergedFollow) _noteSavedFollowsChanged();
+    return bad;
   }
 
   /// Whether the live subscription is open on the session's current build.
@@ -767,6 +610,7 @@ class ReadStateManager {
       void Function() unsub;
       Object owner;
       do {
+        _awaitLiveReady();
         owner = _relaySession!.liveSubscriptionOwner;
         unsub = await _subscribeLive();
         if (_disposed) {
@@ -779,6 +623,7 @@ class ReadStateManager {
       debugPrint('[ReadStateManager] live subscription established');
       return true;
     } catch (e) {
+      _awaitLiveReady();
       debugPrint('[ReadStateManager] live subscription FAILED: $e');
       return false;
     }
@@ -804,11 +649,15 @@ class ReadStateManager {
         onStatusChanged: (status) {
           if (_disposed) return;
           if (status != RelaySubscriptionStatus.ready) return liveInterrupted();
-          _staleThrough = _snapshotsStarted;
+          _invalidateSnapshot(_snapshotsStarted);
+          _liveReady = true;
           unawaited(_requestSync());
         },
         // The session dropped it, so the next reconnect opens a new one.
-        onClosed: (_) => _unsubscribeLive = null,
+        onClosed: (_) {
+          _unsubscribeLive = null;
+          _awaitLiveReady();
+        },
         // A peer's mark can carry an older created_at (its clock, or a
         // publish that waited), and a since bound would drop it live.
         resumeSince: false,
@@ -817,7 +666,10 @@ class ReadStateManager {
   void _handleIncomingEvent(NostrEvent event) {
     if (_disposed || !_servesThisCommunity) return;
     if (!isAuthenticReadStateEvent(event, viewer: pubkey)) return;
-    _mergeEvents([event]);
+    if (_mergeEvents([event])) {
+      _invalidateSnapshot(max(_staleThrough, _snapshotsStarted));
+      _unreadable = true;
+    }
     _persistLocalState();
     _onChanged();
     // A merged peer group can change this device's canonical primary.
@@ -934,11 +786,21 @@ class ReadStateManager {
         } catch (error) {
           // Retry on the same backoff as a failed sync; the retry re-syncs
           // and publishes the journaled marks.
-          if (_settleSnapshot(read, succeeded: false)) _snapshotError = error;
+          if (_settleSnapshot(read, error: error)) _snapshotError = error;
           _retrySnapshotUnlessPermanent(error);
           rethrow;
         }
-        final newest = _settleSnapshot(read, succeeded: true);
+        final merges =
+            _servesThisCommunity &&
+            _ownsJournal &&
+            (!_disposed || allowDisposed);
+        // A snapshot this manager won't merge, or one from a connection
+        // that has since changed, is thrown away undecoded, so it settles
+        // nothing: the gate keeps the verdict of the last snapshot that was
+        // merged, or failed.
+        if (!merges) return;
+        checkConnection?.call();
+        final newest = _settleSnapshot(read);
         if (newest) {
           // This read was the retry the backoff timer was waiting to make.
           _snapshotRetryAttempt = 0;
@@ -947,14 +809,8 @@ class ReadStateManager {
           if (identical(syncError, _snapshotError)) syncError = null;
           _snapshotError = null;
         }
-        if (!_servesThisCommunity ||
-            !_ownsJournal ||
-            (_disposed && !allowDisposed)) {
-          return;
-        }
-        checkConnection?.call();
         snapshot = events;
-        _mergeEvents(events, decrypt: decrypt);
+        _mergeSnapshot(read, events, decrypt);
         if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
         _followsLoaded = recovered = true;
         _applySeedBaseline();

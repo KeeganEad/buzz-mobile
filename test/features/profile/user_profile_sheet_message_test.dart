@@ -1,3 +1,8 @@
+import 'package:buzz/shared/theme/profile_contrast.dart';
+import 'package:buzz/features/profile/presence_cache_provider.dart';
+import 'package:buzz/shared/widgets/profile_glass_surface.dart';
+import 'package:buzz/features/profile/profile_edit_page.dart';
+import 'package:buzz/shared/widgets/profile_action_chip.dart';
 import 'dart:async';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -20,6 +25,132 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   final peer = 'a' * 64;
+  testWidgets(
+    'Message centres one of three equal slots with two 8-point gaps',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 358,
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  children: [
+                    ProfileActionChip(
+                      label: 'Message',
+                      sampled: true,
+                      useThreeButtonWidth: true,
+                      onPressed: () {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final glass = find.descendant(
+        of: find.byType(ProfileActionChip),
+        matching: find.byType(ProfileGlassSurface),
+      );
+      final rect = tester.getRect(glass);
+      expect(rect.width, 114);
+      expect(rect.height, greaterThanOrEqualTo(48));
+      expect(rect.center.dx, tester.getCenter(find.byType(Wrap).first).dx);
+      expect(
+        tester
+            .widget<ColoredBox>(
+              find.descendant(of: glass, matching: find.byType(ColoredBox)),
+            )
+            .color,
+        darkColorScheme.primary,
+      );
+      expect(tester.getCenter(find.text('Message')).dx, rect.center.dx);
+      final label = tester.widget<Text>(find.text('Message'));
+      expect(label.style?.fontSize, 16);
+      expect(label.style?.color, AppTheme.dark().scaffoldBackgroundColor);
+    },
+  );
+
+  testWidgets(
+    'Edit profile closes the sheet before opening the full-screen editor',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            currentPubkeyProvider.overrideWith((ref) => peer),
+            userCacheProvider.overrideWith(
+              () => _UserCache({
+                peer: UserProfile(pubkey: peer, displayName: 'My profile'),
+              }),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => showUserProfileSheet(context, peer),
+                  child: const Text('Open profile'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open profile'));
+      await tester.pumpAndSettle();
+      for (final label in ['Edit profile', 'Set a status']) {
+        final chip = find.widgetWithText(ProfileActionChip, label);
+        expect(tester.widget<ProfileActionChip>(chip).leading, isNull);
+      }
+      await tester.tap(find.text('Edit profile'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ProfileEditPage), findsOneWidget);
+      expect(find.byType(UserProfileSheet, skipOffstage: false), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Open profile'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Own iOS profile uses Message sizing for both actions', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentPubkeyProvider.overrideWith((ref) => peer),
+          userCacheProvider.overrideWith(
+            () => _UserCache({
+              peer: UserProfile(
+                pubkey: peer,
+                displayName: 'Alex',
+                about: 'Cached Buzz bio',
+              ),
+            }),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(body: UserProfileSheet(pubkey: peer, embedded: true)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Cached Buzz bio'), findsOneWidget);
+    for (final label in ['Edit profile', 'Set a status']) {
+      final chip = tester.widget<ProfileActionChip>(
+        find.widgetWithText(ProfileActionChip, label),
+      );
+      expect(chip.useThreeButtonWidth, isTrue);
+      expect(chip.sampled, isTrue);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final nativeSheet in [false, true]) {
     testWidgets(
@@ -78,6 +209,7 @@ void main() {
           ProviderScope(
             overrides: [
               currentPubkeyProvider.overrideWith((ref) => 'self'),
+              presentedPresenceProvider.overrideWithValue({peer: 'offline'}),
               agentOwnersProvider.overrideWithValue(
                 const AsyncValue.data(<String, String>{}),
               ),
@@ -103,7 +235,7 @@ void main() {
               meGroupsProvider.overrideWith((ref) => const Stream.empty()),
             ],
             child: MaterialApp(
-              theme: AppTheme.light(),
+              theme: nativeSheet ? AppTheme.light() : AppTheme.dark(),
               home: Builder(
                 builder: (context) => Scaffold(
                   body: TextButton(
@@ -150,6 +282,22 @@ void main() {
         }
 
         await openProfile();
+        final badge = find.bySemanticsLabel('Presence: Offline');
+        final dot = find.descendant(
+          of: badge,
+          matching: find.byType(Container),
+        );
+        final fill =
+            tester.widget<Container>(dot).decoration! as ShapeDecoration;
+        final theme = Theme.of(tester.element(dot));
+        if (nativeSheet) {
+          expect(fill.color, theme.colorScheme.outline);
+        } else {
+          expect(
+            profileContrast(fill.color!, theme.scaffoldBackgroundColor),
+            greaterThanOrEqualTo(3),
+          );
+        }
         if (nativeSheet) {
           Navigator.of(tester.element(find.byType(UserProfileSheet))).pop();
           await tester.pumpAndSettle();

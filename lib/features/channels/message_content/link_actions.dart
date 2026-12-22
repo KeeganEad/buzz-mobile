@@ -1,5 +1,39 @@
 part of '../message_content.dart';
 
+/// Check the active relay on tap.
+Uri _navigationUri(WidgetRef ref, Uri uri) {
+  if (uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasFragment) {
+    return uri;
+  }
+  final message = uri.path == '/open/message';
+  if (!message && !uri.path.startsWith('/open/channel/')) return uri;
+  final relay = Uri.tryParse(ref.read(relayConfigProvider).baseUrl);
+  if (relay == null ||
+      relay.scheme != 'https' ||
+      relay.host.isEmpty ||
+      relay.origin != uri.origin) {
+    return uri;
+  }
+
+  try {
+    final target = Uri(
+      scheme: 'buzz',
+      host: message ? 'message' : 'channel',
+      path: message ? '' : uri.path.substring('/open/channel'.length),
+      query: uri.hasQuery ? uri.query : null,
+    );
+    final id = message
+        ? parseMessageDeepLink(target)?.channelId
+        : parseChannelDeepLink(target)?.channelId;
+    return id == null ? uri : target;
+  } on FormatException {
+    return uri;
+  }
+}
+
 /// Wraps a rendered link so a hold opens [_showLinkActions] instead of the
 /// surrounding message's menu.
 ///

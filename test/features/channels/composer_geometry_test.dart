@@ -1,4 +1,4 @@
-import 'package:buzz/features/channels/composer_geometry.dart';
+import 'package:buzz/shared/widgets/composer_geometry.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,8 +11,8 @@ void main() {
     expect(collapsedComposerWidth(844), 772);
     expect(conversationTitleMaxWidth(874), closeTo(534.67, 0.01));
     // Portrait phones match the centered tab group.
-    expect(collapsedComposerWidth(402), 362);
-    expect(collapsedComposerWidth(440), 370);
-    expect(conversationTitleMaxWidth(402), closeTo(241.33, 0.01));
+    expect(collapsedComposerWidth(402), 346);
+    expect(collapsedComposerWidth(440), 368);
+    expect(conversationTitleMaxWidth(402), closeTo(230.67, 0.01));
   });
 }

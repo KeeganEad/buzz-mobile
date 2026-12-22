@@ -2,7 +2,13 @@ part of 'me_page.dart';
 
 /// A conversation draft: no channel is created until the first send.
 class _MeChatDraft extends HookConsumerWidget {
-  const _MeChatDraft({required this.composerKey, this.focusComposer = false});
+  const _MeChatDraft({
+    required this.composerKey,
+    this.focusComposer = false,
+    this.initialProject,
+  });
+
+  final String? initialProject;
 
   /// The composer's draft key: `new-solo`, or one per source message.
   final String composerKey;
@@ -24,7 +30,9 @@ class _MeChatDraft extends HookConsumerWidget {
     final pending = useState(MeChatCreation.pending(sync));
     final channelId = useMemoized(() => pending.value?.id ?? const Uuid().v4());
     final manualAgent = useState<String?>(null);
-    final project = useState<String?>(pending.value?.project);
+    final project = useState<String?>(
+      pending.value == null ? initialProject : pending.value!.project,
+    );
     final created = useState<Channel?>(null);
     final busy = useState(false);
     final composerBusy = useState(false);
@@ -184,11 +192,16 @@ class _MeChatDraft extends HookConsumerWidget {
       }
     }
 
+    final sheet = FrostedScaffold.usesConversationSheet(context);
+    final gap = sheet ? Grid.xxs : 0.0;
+    final bareAvatar = sheet && selected != null;
     final label = selected == null ? 'Choose an agent' : 'Change agent: $name';
     return PopScope(
       canPop: !busy.value && !composerBusy.value && !workspace.busy,
       child: FrostedScaffold(
+        conversationSheet: true,
         appBar: FrostedAppBar(
+          bottomHeight: gap,
           leading: BackButton(
             onPressed: () => Navigator.of(context).maybePop(),
           ),
@@ -215,6 +228,7 @@ class _MeChatDraft extends HookConsumerWidget {
           ],
           actions: [
             workspace.action,
+            if (expressiveAndroid) const SizedBox(width: Grid.xxs),
             IconButton(
               key: const ValueKey('new-chat-agent'),
               tooltip: label,
@@ -223,7 +237,9 @@ class _MeChatDraft extends HookConsumerWidget {
                 imageUrl: agent?.avatarUrl ?? profile?.avatarUrl,
                 radius: 16,
                 isAgent: selected != null,
-                backgroundColor: context.controlSurface,
+                backgroundColor: bareAvatar
+                    ? Colors.transparent
+                    : context.controlSurface,
                 fallback: selected == null
                     ? const Icon(BuzzIcons.plus, size: 20)
                     : Text(avatarInitial),
@@ -232,7 +248,9 @@ class _MeChatDraft extends HookConsumerWidget {
           ],
         ),
         body: Padding(
-          padding: EdgeInsets.only(top: frostedAppBarHeight(context)),
+          padding: EdgeInsets.only(
+            top: frostedAppBarHeight(context, bottomHeight: gap),
+          ),
           child: Column(
             children: [
               if (directory.isLoading) const LinearProgressIndicator(),

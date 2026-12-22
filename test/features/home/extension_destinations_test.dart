@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
+import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:buzz/shared/extensions/app_extension_host.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
@@ -51,7 +52,7 @@ void main() {
     expect(
       tester.getTopLeft(newButton).dx -
           tester.getTopRight(find.byType(MessagesNavigationBar)).dx,
-      Grid.xs,
+      expressiveToolbar ? Grid.xxs : Grid.xs,
     );
     await tester.pumpWidget(const SizedBox.shrink());
 
@@ -64,7 +65,10 @@ void main() {
     final tabs = tester.getRect(find.byType(MessagesNavigationBar));
     final button = tester.getRect(find.byType(ExtensionDestinationButton));
     expect(button.left - tabs.right, Grid.xs);
-    expect(tester.getTopLeft(newButton).dx - button.right, Grid.xs);
+    expect(
+      tester.getTopLeft(newButton).dx - button.right,
+      expressiveToolbar ? Grid.xxs : Grid.xs,
+    );
 
     // Signed out of every community, the host refuses to read for anyone.
     // The page's header already clears the status bar, so the extension's
@@ -146,15 +150,25 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.padding = const FakeViewPadding(top: 24, bottom: 24);
     addTearDown(tester.view.reset);
-    for (final width in [360.0, 375.0, 390.0, 412.0]) {
+    for (final width in [
+      335.0,
+      336.0,
+      360.0,
+      367.0,
+      368.0,
+      375.0,
+      376.0,
+      390.0,
+      412.0,
+    ]) {
       tester.view.physicalSize = Size(width, 800);
       await tester.pumpWidget(await extensionHome(const [_CounterExtension()]));
       await tester.pumpAndSettle();
-      // Beside a button, the tabs of a bar narrower than about 384 points
-      // would shrink below a touch target, so Counter has none there.
+      // Android aligns the group to the composer with 36 dp side insets.
+      final minimumWidth = expressiveToolbar ? 368 : 336;
       expect(
         find.byType(ExtensionDestinationButton),
-        width < 384 ? findsNothing : findsOneWidget,
+        width < minimumWidth ? findsNothing : findsOneWidget,
         reason: '$width',
       );
       _expectFullTabs(tester);
@@ -181,24 +195,43 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
-    // An iPad in portrait keeps the tabs in the narrow list pane, with no
-    // room for a button beside them, so every destination is in the menu.
-    tester.view.physicalSize = const Size(820, 1180);
+    // A narrow window splits evenly. The default iPad pane fits one
+    // extension and widening it in portrait makes room for a second.
     tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 20);
     tester.view.padding = tester.view.viewPadding;
-    await tester.pumpWidget(await extensionHome(const [_ManyExtension()]));
-    await tester.pumpAndSettle();
-    expect(find.byType(ExtensionDestinationButton), findsNothing);
-    await _openFromCommunityMenu(tester, 'Destination 5');
-    await tester.pumpWidget(const SizedBox.shrink());
+    for (final (width, buttons) in [(640.0, 0), (820.0, 1)]) {
+      tester.view.physicalSize = Size(width, 1180);
+      await tester.pumpWidget(await extensionHome(const [_ManyExtension()]));
+      await tester.pumpAndSettle();
+      expect(find.byType(ExtensionDestinationButton), findsNWidgets(buttons));
+      final tabs = tester.getRect(find.byType(MessagesNavigationBar).first);
+      final compose = tester.getRect(
+        find.byKey(const ValueKey('home-bottom-new')),
+      );
+      expect(
+        tabs.width,
+        greaterThanOrEqualTo(MessagesNavigationBar.minStretchedWidth),
+      );
+      expect(tabs.right, lessThan(compose.left));
+      expect(compose.right, lessThanOrEqualTo(width == 820 ? 394.5 : 319.5));
+      if (width == 820) {
+        final divider = find.byKey(const ValueKey('duo-divider'));
+        expect(tester.getTopLeft(divider).dx, 394.5);
+        await tester.drag(divider, const Offset(40, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(divider).dx, 409.5);
+        expect(find.byType(ExtensionDestinationButton), findsNWidgets(2));
+      }
+      await _openFromCommunityMenu(tester, 'Destination 5');
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
 
     // On an open Duo, a chat's three toolbar actions start below the rail's
-    // buttons. In a 669-point window, an extension button would push them
-    // under the tabs, so the rail has none and Home's community menu lists
-    // both destinations. A taller window has room for both buttons.
+    // buttons. The three-tab rail fits one extension at 669 points and
+    // both at 800 points. Both remain in the community menu.
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     tester.view.padding = tester.view.viewPadding;
-    for (final (height, buttons) in [(669.0, 0), (800.0, 2)]) {
+    for (final (height, buttons) in [(669.0, 1), (800.0, 2)]) {
       tester.view.physicalSize = Size(951, height);
       await tester.pumpWidget(await extensionHome(const [_ManyExtension(2)]));
       await tester.pumpAndSettle();
@@ -807,7 +840,7 @@ Future<void> _openFromCommunityMenu(WidgetTester tester, String label) async {
 /// Expects each Material tab in the bar to keep a full touch target.
 void _expectFullTabs(WidgetTester tester) {
   final bar = find.byType(MessagesNavigationBar).first;
-  for (final label in ['Home', 'Activity', 'Messages', 'Agents']) {
+  for (final label in ['Activity', 'Messages', 'Search']) {
     final tab = find.descendant(
       of: bar,
       matching: find.bySemanticsLabel(label),

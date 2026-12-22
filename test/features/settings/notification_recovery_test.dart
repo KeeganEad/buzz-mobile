@@ -114,6 +114,8 @@ void main() {
       );
       await launch();
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Notifications').first);
+      await tester.pumpAndSettle();
       final container = ProviderScope.containerOf(
         tester.element(find.byType(SettingsPage)),
       );
@@ -166,6 +168,8 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await launch();
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Notifications').first);
+      await tester.pumpAndSettle();
       expectSwitch(on: true);
       expectWarning(shown: false);
       expect(tombstones, [8]);
@@ -198,6 +202,8 @@ void main() {
       // That warning survives a restart, which makes no attempt.
       await tester.pumpWidget(const SizedBox());
       await launch();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Notifications').first);
       await tester.pumpAndSettle();
       expectSwitch(on: true);
       expectWarning(shown: true);
@@ -278,6 +284,8 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Notifications').first);
     await tester.pumpAndSettle();
     expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
     // On a device the active community trails the list by a keychain read.

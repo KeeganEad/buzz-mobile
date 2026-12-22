@@ -2,6 +2,250 @@ part of 'message_content_test.dart';
 
 void stackJourneyTests() {
   testWidgets(
+    'under data saver an iOS stack opens the native gallery on its medium '
+    'copies and zooms into the large one or a saved original',
+    (tester) async {
+      const base = 'https://relay.example';
+      final urls = [
+        for (final hash in ['e5', 'f6', 'a7', 'b8', 'c9'])
+          '$base/media/${hash * 32}.png',
+      ];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const dataSaver = MethodChannel('buzz/data_saver');
+      messenger.setMockMethodCallHandler(dataSaver, (_) async => true);
+      addTearDown(() => messenger.setMockMethodCallHandler(dataSaver, null));
+      const zoom = MethodChannel('buzz/native_photo_zoom');
+      final presented = Completer<Object?>();
+      Map<Object?, Object?>? present;
+      messenger.setMockMethodCallHandler(zoom, (call) {
+        if (call.method != 'present') return Future.value();
+        present = call.arguments as Map<Object?, Object?>;
+        return presented.future;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(zoom, null));
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGNgaPj/H4xhDABS0gn5PEa22gAAAABJRU5ErkJggg==',
+      );
+      final directory = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('stack_data_saver_test'),
+      ))!;
+      addTearDown(
+        () => tester.runAsync(() => directory.delete(recursive: true)),
+      );
+      // The second and fifth originals were saved by an earlier viewing.
+      final disk = (await tester.runAsync(() async {
+        final disk = MediaDiskCache.open(directory);
+        await disk.write(urls[1], png, immutable: true);
+        await disk.write(urls[4], png, immutable: true);
+        return disk;
+      }))!;
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        requests.add(request.url.toString());
+        return http.Response.bytes(png, 200);
+      });
+      await tester.pumpWidget(
+        _testable(
+          MessageContent(
+            bubble: true,
+            content: urls.map((url) => '![photo]($url)').join('\n'),
+            tags: [
+              for (final url in urls)
+                ['imeta', 'url $url', 'm image/png', 'dim 4000x3000'],
+            ],
+          ),
+          disableAnimations: true,
+          overrides: [
+            mediaHttpClientProvider.overrideWithValue(client),
+            mediaDiskCacheProvider.overrideWithValue(disk),
+            mediaGetAuthServiceProvider.overrideWithValue(
+              MediaGetAuthService(baseUrl: base, nsec: null),
+            ),
+          ],
+        ),
+      );
+      Future<void> waitFor(bool Function() done, String what) async {
+        for (var attempt = 0; attempt < 1000; attempt++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          if (done()) return;
+        }
+        fail('Never saw $what');
+      }
+
+      // The second card shows its saved original.
+      await waitFor(() => requests.length == 3, 'the medium copies');
+      await tester.tap(find.byKey(const ValueKey('stack-card:0')));
+      await waitFor(() => present != null, 'the native gallery');
+      expect(present!['loadImagesOnZoom'], isTrue);
+
+      Future<Object?> ask(String method, int index) {
+        final reply = Completer<Object?>();
+        unawaited(
+          messenger.handlePlatformMessage(
+            zoom.name,
+            zoom.codec.encodeMethodCall(
+              MethodCall(method, {
+                'session': present!['session'],
+                'index': index,
+              }),
+            ),
+            (data) => reply.complete(
+              data == null ? null : zoom.codec.decodeEnvelope(data),
+            ),
+          ),
+        );
+        return reply.future;
+      }
+
+      // The gallery asks for the full image once the photo is zoomed.
+      unawaited(ask('image', 0));
+      final large = urls.first.replaceFirst('.png', '.large.webp');
+      await waitFor(() => requests.contains(large), 'the large copy');
+      expect(requests.where(urls.contains), isEmpty);
+
+      Object? saved;
+      unawaited(ask('image', 1).then((value) => saved = value));
+      await waitFor(() => saved != null, 'the saved original');
+      expect(requests.where((url) => url.contains('f6')), isEmpty);
+
+      // The fifth card is off the stack, so only the gallery loads it.
+      unawaited(ask('select', 2));
+      Object? preview;
+      unawaited(ask('preview', 4).then((value) => preview = value));
+      await waitFor(() => preview != null, 'the saved preview');
+      expect(requests.where((url) => url.contains('c9')), isEmpty);
+      presented.complete('closed');
+      await waitFor(() => true, 'the gallery closing');
+      // Closing waits on index work started in fake time, so it needs both
+      // clocks to advance.
+      await tester.pumpWidget(const SizedBox.shrink());
+      var closed = false;
+      unawaited(disk.dispose().whenComplete(() => closed = true));
+      await waitFor(() => closed, 'the disk cache closing');
+      await tester.pump(const Duration(minutes: 5));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'with data saver off an iOS stack zooms into the original, not a saved '
+    'smaller copy',
+    (tester) async {
+      const base = 'https://relay.example';
+      final urls = [
+        for (final hash in ['a1', 'b2']) '$base/media/${hash * 32}.png',
+      ];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const dataSaver = MethodChannel('buzz/data_saver');
+      messenger.setMockMethodCallHandler(dataSaver, (_) async => false);
+      addTearDown(() => messenger.setMockMethodCallHandler(dataSaver, null));
+      const zoom = MethodChannel('buzz/native_photo_zoom');
+      final presented = Completer<Object?>();
+      Map<Object?, Object?>? present;
+      messenger.setMockMethodCallHandler(zoom, (call) {
+        if (call.method != 'present') return Future.value();
+        present = call.arguments as Map<Object?, Object?>;
+        return presented.future;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(zoom, null));
+      final medium = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGNgaPj/H4xhDABS0gn5PEa22gAAAABJRU5ErkJggg==',
+      );
+      final original = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGM4YWT0HxkzkC4AAJa4IrGpWMOAAAAAAElFTkSuQmCC',
+      );
+      final directory = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('stack_original_zoom_test'),
+      ))!;
+      addTearDown(
+        () => tester.runAsync(() => directory.delete(recursive: true)),
+      );
+      // The timeline saved the first photo's medium copy earlier.
+      final disk = (await tester.runAsync(() async {
+        final disk = MediaDiskCache.open(directory);
+        await disk.write(
+          urls[0].replaceFirst('.png', '.medium.webp'),
+          medium,
+          immutable: true,
+        );
+        return disk;
+      }))!;
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        requests.add(request.url.toString());
+        return http.Response.bytes(original, 200);
+      });
+      await tester.pumpWidget(
+        _testable(
+          MessageContent(
+            bubble: true,
+            content: urls.map((url) => '![photo]($url)').join('\n'),
+            tags: [
+              for (final url in urls)
+                ['imeta', 'url $url', 'm image/png', 'dim 4000x3000'],
+            ],
+          ),
+          disableAnimations: true,
+          overrides: [
+            mediaHttpClientProvider.overrideWithValue(client),
+            mediaDiskCacheProvider.overrideWithValue(disk),
+            mediaGetAuthServiceProvider.overrideWithValue(
+              MediaGetAuthService(baseUrl: base, nsec: null),
+            ),
+          ],
+        ),
+      );
+      Future<void> waitFor(bool Function() done, String what) async {
+        for (var attempt = 0; attempt < 1000; attempt++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          if (done()) return;
+        }
+        fail('Never saw $what');
+      }
+
+      await waitFor(() => requests.isNotEmpty, 'the second preview');
+      await tester.tap(find.byKey(const ValueKey('stack-card:0')));
+      await waitFor(() => present != null, 'the native gallery');
+      expect(present!['loadImagesOnZoom'], isFalse);
+
+      Object? image;
+      unawaited(
+        messenger.handlePlatformMessage(
+          zoom.name,
+          zoom.codec.encodeMethodCall(
+            MethodCall('image', {'session': present!['session'], 'index': 0}),
+          ),
+          (data) =>
+              image = data == null ? null : zoom.codec.decodeEnvelope(data),
+        ),
+      );
+      await waitFor(() => image != null, 'the zoomed image');
+      final width = await tester.runAsync(() async {
+        final codec = await ui.instantiateImageCodec(image! as Uint8List);
+        final frame = await codec.getNextFrame();
+        codec.dispose();
+        return frame.image.width;
+      });
+      expect(width, 4, reason: 'the original, not the saved medium copy');
+
+      presented.complete('closed');
+      await waitFor(() => true, 'the gallery closing');
+      await tester.pumpWidget(const SizedBox.shrink());
+      var closed = false;
+      unawaited(disk.dispose().whenComplete(() => closed = true));
+      await waitFor(() => closed, 'the disk cache closing');
+      await tester.pump(const Duration(minutes: 5));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
     'opening a single iOS photo reuses its in-flight and cached preview',
     (tester) async {
       const zoom = MethodChannel('buzz/native_photo_zoom');

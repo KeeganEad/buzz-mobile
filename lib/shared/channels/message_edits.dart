@@ -25,7 +25,7 @@ Map<String, NostrEvent> latestMessageEdits(
     if (event.kind != EventKind.streamMessageEdit) continue;
     if (deletedIds.contains(event.id)) continue;
 
-    final targetId = _firstEditTarget(event.tags);
+    final targetId = editTargetId(event.tags);
     if (targetId == null || deletedIds.contains(targetId)) continue;
     targets ??= {for (final item in events) item.id.toLowerCase(): item};
     final target = targets[targetId];
@@ -52,7 +52,8 @@ final _editHex = RegExp(r'^[0-9a-fA-F]{64}$');
 bool _isEditHex(String? value) =>
     value != null && value.length == 64 && _editHex.hasMatch(value);
 
-String? _firstEditTarget(List<List<String>> tags) {
+/// The message an edit with [tags] changes, as a lowercase id.
+String? editTargetId(List<List<String>> tags) {
   for (final tag in tags) {
     if (tag.length >= 2 && tag[0] == 'e' && _isEditHex(tag[1])) {
       return tag[1].toLowerCase();
@@ -119,7 +120,7 @@ EditAuthorityNeeds editAuthorityNeeds(List<NostrEvent> events) {
   var relayKey = false;
   for (final edit in events) {
     if (edit.kind != EventKind.streamMessageEdit) continue;
-    final targetId = _firstEditTarget(edit.tags);
+    final targetId = editTargetId(edit.tags);
     if (targetId == null) continue;
     targets ??= {for (final event in events) event.id.toLowerCase(): event};
     final target = targets[targetId];

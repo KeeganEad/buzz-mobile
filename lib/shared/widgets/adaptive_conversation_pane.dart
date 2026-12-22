@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -14,12 +16,18 @@ import 'app_route_observer.dart';
 import 'bottom_up_page_route.dart';
 import 'covered_route_keyboard_insets.dart';
 import 'ios_navigation_metrics.dart';
+import 'profile_workspace.dart';
 import 'duo_workspace_scaffold.dart';
+import 'reduce_motion.dart';
 
+import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 
 part 'adaptive_conversation_pane/bottom_controls_clearance.dart';
 part 'adaptive_conversation_pane/centered_conversation.dart';
+part 'adaptive_conversation_pane/detail_cover_observer.dart';
+part 'adaptive_conversation_pane/duo_conversation_prompt.dart';
+part 'adaptive_conversation_pane/duo_workspace_split.dart';
 
 /// Duo uses the phone navigation model in portrait, even on its large display.
 /// Callers inside a pane supply the full window size.
@@ -30,12 +38,9 @@ bool usesConversationPanes(
 }) {
   final size = windowSize ?? MediaQuery.sizeOf(context);
   final rail = strip ?? FoldGeometry.of(context).strip;
-  // The portrait Duo status cluster becomes a tall top inset, not a side
-  // strip. Keep that phone layout compact without excluding ordinary iPads.
-  final phoneStatusCluster = MediaQuery.viewPaddingOf(context).top > 50;
   if (defaultTargetPlatform == TargetPlatform.iOS &&
       size.height >= size.width &&
-      (rail != null || phoneStatusCluster || size.shortestSide < 600)) {
+      (rail != null || usesPhoneHomeToolbar(context, windowSize: size))) {
     return false;
   }
   final bookDivision = bookDivisionOf(context);
@@ -53,7 +58,9 @@ Rect? bookDivisionOf(BuildContext context) {
   final division = geometry.division;
   if (division != null &&
       division.axis == Axis.vertical &&
-      division.isHalfOpened) {
+      (division.isHalfOpened ||
+          (defaultTargetPlatform == TargetPlatform.android &&
+              division.bounds.width > 0))) {
     return division.bounds;
   }
   final native = IosNavigationMetrics.of(context);
@@ -81,6 +88,8 @@ double splitListContentWidth(
   double width, {
   double? preferred,
 }) {
+  final shared = DuoWorkspaceSplit.of(context);
+  if (shared != null) return shared.divider - (shared.book?.width ?? 0) / 2;
   final book = bookDivisionOf(context);
   return _splitListWidth(width, book, 0, preferred, null) -
       (book?.width ?? 0) / 2;
@@ -149,7 +158,16 @@ const voiceNoteHeldNotice = 'Finish or discard your voice note first';
 /// covered, so they don't count. [navigator] defaults to the one above
 /// [context].
 bool mayCoverConversation(BuildContext context, {NavigatorState? navigator}) {
-  if (!_losesWorkWhenHidden(navigator ?? Navigator.of(context))) return true;
+  final stack = navigator ?? Navigator.of(context);
+  // A root presentation also covers recordings in nested detail panes.
+  final covered = _coverGuards.entries.any((entry) {
+    final owner = entry.key.navigator;
+    if (owner == null || !owner.mounted) return false;
+    return (owner == stack ||
+            Navigator.of(owner.context, rootNavigator: true) == stack) &&
+        entry.value.any((guard) => guard());
+  });
+  if (!covered) return true;
   ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
     const SnackBar(content: Text(voiceNoteHeldNotice)),
     kind: ToastKind.error,
@@ -170,52 +188,6 @@ bool _losesWorkWhenHidden(NavigatorState navigator) => _coverGuards.entries.any(
       entry.key.navigator == navigator && entry.value.any((guard) => guard()),
 );
 
-/// Tracks whether a sheet, viewer or other page covers the conversation, so
-/// controls drawn over the pane, like a phone tab bar, can step aside.
-class _DetailCoverObserver extends NavigatorObserver {
-  ValueNotifier<bool>? covered;
-  final _routes = <Route<dynamic>>[];
-
-  static bool _covers(Route<dynamic> route) =>
-      route.settings is! Page && route is! ConversationPageRoute;
-
-  void _sync() => covered?.value = _routes.isNotEmpty && _covers(_routes.last);
-
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    _routes.add(route);
-    _sync();
-  }
-
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    _routes.remove(route);
-    // Controls return once a closing sheet has left, not over it.
-    if (route is TransitionRoute) {
-      unawaited(route.completed.then((_) => _sync()));
-    } else {
-      _sync();
-    }
-  }
-
-  @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    _routes.remove(route);
-    _sync();
-  }
-
-  @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
-    final index = oldRoute == null ? -1 : _routes.indexOf(oldRoute);
-    if (newRoute != null) {
-      index < 0 ? _routes.add(newRoute) : _routes[index] = newRoute;
-    } else if (index >= 0) {
-      _routes.removeAt(index);
-    }
-    _sync();
-  }
-}
-
 /// Selection belongs to the workspace, rather than to a particular display pose.
 class ConversationPaneController extends ChangeNotifier {
   final _nativeHeaderKey = GlobalKey();
@@ -229,6 +201,9 @@ class ConversationPaneController extends ChangeNotifier {
 
   /// Whether a sheet, viewer or other page covers the conversation.
   final detailCovered = ValueNotifier(false);
+  final _railRoute = ValueNotifier<ConversationPageRoute<dynamic>?>(null);
+  ValueListenable<ConversationPageRoute<dynamic>?> get railRoute => _railRoute;
+  final _pushed = ValueNotifier(false);
 
   /// Keeps the last conversation identifiable when a compact detail closes.
   String? lastOpenedId;
@@ -284,14 +259,14 @@ class ConversationPaneController extends ChangeNotifier {
   /// hosts it and its conversation is in use.
   NavigatorState? get detailNavigator => _detail;
 
-  void open(
+  bool open(
     String id,
     WidgetBuilder builder, {
     bool animate = true,
     bool reopen = false,
   }) {
-    if (onOpen?.call(id, reopen) == false) return;
-    if (id == selectedId && !reopen) return;
+    if (onOpen?.call(id, reopen) == false) return false;
+    if (id == selectedId && !reopen) return true;
     // Keyed by controller too: two panes' first opens of a chat must differ.
     _selectionKey = ValueKey((this, id, ++_request));
     selectedId = id;
@@ -299,6 +274,7 @@ class ConversationPaneController extends ChangeNotifier {
     detailBuilder = builder;
     animateSelection = animate;
     notifyListeners();
+    return true;
   }
 
   /// Reveals the selected conversation for an explicit open that keeps it.
@@ -328,6 +304,8 @@ class ConversationPaneController extends ChangeNotifier {
   @override
   void dispose() {
     detailCovered.dispose();
+    _railRoute.dispose();
+    _pushed.dispose();
     super.dispose();
   }
 }
@@ -344,6 +322,12 @@ class ConversationPaneScope
          child: _ConversationPaneActive(active: active, child: child),
        );
 
+  /// Whether a compact detail is covering its list. A selection alone doesn't
+  /// imply a cover: another workspace can be using the same controller.
+  static bool listCoveredOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_ListCovered>()?.covered ??
+      false;
+
   /// Only the selected page owns the pane's implicit root navigation.
   /// Imperatively pushed pages retain ordinary Back navigation.
   static bool isBaseRouteOf(BuildContext context) {
@@ -357,7 +341,10 @@ class ConversationPaneScope
   /// Whether a header on this page offers Back. The selected page of a split
   /// view is the pane's content, so Back there would only empty it.
   static bool showsBackOf(BuildContext context) =>
-      !isBaseRouteOf(context) || !_isWide(context);
+      (!isBaseRouteOf(context) || !_isWide(context)) &&
+      !(ModalRoute.of(context) is ConversationPageRoute &&
+          maybeOf(context) != null &&
+          ConversationRailBackScope.enabledOf(context));
 
   /// Keeps the native header surface alive across immediate sidebar selections.
   /// Conversation state still belongs to its separately keyed route.
@@ -378,8 +365,7 @@ class ConversationPaneScope
 
   static bool _isWide(BuildContext context) => usesConversationPanes(
     context,
-    windowSize:
-        View.of(context).physicalSize / View.of(context).devicePixelRatio,
+    windowSize: ProfileWorkspace.windowSizeOf(context),
   );
 
   /// Depends only on [active], which flips whenever a route covers the pane,
@@ -433,13 +419,13 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     required this.list,
     this.active = true,
     this.strip,
-    this.emptyLabel = 'Select a conversation',
-    this.emptyContent,
+    this.emptyLabel,
     this.listWidthFraction,
     this.preferredListWidth,
     this.persistentSelection = false,
     this.requireFoldForSplit = false,
     this.expandList = false,
+    this.showPlaceholder = false,
     this.listToolbarSlots = 0,
     this.pauseCoveredList = true,
     this.detailBottomClearance = 0,
@@ -449,6 +435,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
   final bool persistentSelection;
   final bool requireFoldForSplit;
   final bool expandList;
+
+  /// Keep the selected route mounted but inactive when the other list
+  /// sharing this split view has no selection of its own.
+  final bool showPlaceholder;
 
   /// Rail slots reserved for workspace controls that stay active in wide mode.
   final int listToolbarSlots;
@@ -466,8 +456,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
 
   /// Preferred sidebar width, capped at half the usable area for narrow windows.
   final double? preferredListWidth;
-  final String emptyLabel;
-  final Widget? emptyContent;
+
+  /// Non-conversation destinations supply their own prompt.
+  final String? emptyLabel;
   final FoldStrip? strip;
   final ConversationPaneController controller;
   final Widget list;
@@ -475,23 +466,48 @@ class AdaptiveConversationPane extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final routeObserver = useMemoized(appRouteObserver.createNestedObserver);
+    // The detail stack belongs to its controller. A normal pop keeps the
+    // old chat mounted during its reverse animation.
+    final stackKeys = [controller];
+    final lastDetailSize = useRef<Size?>(null);
+    // Compact detail routes still mounted. A pop clears the selection as it
+    // starts, so the detail stays onstage until its reverse transition ends.
+    // Not disposed with the pane: a detail unmounting with the pane reports
+    // after the frame, once the pane is gone.
+    final mountedDetails = useMemoized(() => ValueNotifier(0), stackKeys);
+    final routeObserver = useMemoized(
+      appRouteObserver.createNestedObserver,
+      stackKeys,
+    );
     final screenObserver = useMemoized(
       ref.read(diagnosticScreenTrailProvider).observer,
+      stackKeys,
     );
     // Lives with the navigator and reports to the current controller.
-    final coverObserver = useMemoized(_DetailCoverObserver.new)
-      ..covered = controller.detailCovered;
+    final coverObserver = useMemoized(_DetailCoverObserver.new, stackKeys)
+      ..covered = controller.detailCovered
+      ..railRoute = controller._railRoute
+      ..pushed = controller._pushed;
+    useEffect(
+      () => () {
+        coverObserver.covered = null;
+        coverObserver.railRoute = null;
+        coverObserver.pushed = null;
+      },
+      [coverObserver],
+    );
     useEffect(() => screenObserver.dispose, [screenObserver]);
-    final navigator = useMemoized(() => GlobalKey<NavigatorState>());
+    final navigator = useMemoized(() => GlobalKey<NavigatorState>(), stackKeys);
     final ownerRoute = ModalRoute.of(context);
     useEffect(() {
       final panes = ownerRoute == null
           ? null
           : (_routePanes[ownerRoute] ??= {});
       panes?.add(controller);
+      return () => panes?.remove(controller);
+    }, [ownerRoute, controller]);
+    useEffect(() {
       return () {
-        panes?.remove(controller);
         if (controller._navigator == navigator) {
           controller
             .._navigator = null
@@ -499,15 +515,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             .._compactSelection = false;
         }
       };
-    }, [ownerRoute, controller]);
+    }, [controller, navigator]);
     // The compact detail route that fully covers the list. While a detail
     // pushes, pops or follows a back swipe, the list stays painted beneath it.
-    final coveringDetail = useValueNotifier<Route<Object?>?>(null);
-    // Compact detail routes still mounted. A pop clears the selection as it
-    // starts, so the detail stays onstage until its reverse transition ends.
-    // Not disposed with the pane: a detail unmounting with the pane reports
-    // after the frame, once the pane is gone.
-    final mountedDetails = useMemoized(() => ValueNotifier(0));
+    final coveringDetail = useValueNotifier<Route<Object?>?>(null, stackKeys);
     return ConversationPaneScope(
       controller: controller,
       active: active && (ModalRoute.isCurrentOf(context) ?? true),
@@ -526,9 +537,17 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             final wide =
                 (!requireFoldForSplit || strip != null) &&
                 usesConversationPanes(context, strip: strip);
-            final book = wide ? bookDivisionOf(context) : null;
+            final workspace =
+                wide &&
+                    listWidthFraction == null &&
+                    (strip == null || preferredListWidth != null)
+                ? DuoWorkspaceSplit.of(context)
+                : null;
+            final book =
+                workspace?.book ?? (wide ? bookDivisionOf(context) : null);
             final selected = controller.selectedId;
-            final detailActive = active && !expandList;
+            final placeholder = wide && showPlaceholder && selected != null;
+            final detailActive = active && !expandList && !placeholder;
             final detailShown =
                 detailActive && (ModalRoute.isCurrentOf(context) ?? true);
             final popsWithList = detailActive && wide && persistentSelection;
@@ -538,7 +557,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
               .._compactSelection = !wide && selected != null;
             // Pane surfaces meet at the fold so their header backdrops remain
             // continuous. Content insets below keep controls out of its bounds.
-            final listWidth = wide
+            final listWidth = workspace != null
+                ? workspace.divider - leftInset
+                : wide
                 ? _splitListWidth(
                     contentWidth,
                     book,
@@ -547,18 +568,56 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                     listWidthFraction,
                   )
                 : constraints.maxWidth;
-            final detailLeft =
-                book?.center.dx ?? (wide ? listWidth + leftInset + 1 : 0.0);
+            final detailLeft = wide
+                ? listWidth + leftInset + (book == null ? 1 : 0)
+                : 0.0;
+            final detailInsets = EdgeInsets.only(
+              left: wide ? (book?.width ?? 0) / 2 : leftInset,
+              right: rightInset,
+            );
+            Widget emptyDetail() => Material(
+              color: context.colors.surface,
+              child: Center(
+                child:
+                    (strip != null ||
+                            workspace != null ||
+                            (wide &&
+                                defaultTargetPlatform == TargetPlatform.iOS)) &&
+                        emptyLabel == null
+                    ? Padding(
+                        padding: detailInsets,
+                        child: const _DuoConversationPrompt(),
+                      )
+                    : Text(
+                        emptyLabel ?? _conversationPrompt,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+              ),
+            );
             return TweenAnimationBuilder<Offset>(
               tween: Tween(end: Offset(listWidth, detailLeft)),
-              duration: wide && !MediaQuery.disableAnimationsOf(context)
+              duration: workspace == null && wide && !reduceMotionOf(context)
                   ? const Duration(milliseconds: 240)
                   : Duration.zero,
               curve: Curves.easeInOutCubic,
               builder: (context, geometry, _) {
                 final listWidth = geometry.dx;
                 final detailLeft = geometry.dy;
-                final detailWidth = constraints.maxWidth - detailLeft;
+                // A different tab owns the divider while this navigator is
+                // offstage. Keep its constraints and MediaQuery in sync.
+                final freeze = expandList && workspace != null;
+                final detailSize = freeze && lastDetailSize.value != null
+                    ? lastDetailSize.value!
+                    : Size(
+                        constraints.maxWidth - detailLeft,
+                        constraints.maxHeight,
+                      );
+                lastDetailSize.value = detailSize;
+                final detailWidth = detailSize.width;
                 return Stack(
                   fit: StackFit.expand,
                   children: [
@@ -619,13 +678,14 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                     Positioned(
                       left: detailLeft,
                       top: 0,
-                      bottom: 0,
+                      height: detailSize.height,
                       width: detailWidth,
                       child: ValueListenableBuilder<int>(
                         valueListenable: mountedDetails,
                         builder: (context, mounted, detail) {
                           final shown =
                               !expandList &&
+                              !placeholder &&
                               (wide || selected != null || mounted > 0);
                           return Offstage(
                             offstage: !shown,
@@ -633,9 +693,8 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                           );
                         },
                         child: MediaQueryOverride(
-                          transform: (media) => media.copyWith(
-                            size: Size(detailWidth, constraints.maxHeight),
-                          ),
+                          transform: (media) =>
+                              media.copyWith(size: detailSize),
                           // A conversation hidden behind Home must not read
                           // what arrives while the user is elsewhere.
                           child: _ConversationPaneActive(
@@ -644,10 +703,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                             child: DuoToolbarScope(
                               strip: strip,
                               leadingSlots: wide ? listToolbarSlots : 0,
-                              contentInsets: EdgeInsets.only(
-                                left: wide ? (book?.width ?? 0) / 2 : leftInset,
-                                right: rightInset,
-                              ),
+                              contentInsets: detailInsets,
                               active: detailShown && selected != null,
                               child: Semantics(
                                 container: true,
@@ -667,9 +723,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                   },
                                   child: ExcludeFocus(
                                     excluding:
-                                        expandList ||
-                                        selected == null ||
-                                        !active,
+                                        !detailActive || selected == null,
                                     child: _BottomControlsClearance(
                                       clearance: detailBottomClearance,
                                       child: NavigatorPopHandler<Object?>(
@@ -685,7 +739,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                         },
                                         child: Navigator(
                                           requestFocus:
-                                              !expandList && selected != null,
+                                              !expandList &&
+                                              !placeholder &&
+                                              selected != null,
                                           key: navigator,
                                           observers: [
                                             routeObserver,
@@ -696,7 +752,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                             if (!(wide &&
                                                 persistentSelection &&
                                                 selected != null))
-                                              MaterialPage<void>(
+                                              _ConversationPlaceholderPage(
                                                 key: const ValueKey(
                                                   'conversation-placeholder',
                                                 ),
@@ -705,32 +761,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                                 // detail pushes or pops.
                                                 child: !wide
                                                     ? const SizedBox.shrink()
-                                                    : Material(
-                                                        color: context
-                                                            .colors
-                                                            .surface,
-                                                        child: Center(
-                                                          child:
-                                                              emptyContent ??
-                                                              Text(
-                                                                emptyLabel,
-                                                                textAlign:
-                                                                    TextAlign
-                                                                        .center,
-                                                                style: Theme.of(context)
-                                                                    .textTheme
-                                                                    .bodyLarge
-                                                                    ?.copyWith(
-                                                                      color: Theme.of(
-                                                                        context,
-                                                                      ).colorScheme.onSurfaceVariant,
-                                                                      decoration:
-                                                                          TextDecoration
-                                                                              .none,
-                                                                    ),
-                                                              ),
-                                                        ),
-                                                      ),
+                                                    : emptyDetail(),
                                               ),
                                             if (selected != null)
                                               _ConversationDetailPage(
@@ -738,6 +769,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                                 animate:
                                                     !wide &&
                                                     controller.animateSelection,
+                                                backGestures: detailShown,
                                                 child: _CoveringDetail(
                                                   covering: coveringDetail,
                                                   mounted: mountedDetails,
@@ -763,6 +795,14 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                         ),
                       ),
                     ),
+                    if (placeholder && !expandList)
+                      Positioned(
+                        left: detailLeft,
+                        top: 0,
+                        bottom: 0,
+                        width: detailWidth,
+                        child: emptyDetail(),
+                      ),
                     if (wide && !expandList)
                       Positioned(
                         left: listWidth + leftInset,
@@ -841,10 +881,7 @@ class PauseWhenCovered extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TickerMode(
-    enabled:
-        !enabled ||
-        context.dependOnInheritedWidgetOfExactType<_ListCovered>()?.covered !=
-            true,
+    enabled: !enabled || !ConversationPaneScope.listCoveredOf(context),
     child: child,
   );
 }
@@ -917,7 +954,19 @@ class _CoveringDetail extends HookWidget {
         }
       }
 
-      void syncStatus(AnimationStatus _) => sync();
+      void syncStatus(AnimationStatus _) {
+        // An immediate pane pop can notify while Navigator builds. Its
+        // covering listener is an ancestor, so update after that frame.
+        final binding = WidgetsBinding.instance;
+        if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+          binding.addPostFrameCallback((_) {
+            if (context.mounted) sync();
+          });
+        } else {
+          sync();
+        }
+      }
+
       route.animation?.addStatusListener(syncStatus);
       navigator.userGestureInProgressNotifier.addListener(sync);
       // An immediate route can settle before these listeners attach.
@@ -929,8 +978,36 @@ class _CoveringDetail extends HookWidget {
         navigator.userGestureInProgressNotifier.removeListener(sync);
       };
     }, [route, navigator]);
-    return builder(context);
+    // Page updates during divider drags should only rebuild the chat when
+    // its own dependencies (such as the visible pane size) change.
+    return useMemoized(() => Builder(builder: builder), [builder]);
   }
+}
+
+/// A stable route below the conversation. Its own Material fills the wide
+/// pane. A transparent route lets Android paint the compact list underneath.
+class _ConversationPlaceholderPage extends MaterialPage<void> {
+  const _ConversationPlaceholderPage({required super.child, super.key});
+
+  @override
+  Route<void> createRoute(BuildContext context) =>
+      _ConversationPlaceholderRoute(this);
+}
+
+class _ConversationPlaceholderRoute extends PageRoute<void>
+    with MaterialRouteTransitionMixin<void> {
+  _ConversationPlaceholderRoute(_ConversationPlaceholderPage page)
+    : super(settings: page);
+
+  @override
+  bool get opaque => false;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  Widget buildContent(BuildContext context) =>
+      (settings as _ConversationPlaceholderPage).child;
 }
 
 /// Keeps the route identity stable across layout changes. Sidebar selections
@@ -938,11 +1015,17 @@ class _CoveringDetail extends HookWidget {
 class _ConversationDetailPage extends MaterialPage<void> {
   const _ConversationDetailPage({
     required this.animate,
+    required this.backGestures,
     required super.child,
     super.key,
   });
 
   final bool animate;
+
+  /// False while another route covers the pane's own route. The chat is still
+  /// current in the pane's navigator then, and would otherwise claim a Back
+  /// gesture meant for the page on top.
+  final bool backGestures;
 
   @override
   Route<void> createRoute(BuildContext context) =>
@@ -958,6 +1041,9 @@ class _ConversationDetailRoute extends MaterialPageRoute<void> {
   @override
   Widget buildContent(BuildContext context) =>
       _ClearsBottomControls(child: _page.child);
+
+  @override
+  bool get popGestureEnabled => _page.backGestures && super.popGestureEnabled;
 
   @override
   Duration get transitionDuration =>
@@ -1054,7 +1140,7 @@ Future<void> openConversationPane(
 class AdaptiveConversationDestination extends HookConsumerWidget {
   const AdaptiveConversationDestination({
     required this.child,
-    this.emptyLabel = 'Select a conversation',
+    this.emptyLabel,
     this.listWidthFraction,
     this.controller,
     this.persistentSelection = false,
@@ -1079,7 +1165,7 @@ class AdaptiveConversationDestination extends HookConsumerWidget {
   /// Preferred sidebar width, capped to preserve room for its detail pane.
   final double? preferredListWidth;
   final double? listWidthFraction;
-  final String emptyLabel;
+  final String? emptyLabel;
   final Widget child;
 
   @override

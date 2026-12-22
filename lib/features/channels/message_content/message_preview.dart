@@ -20,6 +20,9 @@ class MessagePreview extends HookConsumerWidget {
   /// Draws links as links that open their target, as in the thread view.
   final bool openLinks;
 
+  /// Compact lists can keep resolved mentions and channels inline.
+  final bool plainReferences;
+
   /// Opens a channel link; without it, the deep-link dispatcher does.
   final void Function(String channelId)? onChannelTap;
 
@@ -34,6 +37,7 @@ class MessagePreview extends HookConsumerWidget {
     this.baseStyle,
     this.textAlign,
     this.openLinks = false,
+    this.plainReferences = false,
     this.onChannelTap,
   });
 
@@ -167,6 +171,12 @@ class MessagePreview extends HookConsumerWidget {
                   )),
                 ),
               ),
+              PreviewMention(:final label, :final semanticsLabel)
+                  when plainReferences =>
+                TextSpan(text: '@$label', semanticsLabel: '@$semanticsLabel'),
+              PreviewChannel(:final name) when plainReferences => TextSpan(
+                text: '#$name',
+              ),
               PreviewMention(
                 :final pubkey,
                 :final label,
@@ -298,18 +308,19 @@ TextStyle? _emphasisStyle(PreviewEmphasis? emphasis) => switch (emphasis) {
 };
 
 /// Opens [link] as the thread view does: channels through [onChannelTap],
-/// message and invite links through the dispatcher, and web links outside.
+/// conversation links in place, invites through the dispatcher.
 Future<void> _openLink(
   WidgetRef ref,
   PreviewLink link,
   void Function(String channelId)? onChannelTap,
 ) async {
-  final uri = Uri.parse(link.url);
+  final uri = _navigationUri(ref, Uri.parse(link.url));
   if (uri.scheme == 'buzz') {
-    if (parseBuzzDeepLink(uri) case ChannelDeepLink(
-      :final channelId,
-    ) when onChannelTap != null) {
-      onChannelTap(channelId);
+    final target = parseBuzzDeepLink(uri);
+    if (target is ChannelDeepLink && onChannelTap != null) {
+      onChannelTap(target.channelId);
+    } else if (target is ChannelDeepLink || target is MessageDeepLink) {
+      await ref.read(conversationLinkOpenerProvider)(ref.context, ref, target!);
     } else {
       ref.read(pendingDeepLinkProvider.notifier).open(uri);
     }

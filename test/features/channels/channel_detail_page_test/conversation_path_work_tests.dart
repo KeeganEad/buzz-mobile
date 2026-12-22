@@ -379,6 +379,47 @@ void _conversationPathWorkTests() {
       expect(relay.history, isEmpty);
     });
 
+    testWidgets(
+      'an unlisted search result protects a recording in the detail pane',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final pane = ConversationPaneController();
+        addTearDown(pane.dispose);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            users: users,
+            extraOverrides: overrides(),
+            navigatorObservers: [appRouteObserver],
+            home: AdaptiveConversationPane(
+              controller: pane,
+              list: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => resolveChannelToOpen(
+                    context,
+                    _ChannelMetadataRelaySession.unlistedId,
+                  ),
+                  child: const Text('Search result'),
+                ),
+              ),
+            ),
+          ),
+        );
+        pane.open(
+          _testChannel.id,
+          (_) => ChannelDetailPage(channel: _testChannel),
+        );
+        await tester.pumpAndSettle();
+        await _startRecording(tester);
+        await tester.tap(find.text('Search result'));
+        await tester.pumpAndSettle();
+        expect(find.text(voiceNoteHeldNotice), findsOneWidget);
+        expect(recording, findsOneWidget);
+      },
+    );
+
     testWidgets('a channel link in a chat that is recording keeps the '
         'recording, and otherwise opens', (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -391,7 +432,8 @@ void _conversationPathWorkTests() {
             _textMsg(
               id: 'msg1',
               pubkey: 'alice',
-              content: 'Take this to #random',
+              content:
+                  'Take this to #random or [Garden](buzz://channel/${_ChannelMetadataRelaySession.unlistedId})',
               createdAt: 1000,
             ),
           ],
@@ -401,13 +443,18 @@ void _conversationPathWorkTests() {
             _channel(id: 'random-channel', name: 'random'),
           ],
           extraOverrides: overrides(),
-          navigatorObservers: [observer],
+          navigatorObservers: [appRouteObserver, observer],
         ),
       );
       await tester.pumpAndSettle();
       await _startRecording(tester);
       final pushes = observer.pushCount;
 
+      await tester.tapAt(linkCenter(tester, 'Garden'));
+      await tester.pumpAndSettle();
+      expect(recording, findsOneWidget);
+      expect(observer.pushCount, pushes);
+      await tester.pump(const Duration(seconds: 10));
       await tester.tap(find.text('random'));
       await tester.pumpAndSettle();
 
@@ -650,14 +697,13 @@ void _conversationPathWorkTests() {
 }
 
 Future<void> _chooseTypeInActivity(WidgetTester tester, String label) async {
-  await tester.tap(find.byKey(const ValueKey('activity-type-menu')));
+  await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
   await tester.pumpAndSettle();
-  await tester.tap(
-    find.descendant(
-      of: find.byKey(const ValueKey('activity-type-popover')),
-      matching: find.text(label),
-    ),
-  );
+  final choice = find.byKey(ValueKey('activity-choice-$label'));
+  await tester.ensureVisible(choice);
+  await tester.tap(choice);
+  await tester.pumpAndSettle();
+  await tester.tap(find.byTooltip('Apply filters'));
   await tester.pumpAndSettle();
 }
 

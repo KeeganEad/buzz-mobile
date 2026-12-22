@@ -5,7 +5,6 @@ import '../../shared/identity_names/identity_names_provider.dart';
 import '../channels/channel_messages_provider.dart';
 import '../channels/timeline_message.dart';
 import '../../shared/relay/channel_window.dart';
-import '../../shared/channels/message_aux.dart';
 import '../../shared/channels/thread_events.dart';
 import '../../shared/read_state/read_state_format.dart';
 
@@ -20,6 +19,7 @@ import '../../shared/relay/relay.dart';
 import '../activity/activity_provider.dart';
 import '../../shared/activity/feed_item.dart';
 import '../activity/inbox_item.dart';
+import '../channels/unread_badge/unread_badge_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 import '../activity/inbox_read_state.dart';
 import '../channels/channel.dart';
@@ -28,7 +28,10 @@ import '../../shared/relay/thread_reference.dart';
 import '../channels/channels_provider.dart';
 import '../channels/unread_badge/observed_unread_event.dart';
 
+import '../../shared/auth/auth.dart';
+
 part 'catch_up_snapshot.dart';
+part 'attention.dart';
 
 /// One recap and the message read markers it covers.
 typedef CatchUpEntry = ({
@@ -51,6 +54,41 @@ typedef CatchUpEntry = ({
   Map<String, int> marks,
   Set<String> mentionIds,
 });
+
+/// A message whose reactions can appear in a Home recap.
+typedef CatchUpReactionTarget = ({String channelId, String messageId});
+
+// Cards built in one frame share a relay read. Providers for individual IDs
+// retain their results while mounted when another card gains a message.
+class _HomeHistoryBatch {
+  _HomeHistoryBatch(this.fetch);
+  final Future<List<NostrEvent>> Function(List<String>) fetch;
+  final _pending = <String, Completer<List<NostrEvent>>>{};
+
+  Future<List<NostrEvent>> read(String id) {
+    if (_pending.isEmpty) scheduleMicrotask(_flush);
+    return _pending.putIfAbsent(id, Completer<List<NostrEvent>>.new).future;
+  }
+
+  Future<void> _flush() async {
+    final pending = Map.of(_pending);
+    _pending.clear();
+    final ids = pending.keys.toList();
+    for (var i = 0; i < ids.length; i += 32) {
+      final batch = ids.skip(i).take(32).toList();
+      try {
+        final events = await fetch(batch);
+        for (final id in batch) {
+          pending[id]!.complete(events);
+        }
+      } catch (error, stack) {
+        for (final id in batch) {
+          pending[id]!.completeError(error, stack);
+        }
+      }
+    }
+  }
+}
 
 final homeThreadSummaryProvider = FutureProvider.autoDispose
     .family<
@@ -119,6 +157,164 @@ String? _precedingEventId(String id) {
   return (value - BigInt.one).toRadixString(16).padLeft(64, '0');
 }
 
+final _auxBatchProvider = Provider.autoDispose
+    .family<_HomeHistoryBatch, String>((ref, channelId) {
+      final session = ref.watch(relaySessionProvider.notifier);
+      return _HomeHistoryBatch(
+        (ids) =>
+            readChannelMessageAux(session, channelId, ids, includeEdits: true),
+      );
+    });
+
+final catchUpReactionHistoryProvider = FutureProvider.autoDispose
+    .family<List<NostrEvent>, CatchUpReactionTarget>((ref, target) async {
+      ref.watch(relayConfigProvider);
+      ref.watch(myPubkeyProvider);
+      if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
+        ref.watch(
+          relaySessionProvider.select(
+            (s) => s.status == SessionStatus.connected,
+          ),
+        );
+        return const [];
+      }
+      final index = ref.watch(_homeAuxIndexProvider);
+      final snapshotScope = ref.read(homeFeedSnapshotScopeProvider);
+      final keep = ref.keepAlive();
+      index.reading++;
+      try {
+        final batch = await ref
+            .watch(_auxBatchProvider(target.channelId))
+            .read(target.messageId);
+        final targeted = {
+          for (final event in batch)
+            if ((event.kind == EventKind.reaction ||
+                    event.kind == EventKind.streamMessageEdit) &&
+                event.tags.any(
+                  (t) =>
+                      t.length >= 2 &&
+                      t.first == 'e' &&
+                      t[1] == target.messageId,
+                ))
+              event.id: event,
+        };
+        for (final id in targeted.keys) {
+          index.auxTargets[id] = target;
+        }
+        if (snapshotScope != null &&
+            ref.mounted &&
+            ref.read(homeFeedSnapshotScopeProvider) == snapshotScope &&
+            targeted.values.any(
+              (event) => event.kind == EventKind.streamMessageEdit,
+            )) {
+          pruneHomeFeedTargets(ref, {target.messageId});
+        }
+        return [
+          ...targeted.values,
+          for (final event in [...batch, ...index.pendingDeletes.values])
+            if ((event.kind == EventKind.deletion ||
+                    event.kind == EventKind.nip29DeleteEvent) &&
+                (event.channelId == null ||
+                    event.channelId == target.channelId) &&
+                event.tags.any(
+                  (t) =>
+                      t.length >= 2 &&
+                      t.first == 'e' &&
+                      targeted.containsKey(t[1]),
+                ))
+              event,
+        ];
+      } catch (_) {
+        keep.close();
+        rethrow;
+      } finally {
+        if (--index.reading == 0) index.pendingDeletes.clear();
+      }
+    });
+
+typedef HomeAuxObserver = void Function() Function(void Function(NostrEvent));
+final homeAuxObserverProvider = Provider<HomeAuxObserver>(
+  (ref) => ref.watch(relaySessionProvider.notifier).addLiveEventObserver,
+);
+
+/// One observer routes live changes only to messages requested in this session.
+class _HomeAuxIndex {
+  final messages = <String, CatchUpReactionTarget>{};
+  final auxTargets = <String, CatchUpReactionTarget>{};
+  final updates = <CatchUpReactionTarget, void Function(NostrEvent)>{};
+
+  // A delete can arrive after a history request starts but before its
+  // reaction IDs are indexed. Keep these only until the reads complete.
+  final pendingDeletes = <String, NostrEvent>{};
+  int reading = 0;
+
+  void observe(NostrEvent event) {
+    final deletion =
+        event.kind == EventKind.deletion ||
+        event.kind == EventKind.nip29DeleteEvent;
+    if (!deletion &&
+        event.kind != EventKind.reaction &&
+        event.kind != EventKind.streamMessageEdit) {
+      return;
+    }
+    if (deletion && reading > 0) pendingDeletes[event.id] = event;
+    final targets = <CatchUpReactionTarget>{};
+    for (final tag in event.tags) {
+      if (tag.length < 2 || tag.first != 'e') continue;
+      final target = messages[tag[1]] ?? auxTargets[tag[1]];
+      if (target == null ||
+          (event.channelId != null && target.channelId != event.channelId)) {
+        continue;
+      }
+      targets.add(target);
+      if (!deletion) auxTargets[event.id] = target;
+    }
+    for (final target in targets) {
+      updates[target]?.call(event);
+    }
+  }
+}
+
+final _homeAuxIndexProvider = Provider((ref) {
+  ref.watch(relayConfigProvider);
+  ref.watch(myPubkeyProvider);
+  final index = _HomeAuxIndex();
+  ref.onDispose(ref.watch(homeAuxObserverProvider)(index.observe));
+  return index;
+});
+
+class _MessageLiveAux extends Notifier<Map<String, NostrEvent>> {
+  _MessageLiveAux(this.target);
+  final CatchUpReactionTarget target;
+
+  @override
+  Map<String, NostrEvent> build() {
+    final index = ref.watch(_homeAuxIndexProvider);
+    index.messages[target.messageId] = target;
+    index.updates[target] = (event) {
+      if (!state.containsKey(event.id)) state = {...state, event.id: event};
+    };
+    ref.onDispose(() => index.updates.remove(target));
+    return const {};
+  }
+}
+
+final _messageLiveAuxProvider =
+    NotifierProvider.family<
+      _MessageLiveAux,
+      Map<String, NostrEvent>,
+      CatchUpReactionTarget
+    >(_MessageLiveAux.new);
+
+final catchUpMessageAuxProvider = Provider.autoDispose
+    .family<List<NostrEvent>, CatchUpReactionTarget>((ref, target) {
+      final history =
+          ref.watch(catchUpReactionHistoryProvider(target)).value ??
+          const <NostrEvent>[];
+      final live = ref.watch(_messageLiveAuxProvider(target)).values;
+      return mergeThreadEvents(history, live);
+    });
+
 // The Messages drill-down previews the activity already on this device. Only
 // Home initiates the additional history requests used by its richer recaps.
 final channelThreadPreviewSnapshotProvider = Provider.autoDispose.family((
@@ -172,23 +368,23 @@ final channelThreadPreviewSnapshotProvider = Provider.autoDispose.family((
 });
 
 final channelThreadPreviewAuxProvider = Provider.autoDispose
-    .family<List<NostrEvent>, MessageAuxTarget>((ref, target) {
+    .family<List<NostrEvent>, CatchUpReactionTarget>((ref, target) {
       final snapshot = ref.watch(
         channelThreadPreviewSnapshotProvider(target.channelId),
       );
-      final history = messageAuxHistoryProvider(target);
+      final history = catchUpReactionHistoryProvider(target);
       final cached = ref.exists(history) ? ref.watch(history).value : null;
       return mergeThreadEvents([
         ?snapshot.events[target.messageId],
         ...?snapshot.aux[target.messageId],
         ...snapshot.deletions,
         ...?cached,
-      ], ref.watch(messageLiveAuxProvider(target)).values);
+      ], ref.watch(_messageLiveAuxProvider(target)).values);
     });
 
 /// Deletions known from unread tracking, the cached window, or live delivery.
 final catchUpParentDeletedProvider = Provider.autoDispose
-    .family<bool, MessageAuxTarget>((ref, target) {
+    .family<bool, CatchUpReactionTarget>((ref, target) {
       final channels = ref.watch(channelsProvider.notifier);
       final inUnread = ref.watch(
         channelsProvider.select(
@@ -214,11 +410,11 @@ final catchUpParentDeletedProvider = Provider.autoDispose
                 tag[1] == target.messageId,
           );
       final live = ref.watch(
-        messageLiveAuxProvider(
+        _messageLiveAuxProvider(
           target,
         ).select((events) => events.values.any(deletesParent)),
       );
-      final history = messageAuxHistoryProvider(target);
+      final history = catchUpReactionHistoryProvider(target);
       return live ||
           (ref.exists(history) &&
               ref.watch(
@@ -229,7 +425,7 @@ final catchUpParentDeletedProvider = Provider.autoDispose
     });
 
 final channelThreadPreviewParentProvider = Provider.autoDispose
-    .family<NostrEvent?, MessageAuxTarget>((ref, target) {
+    .family<NostrEvent?, CatchUpReactionTarget>((ref, target) {
       final snapshot = ref.watch(
         channelThreadPreviewSnapshotProvider(target.channelId),
       );
@@ -243,8 +439,8 @@ final channelThreadPreviewParentProvider = Provider.autoDispose
     });
 
 final catchUpReactionsProvider = Provider.autoDispose
-    .family<List<TimelineReaction>, MessageAuxTarget>((ref, target) {
-      final events = ref.watch(messageAuxProvider(target));
+    .family<List<TimelineReaction>, CatchUpReactionTarget>((ref, target) {
+      final events = ref.watch(catchUpMessageAuxProvider(target));
       return catchUpMessageReactions(
         events,
         target.messageId,
@@ -269,7 +465,7 @@ List<TimelineReaction> catchUpMessageReactions(
 
 final _parentBatchProvider = Provider.autoDispose((ref) {
   final session = ref.watch(relaySessionProvider.notifier);
-  return RelayReadBatch(
+  return _HomeHistoryBatch(
     (ids) => session.fetchHistory(
       NostrFilter(
         ids: ids,
@@ -348,11 +544,19 @@ final catchUpCountReadyProvider = Provider<bool>((ref) {
 
 final catchUpCountProvider = Provider<int?>((ref) {
   if (ref.watch(myPubkeyProvider) == null) return null;
-  return ref.watch(homeVisibleFeedProvider.select((entries) => entries.length));
+  final cached = ref.watch(homeCachedFeedProvider);
+  if (cached != null) return cached.length;
+  return ref.watch(_attentionInventoryProvider).count;
 });
 
+// Reconnect refreshes retain AsyncData. A relay change reloads the
+// dependency as AsyncLoading, whose previous value belongs to the old relay.
+final _activityAvailableProvider = Provider(
+  (ref) => ref.watch(activityProvider.select((feed) => feed.asData != null)),
+);
+
 final _homeInboxProvider = Provider(
-  (ref) => ref.watch(activityProvider).asData == null
+  (ref) => !ref.watch(_activityAvailableProvider)
       ? ref.watch(observedInboxItemsProvider)
       : ref.watch(inboxItemsProvider),
 );
@@ -368,12 +572,15 @@ final _unreadWindowsProvider = Provider((ref) {
   return <String, ({int revision, _UnreadWindow window})>{};
 });
 
-/// Solo and DM recaps and addressed activity for the active identity.
-final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
+typedef _DmGroup = ({Channel channel, String? root, List<NostrEvent> messages});
+
+/// Live previews for the two Inbox pages only.
+final _catchUpGroupsProvider = Provider.autoDispose((ref) {
+  final dms = <_DmGroup>[];
   final channels = ref.watch(channelsProvider).asData?.value ?? [];
   final reads = ref.watch(readStateProvider);
   final legacy = ref.watch(meGroupsProvider).asData?.value.channels ?? [];
-  if (!reads.isReady) return [];
+  if (!reads.isReady) return (entries: <CatchUpEntry>[], dms: dms);
   final result = <CatchUpEntry>[];
   final observed = ref
       .read(channelsProvider.notifier)
@@ -387,25 +594,9 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
   final viewer = ref.watch(myPubkeyProvider);
   for (final row in ref.watch(_homeInboxProvider)) {
     final channel = joined[row.item.channelId];
-    if (channel == null ||
-        !channel.isDm ||
-        isInboxItemDone(
-          row,
-          markerOf: reads.effectiveTimestamp,
-          rawMarkerOf: (id) => reads.contexts[id],
-          localUnreadOverrides: local.unreadBaselines,
-          localDoneSet: local.doneIds,
-        )) {
-      continue;
-    }
-    for (final e in [row.item, ...row.groupItems]) {
-      if (!EventKind.channelMessageEventKinds.contains(e.kind) ||
-          e.pubkey == viewer ||
-          e.displayContent.trim().isEmpty ||
-          (isInboxEventRead(e, markerOf: reads.effectiveTimestamp) &&
-              !local.unreadBaselines.containsKey(e.id))) {
-        continue;
-      }
+    if (channel == null || !channel.isDm) continue;
+    for (final e in _unreadRowEvents(row, reads, local)) {
+      if (!_dmMessage(e, viewer)) continue;
       (dmInbox[channel.id] ??= {})[e.id] = _previewEvent(e);
     }
   }
@@ -416,7 +607,9 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         ? observed.revisionOf(c.id)
         : null;
     final cached = windows[c.id];
-    if (revision != null && cached?.revision == revision) return cached!.window;
+    if (revision != null && cached?.revision == revision) {
+      return cached!.window;
+    }
     final events = <NostrEvent>[];
     for (final record
         in observed[c.id]?.values ?? const <ObservedUnreadEvent>[]) {
@@ -440,7 +633,9 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       events: events,
       marks: {for (final e in events) e.id: e.createdAt},
     );
-    if (revision != null) windows[c.id] = (revision: revision, window: window);
+    if (revision != null) {
+      windows[c.id] = (revision: revision, window: window);
+    }
     return window;
   }
 
@@ -455,39 +650,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         (groups[threadReferenceOf(e.tags).rootId] ??= []).add(e);
       }
       for (final group in groups.entries) {
-        final sorted = group.value
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        final latest = sorted.last;
-        final peer = resolveDmChannelDisplayLabel(
-          c,
-          currentPubkey: viewer,
-          names: ref.watch(identityNameSourcesProvider),
-        );
-        final source =
-            'DM with ${isGenericDmChannelName(peer) ? ref.watch(identityNameSourcesProvider).scope([latest.pubkey]).labelFor(latest.pubkey) : peer}';
-        result.add((
-          id: group.key == null
-              ? 'source:${c.id}'
-              : 'dm-thread:${c.id}:${group.key}',
-          channel: c,
-          messageId: latest.id,
-          messageKind: latest.kind,
-          replyHeadId: latest.parentEventId ?? latest.id,
-          replyRootId: threadReferenceOf(latest.tags).rootId ?? latest.id,
-          threadId: latest.parentEventId,
-          section: 'DMs',
-          source: source,
-          title: source,
-          channelMessages: sorted,
-          message: latest.content,
-          tags: latest.tags,
-          author: latest.pubkey,
-          kind: 'Source',
-          at: latest.createdAt,
-          // Recipient tags on DMs address the conversation's participants.
-          mentionIds: const <String>{},
-          marks: {for (final e in sorted) e.id: e.createdAt},
-        ));
+        dms.add((channel: c, root: group.key, messages: group.value));
       }
       continue;
     }
@@ -521,13 +684,68 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         .watch(_unreadConversationActivityProvider)
         .where((item) => !item.channel.isDm),
   );
+  return (entries: result, dms: dms);
+});
+
+final catchUpFeedProvider = Provider.autoDispose<List<CatchUpEntry>>((ref) {
+  final groups = ref.watch(_catchUpGroupsProvider);
+  final result = [...groups.entries];
+  final viewer = ref.watch(myPubkeyProvider);
+  for (final group in groups.dms) {
+    final c = group.channel;
+    final sorted = [...group.messages]
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final latest = sorted.last;
+    final peer = resolveDmChannelDisplayLabel(
+      c,
+      currentPubkey: viewer,
+      names: ref.watch(identityNameSourcesProvider),
+    );
+    final source =
+        'DM with ${isGenericDmChannelName(peer) ? ref.watch(identityNameSourcesProvider).scope([latest.pubkey]).labelFor(latest.pubkey) : peer}';
+    result.add((
+      id: group.root == null
+          ? 'source:${c.id}'
+          : 'dm-thread:${c.id}:${group.root}',
+      channel: c,
+      messageId: latest.id,
+      messageKind: latest.kind,
+      replyHeadId: latest.parentEventId ?? latest.id,
+      replyRootId: threadReferenceOf(latest.tags).rootId ?? latest.id,
+      threadId: latest.parentEventId,
+      section: 'DMs',
+      source: source,
+      title: source,
+      channelMessages: sorted,
+      message: latest.content,
+      tags: latest.tags,
+      author: latest.pubkey,
+      kind: 'Source',
+      at: latest.createdAt,
+      // Recipient tags on DMs address the conversation's participants.
+      mentionIds: const <String>{},
+      marks: {for (final e in sorted) e.id: e.createdAt},
+    ));
+  }
   result.sort(_compareHomeCards);
   return result;
 });
 
-int _compareHomeCards(CatchUpEntry a, CatchUpEntry b) => a.section == b.section
-    ? b.at.compareTo(a.at)
-    : a.section.compareTo(b.section);
+int _compareHomeCards(CatchUpEntry a, CatchUpEntry b) {
+  if (a.section != b.section) return a.section.compareTo(b.section);
+  // Relay timestamps have second precision. Keep ties in relay history
+  // order even if the saved feed and live queries enumerate them differently.
+  final time = b.at.compareTo(a.at);
+  return time != 0 ? time : _tieId(a).compareTo(_tieId(b));
+}
+
+String _tieId(CatchUpEntry entry) {
+  var id = entry.messageId;
+  for (final mark in entry.marks.entries) {
+    if (mark.value == entry.at && mark.key.compareTo(id) < 0) id = mark.key;
+  }
+  return id;
+}
 
 /// Unread mentions and thread replies addressed to this account.
 final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
@@ -546,19 +764,7 @@ final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
     final e = row.item;
     final c = joined[e.channelId];
     if (c == null) continue;
-    final events = {
-      for (final event in [e, ...row.groupItems]) event.id: event,
-    };
-    late final rawReadAt = inboxItemReadAt(
-      row,
-      markerOf: (id) => reads.contexts[id],
-    );
-    final unread = events.values.where((event) {
-      final baseline = local.unreadBaselines[event.id];
-      return reads.isForcedUnread(msgContextKey(event.id)) ||
-          !isInboxEventRead(event, markerOf: reads.effectiveTimestamp) ||
-          (baseline != null && rawReadAt <= baseline);
-    });
+    final unread = _unreadRowEvents(row, reads, local);
     final groups = <String, List<FeedItem>>{};
     for (final event in unread) {
       if (event.category == 'mention' ||
@@ -621,17 +827,19 @@ CatchUpEntry _unreadCard(
   required String source,
   bool broadcastInThread = false,
 }) {
+  bool addressed(FeedItem event) =>
+      isAddressedUnread(event, isDm: channel.isDm);
   // Preserve an unread opener even when a newer mention represents the inbox row.
   final event =
       group
           .where(
             (event) =>
-                event.category == 'mention' &&
+                addressed(event) &&
                 threadReferenceOf(event.tags).parentId == null,
           )
           .firstOrNull ??
       group.first;
-  final mention = event.category == 'mention';
+  final mention = addressed(event);
   final thread = threadReferenceOf(event.tags);
   final replies =
       [

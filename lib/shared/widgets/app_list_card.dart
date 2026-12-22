@@ -1,7 +1,14 @@
+import 'package:buzz/shared/widgets/expressive_list.dart';
+import 'mobile_tab_footer_backdrop.dart' show expressiveToolbar;
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
+import 'profile_section_label.dart';
+import 'flat_list_sections.dart';
+export 'profile_section_label.dart';
+export 'flat_list_sections.dart';
 import 'app_list_inset.dart';
+import 'profile_glass_surface.dart';
 
 /// A group of list rows in a rounded container, with an optional [label] above
 /// it. Rows inside are hairline-separated and inset to the card rather than the
@@ -10,6 +17,9 @@ class AppListCard extends StatelessWidget {
   const AppListCard({
     super.key,
     this.label,
+    this.labelOverArtwork = false,
+    this.outlined = false,
+    this.profileGlass = false,
     this.dividerIndent,
     this.iconColumnWidth,
     this.sheetActions = false,
@@ -21,6 +31,9 @@ class AppListCard extends StatelessWidget {
 
   const AppListCard.sheet({
     super.key,
+    this.labelOverArtwork = false,
+    this.outlined = false,
+    this.profileGlass = false,
     this.label,
     this.dividerIndent,
     this.clipBehavior = Clip.antiAlias,
@@ -32,6 +45,9 @@ class AppListCard extends StatelessWidget {
 
   /// Rendered above the card in sentence case, as written — no uppercasing.
   final String? label;
+  final bool labelOverArtwork;
+  final bool outlined;
+  final bool profileGlass;
   final Clip clipBehavior;
 
   /// Separator inset from the card edge. Defaults to the standard row label
@@ -56,8 +72,23 @@ class AppListCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final flat =
+        context.dependOnInheritedWidgetOfExactType<FlatListSections>() != null;
+    final segmented = expressiveToolbar && !profileGlass;
     final separated = <Widget>[];
     for (var index = 0; index < children.length; index++) {
+      if (segmented) {
+        separated.add(
+          segmentedRow(
+            context,
+            index,
+            children.length,
+            SizedBox(width: double.infinity, child: children[index]),
+            inset: 0,
+          ),
+        );
+        continue;
+      }
       if (index > 0) {
         separated.add(
           Divider(
@@ -76,6 +107,38 @@ class AppListCard extends StatelessWidget {
       separated.add(children[index]);
     }
 
+    final card = Material(
+      // The softest step on the elevation ramp — a rung below the home tab
+      // bar's active pill (primaryContainer, see PR #2810), since a
+      // full-width card at the pill's contrast reads heavier than the pill
+      // does. The dividers carry the group structure, so the fill only has
+      // to separate the card from the page.
+      color: segmented || flat || profileGlass
+          ? Colors.transparent
+          : context.colors.surfaceContainerHighest,
+      shape: segmented || flat
+          ? const Border()
+          : outlined
+          ? RoundedSuperellipseBorder(
+              borderRadius: BorderRadius.circular(Radii.container),
+              side: BorderSide(
+                color: context.colors.inverseSurface.withValues(alpha: .07),
+                width: 1,
+                strokeAlign: BorderSide.strokeAlignInside,
+              ),
+            )
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(Radii.container),
+            ),
+      // Keeps row ripples inside the rounded corners.
+      clipBehavior: clipBehavior,
+      child: AppListInset(
+        horizontal: _inset,
+        sheetActions: sheetActions,
+        iconColumnWidth: iconColumnWidth,
+        child: Column(mainAxisSize: MainAxisSize.min, children: separated),
+      ),
+    );
     return Padding(
       padding: EdgeInsets.fromLTRB(
         horizontalPadding,
@@ -90,34 +153,21 @@ class AppListCard extends StatelessWidget {
           if (label != null)
             Padding(
               padding: const EdgeInsets.only(left: Grid.half, bottom: Grid.xxs),
-              child: Text(
-                label!,
-                style: context.textTheme.labelMedium?.copyWith(
-                  color: context.colors.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
+              child: ProfileSectionLabel(
+                label: label!,
+                labelOverArtwork: labelOverArtwork,
               ),
             ),
-          Material(
-            // The softest step on the elevation ramp — a rung below the home tab
-            // bar's active pill (primaryContainer, see PR #2810), since a
-            // full-width card at the pill's contrast reads heavier than the pill
-            // does. The dividers carry the group structure, so the fill only has
-            // to separate the card from the page.
-            color: context.colors.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(Radii.container),
-            // Keeps row ripples inside the rounded corners.
-            clipBehavior: clipBehavior,
-            child: AppListInset(
-              horizontal: _inset,
-              sheetActions: sheetActions,
-              iconColumnWidth: iconColumnWidth,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: separated,
+          if (profileGlass)
+            ProfileGlassSurface(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(Radii.container),
               ),
-            ),
-          ),
+              dark: Theme.of(context).brightness == Brightness.dark,
+              child: card,
+            )
+          else
+            card,
         ],
       ),
     );

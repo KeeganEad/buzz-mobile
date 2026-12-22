@@ -10,12 +10,14 @@ const _maxDateTimeUnixSeconds = 8640000000000;
 class UserStatus {
   final String text;
   final String emoji;
+  final List<List<String>> renderTags;
   final int updatedAt;
   final int? expiresAt;
 
   const UserStatus({
     required this.text,
     required this.emoji,
+    this.renderTags = const [],
     required this.updatedAt,
     this.expiresAt,
   });
@@ -29,6 +31,15 @@ class UserStatus {
         .firstOrNull;
     return UserStatus(
       text: event.content,
+      renderTags: event.tags
+          .where(
+            (tag) =>
+                tag.isNotEmpty &&
+                (tag.first == 'p' ||
+                    tag.first == 'mention' ||
+                    tag.first == 'emoji'),
+          )
+          .toList(),
       emoji: emojiTag?[1] ?? '',
       updatedAt: event.createdAt,
       expiresAt: int.tryParse(expirationTag?[1] ?? ''),

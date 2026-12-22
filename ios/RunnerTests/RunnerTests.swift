@@ -8,6 +8,23 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testAccessibilityScrollViewsLeaveTheStatusBarTapToFlutter() throws {
+    // A renamed or re-parented engine class would silently bring the dropped tap back.
+    let engineClass = try XCTUnwrap(
+      NSClassFromString(SemanticsScrollToTop.engineClassName) as? UIScrollView.Type)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+
+    // UIKit drops the tap when two scroll views in a window ask for it. These
+    // tests run hosted in the app, whose launch has already installed the override.
+    let semantic = engineClass.init(frame: .zero)
+    let other = UIScrollView()
+    XCTAssertTrue(semantic.scrollsToTop)
+    window.addSubview(semantic)
+    window.addSubview(other)
+    XCTAssertFalse(semantic.scrollsToTop)
+    XCTAssertTrue(other.scrollsToTop, "only the accessibility views give it up")
+  }
+
   func testCompactTitleStaysCenteredWhenItFitsAndSlidesClearOfTheAvatarWhenNot() {
     // A 402-point phone: one 44-point avatar on the left, two buttons right.
     let bounds: ClosedRange<CGFloat> = (16 + 52 + 8)...(402 - 16 - 96 - 8)
@@ -527,26 +544,23 @@ class RunnerTests: XCTestCase {
   func testNativeRemovalConfirmationUsesDestructiveAlertAndCancelsOnce() async throws {
     let messenger = NavigationTestMessenger()
     let parent = UIViewController()
-    let window = UIWindow(frame: UIScreen.main.bounds)
-    window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-    window.rootViewController = parent
     parent.view.backgroundColor = .systemBackground
-    window.makeKeyAndVisible()
+    let window = try await keyWindow(showing: parent)
     defer { window.isHidden = true }
     let coordinator = NativeConfirmationDialogCoordinator(messenger: messenger, parentViewController: parent)
+    defer { withExtendedLifetime(coordinator) {} }
     let arguments: [String: Any] = ["title": "Remove community?",
       "message": "Are you sure you want to remove “Alpha”? You can pair with it again later.",
       "confirmLabel": "Remove", "cancelLabel": "Cancel", "dark": false]
     var replies: [Bool] = []
     let completed = expectation(description: "Native confirmation dismissed")
     messenger.invoke("present", arguments: arguments) {
+      XCTAssertNil(parent.presentedViewController, "The reply must follow dismissal")
       if let value = $0 as? Bool { replies.append(value); completed.fulfill() }
     }
     let alert = try XCTUnwrap(parent.presentedViewController as? UIAlertController)
-    if let transition = alert.transitionCoordinator {
-      await withCheckedContinuation { continuation in
-        transition.animate(alongsideTransition: nil) { _ in continuation.resume() }
-      }
+    await waitUntil("the alert finished presenting") {
+      alert.viewIfLoaded?.window != nil && !alert.isBeingPresented && alert.transitionCoordinator == nil
     }
     XCTAssertEqual(alert.preferredStyle, .alert)
     XCTAssertEqual(alert.title, "Remove community?")
@@ -566,9 +580,14 @@ class RunnerTests: XCTestCase {
     attachment.name = "Native remove community alert"
     attachment.lifetime = .keepAlways
     add(attachment)
-    coordinator.cancel()
-    coordinator.cancel()
-    await fulfillment(of: [completed], timeout: 10)
+    // Exercise real dismissal without waiting for the simulator's animation clock.
+    coordinator.cancel(animated: false)
+    coordinator.cancel(animated: false)
+    let waited = await XCTWaiter().fulfillment(of: [completed], timeout: 10)
+    XCTAssertEqual(waited, .completed, """
+      No reply: alert dismissing \(alert.isBeingDismissed), still presented \(parent.presentedViewController != nil), \
+      window key \(window.isKeyWindow), scene state \(window.windowScene?.activationState.rawValue ?? -1)
+      """)
     XCTAssertNil(parent.presentedViewController)
     XCTAssertEqual(replies, [false])
   }
@@ -1135,6 +1154,37 @@ class RunnerTests: XCTestCase {
       messenger.configure(["title": "Home", "largeTitle": true])
       XCTAssertEqual(material.alpha, 0, "Large-title pages keep their existing scroll treatment")
     }
+  }
+
+  @MainActor
+  func testDuoSetButton() throws {
+    let parent = UIViewController()
+    let window = UIWindow(frame: UIScreen.main.bounds)
+    window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    window.rootViewController = parent
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    let messenger = NavigationTestMessenger()
+    let factory = IosNavigationBarFactory(messenger: messenger, parent: parent)
+    let bar = factory.create(
+      withFrame: CGRect(x: 0, y: 0, width: 498, height: 68),
+      viewIdentifier: 999982,
+      arguments: ["title": "Appearance", "horizontalControls": true])
+    let view = bar.view()
+    parent.view.addSubview(view)
+    messenger.configure(["title": "Appearance", "horizontalControls": true,
+                         "centerTitleInPane": true, "titleInsetRight": 76.0,
+                         "actions": [["id": "0", "label": "Set", "enabled": true]]])
+    view.layoutIfNeeded()
+    let button = try XCTUnwrap(descendants(of: view).compactMap { $0 as? UIButton }
+      .first { $0.currentTitle == "Set" })
+    let frame = button.convert(button.bounds, to: view)
+    XCTAssertTrue(view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 76)).contains(frame))
+    XCTAssertGreaterThanOrEqual(frame.height, 44)
+    let hit = try XCTUnwrap(view.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil) as? UIButton)
+    XCTAssertTrue(hit === button)
+    hit.sendActions(for: .touchUpInside)
+    XCTAssertEqual(messenger.actions, ["0"])
   }
 
   @MainActor
@@ -1730,6 +1780,152 @@ class RunnerTests: XCTestCase {
       decoded.frameLength,
       AVAudioFrameCount(HuddleAudioFormats.frameSamples)
     )
+  }
+
+  func testHuddlePeerPlaybackWaitsForEngineAndRendersQueuedAudio() throws {
+    let engine = AVAudioEngine()
+    let format = try HuddleAudioFormats.makePCM()
+    let frames = AVAudioFrameCount(HuddleAudioFormats.frameSamples)
+    try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: frames)
+    var now: TimeInterval = 0
+    var advanceAfterClockRead: TimeInterval = 0
+    let playback = try HuddlePeerPlayback(engine: engine, pcmFormat: format) {
+      defer {
+        now += advanceAfterClockRead
+        advanceAfterClockRead = 0
+      }
+      return now
+    }
+    defer {
+      playback.release(from: engine)
+      engine.stop()
+    }
+    let player = try XCTUnwrap(engine.attachedNodes.compactMap { $0 as? AVAudioPlayerNode }.first)
+    let healthyPlayback = try HuddlePeerPlayback(engine: engine, pcmFormat: format, now: { now })
+    defer { healthyPlayback.release(from: engine) }
+    let healthyPlayer = try XCTUnwrap(
+      engine.attachedNodes.compactMap { $0 as? AVAudioPlayerNode }.first { $0 !== player })
+    let encoder = try HuddleOpusEncoder()
+    let samples = (0..<Int(frames)).map {
+      Float(sin(2 * .pi * 440 * Double($0) / format.sampleRate))
+    }
+    let packetCount = 3
+    func enqueueFrames(
+      _ sequences: Range<Int>, into playback: HuddlePeerPlayback, peerIndex: Int = 1
+    ) throws {
+      for sequence in sequences {
+        playback.enqueue(
+          HuddleRemoteOpusPacket(
+            peerIndex: peerIndex,
+            sequence: sequence,
+            timestamp48k: Int64(sequence * Int(frames)),
+            levelDbov: -20,
+            opus: try encoder.encode(samples)
+          )
+        )
+      }
+    }
+    try enqueueFrames(0..<(packetCount - 1), into: playback)
+    try engine.start()
+    try playback.drainOne()
+    XCTAssertFalse(try playback.resume(), "New peers wait for three packets before starting.")
+    engine.stop()
+    try enqueueFrames((packetCount - 1)..<packetCount, into: playback)
+
+    for _ in 0..<packetCount {
+      try playback.drainOne()
+    }
+    XCTAssertFalse(try playback.resume())
+    XCTAssertFalse(player.isPlaying)
+
+    let output = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+    func rendersAudio() throws -> Bool {
+      XCTAssertEqual(try engine.renderOffline(frames, to: output), .success)
+      let channel = try XCTUnwrap(output.floatChannelData?[0])
+      let rendered = UnsafeBufferPointer(start: channel, count: Int(output.frameLength))
+      return rendered.contains { abs($0) > 0.01 }
+    }
+    func drainUntilAudible() throws -> Bool {
+      try (0..<4).contains { _ in
+        try playback.drainOne()
+        return try rendersAudio()
+      }
+    }
+
+    try engine.start()
+    // A disconnected player raises an AVFAudio exception even while the engine runs.
+    engine.disconnectNodeOutput(player)
+    try enqueueFrames(0..<packetCount, into: healthyPlayback, peerIndex: 2)
+    var healthyAudio = false
+    for attempt in 0..<packetCount {
+      now = Double(attempt) * 0.25
+      try HuddleAudioEngine.drainPlaybackTick(playbacks: [playback, healthyPlayback])
+      let audible = try rendersAudio()
+      healthyAudio = healthyAudio || audible
+    }
+    XCTAssertTrue(engine.isRunning)
+    XCTAssertFalse(player.isPlaying)
+    XCTAssertTrue(healthyAudio, "The other peer should render audio during a retry streak.")
+    healthyPlayer.volume = 0
+
+    engine.connect(player, to: engine.mainMixerNode, format: format)
+    now = 0.6
+    try playback.drainOne()
+    XCTAssertFalse(player.isPlaying, "Reconnecting the player must not bypass the cooldown.")
+    now = 0.75
+    XCTAssertTrue(
+      try drainUntilAudible(), "Failed starts must leave queued packets available to render.")
+
+    engine.stop()
+    try enqueueFrames(packetCount..<(2 * packetCount), into: playback)
+    try playback.drainOne()
+    try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback, healthyPlayback]) {
+      engine.prepare()
+      try engine.start()
+    }
+    XCTAssertTrue(try drainUntilAudible(), "An already-playing peer should be audible after restart.")
+    for _ in 0..<packetCount { try playback.drainOne() }
+
+    // Leave the jitter queue empty and stop only the node, so no pause clears retry state.
+    now = 2
+    player.stop()
+    engine.disconnectNodeOutput(player)
+    advanceAfterClockRead = 5 // Simulate a start call that takes longer than the retry window.
+    try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback]) {
+      XCTFail("The engine is already running.")
+    }
+    XCTAssertFalse(player.isPlaying)
+    engine.connect(player, to: engine.mainMixerNode, format: format)
+    now = 7.125
+    try playback.drainOne()
+    XCTAssertFalse(player.isPlaying)
+    now = 7.25
+    try playback.drainOne()
+    XCTAssertTrue(player.isPlaying, "A retry started during recovery should run without queued packets.")
+
+    // A fresh failure follows the successful retry without an intervening pause or drain.
+    now = 9
+    player.stop()
+    engine.disconnectNodeOutput(player)
+    try enqueueFrames((2 * packetCount)..<(3 * packetCount), into: playback)
+    try HuddleAudioEngine.recoverPlayback(on: engine, playbacks: [playback]) {
+      XCTFail("The engine is already running.")
+    }
+    now = 9.75
+    try playback.drainOne()
+    healthyPlayback.pause()
+    try enqueueFrames(packetCount..<(2 * packetCount), into: healthyPlayback, peerIndex: 2)
+    now = 10
+    XCTAssertThrowsError(
+      try HuddleAudioEngine.drainPlaybackTick(playbacks: [playback, healthyPlayback])
+    ) { error in
+      guard let mediaError = error as? HuddleNativeMediaError, case .invalidState = mediaError else {
+        XCTFail("Expected invalid playback state, got \(error)")
+        return
+      }
+      XCTAssertEqual(mediaError.errorDescription, "iOS could not start Huddle playback.")
+    }
+    XCTAssertFalse(healthyPlayer.isPlaying, "The terminal failure should end the tick.")
   }
 
   func testHuddleAudioLevelsReportDbovWithoutPersistingAudio() {

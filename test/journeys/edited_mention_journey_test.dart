@@ -6,155 +6,209 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'app_journey.dart';
 
 const _general = '11111111-1111-4111-8111-111111111111';
+const _launch = '22222222-2222-4222-8222-222222222222';
 
 void main() {
-  testWidgets('a teammate edits a post that mentioned me: Activity shows the '
-      'new text, live and after a relaunch', (tester) async {
-    final app = await AppJourney.start(tester, channels: {_general: 'general'});
-    await app.openTab('Activity');
-
+  testWidgets('a teammate edits posts that mentioned me: Activity shows the '
+      'new text, and reads edits only for the rows on screen', (tester) async {
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general', _launch: 'launch'},
+      private: {_general},
+    );
     final avery = nostr.Keys.generate();
     var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final ping = app.relay.sign(
-      kind: EventKind.streamMessage,
-      content: 'can you take the launch plan?',
-      createdAt: ++clock,
-      author: avery,
-      tags: [
-        ['h', _general],
-        ['p', app.relay.pubkey],
-      ],
-    );
-    app.relay.deliver(ping);
-    await app.settle();
-    app.expectSees(['can you take the launch plan?']);
-
-    NostrEvent edit(NostrEvent message, String content) => app.relay.sign(
-      kind: EventKind.streamMessageEdit,
+    NostrEvent sign(
+      int kind,
+      String content,
+      List<List<String>> tags, [
+      String channel = _general,
+    ]) => app.relay.sign(
+      kind: kind,
       content: content,
       createdAt: ++clock,
       author: avery,
       tags: [
-        ['h', _general],
-        ['e', message.id],
+        ['h', channel],
+        ...tags,
       ],
     );
-    final firstEdit = edit(ping, 'never mind, Blake has the launch plan');
-    app.relay.deliver(firstEdit);
-    await app.settle();
-    app.expectSees(['never mind, Blake has the launch plan']);
-    expect(app.sees('can you take the launch plan?'), isFalse);
+    NostrEvent mention(String text, [String channel = _general]) =>
+        sign(EventKind.streamMessage, text, [
+          ['p', app.relay.pubkey],
+        ], channel);
+    NostrEvent edit(NostrEvent message, String text) =>
+        sign(EventKind.streamMessageEdit, text, [
+          ['e', message.id],
+        ], message.channelId!);
+    NostrEvent withdraw(NostrEvent edit) => sign(EventKind.deletion, '', [
+      ['e', edit.id],
+    ]);
+    Future<void> arrives(NostrEvent event) async {
+      app.relay.deliver(event);
+      await app.settle();
+    }
 
-    // Deleting the edit brings the original back.
-    app.relay.deliver(
-      app.relay.sign(
-        kind: EventKind.deletion,
-        content: '',
-        createdAt: ++clock,
-        author: avery,
-        tags: [
-          ['h', _general],
-          ['e', firstEdit.id],
-        ],
-      ),
-    );
-    await app.settle();
-    app.expectSees(['can you take the launch plan?']);
-    app.relay.deliver(edit(ping, 'never mind, Blake has the launch plan'));
-    await app.settle();
-    app.expectSees(['never mind, Blake has the launch plan']);
+    // Activity's reads: edits alone, or the deletions of an edit.
+    var counted = 0;
+    List<List<Map<String, dynamic>>> newReads() {
+      final all = [
+        for (final query in app.relay.queries)
+          if (query.first['kinds'] case [EventKind.streamMessageEdit])
+            query
+          else if (query.first
+              case {
+                'kinds': [EventKind.deletion, EventKind.nip29DeleteEvent],
+                '#e': final List<dynamic> ids,
+              }
+              when app.relay.stored.any(
+                (e) =>
+                    e.kind == EventKind.streamMessageEdit && ids.contains(e.id),
+              ))
+            query,
+      ];
+      final fresh = all.skip(counted).toList();
+      counted = all.length;
+      return fresh;
+    }
 
-    // With Activity closed, a new mention and its edit cost no edit reads;
-    // the row reads its edit once Activity opens.
-    int editReads(String id) =>
-        [
-          ...app.relay.queries.expand((filters) => filters),
-          for (final req in app.relay.reqs)
-            ...req.skip(2).whereType<Map<String, dynamic>>(),
-        ].where((filter) {
-          final kinds = filter['kinds'] as List?;
-          final targets = filter['#e'] as List?;
-          return (kinds?.contains(EventKind.streamMessageEdit) ?? false) &&
-              (targets?.contains(id) ?? false);
-        }).length;
-    await app.openTab('Messages');
-    final later = app.relay.sign(
-      kind: EventKind.streamMessage,
-      content: 'please review the budget',
-      createdAt: ++clock,
-      author: avery,
-      tags: [
-        ['h', _general],
-        ['p', app.relay.pubkey],
-      ],
-    );
-    app.relay.deliver(later);
-    await app.settle();
-    app.relay.seed([edit(later, 'budget is done, thanks')]);
-    await app.settle();
-    expect(editReads(later.id), 0);
+    Future<void> reconnect() async {
+      final sockets = app.relay.sockets.length;
+      app.relay.drop();
+      await app.settle(const Duration(seconds: 9));
+      expect(app.relay.sockets.length, greaterThan(sockets));
+    }
+
+    Future<void> pull(String text) async {
+      await tester.fling(find.text(text), const Offset(0, 400), 1000);
+      await app.settle();
+    }
+
     await app.openTab('Activity');
-    expect(editReads(later.id), 1);
-    app.expectSees(['budget is done, thanks']);
+    await app.tapText('All Activity');
+    final plan = mention('can you take the launch plan?');
+    await arrives(plan);
+    app.expectSees(['can you take the launch plan?']);
+    expect(newReads(), hasLength(1));
 
-    // An edit made while the connection was down shows after the reconnect.
-    app.relay.seed([edit(later, 'budget moved to next week')]);
-    app.relay.drop();
+    // Live edits and deletions show without a request.
+    final done = edit(plan, 'never mind, Blake has it');
+    await arrives(done);
+    app.expectSees(['never mind, Blake has it']);
+    expect(app.sees('can you take the launch plan?'), isFalse);
+    await arrives(withdraw(done));
+    app.expectSees(['can you take the launch plan?']);
+    final again = edit(plan, 'Blake took the launch plan');
+    await arrives(again);
+    app.expectSees(['Blake took the launch plan']);
+    expect(newReads(), isEmpty);
+
+    // With another tab open, new mentions, a rotation and a reconnect cost no
+    // reads. Opening Activity then reads every row, whatever its channel, in
+    // one request, including an edit missed while disconnected.
+    await app.openTab('Messages');
+    final budget = mention('please review the budget', _launch);
+    await arrives(budget);
+    tester.view.physicalSize = const Size(844, 390);
     await app.settle();
-    expect(app.relay.sockets.length, greaterThan(1), reason: 'reconnected');
-    app.expectSees(['budget moved to next week']);
-
-    // So does one made while another filter showed.
-    app.relay.seed([edit(later, 'budget moved to Monday')]);
-    await chooseType(app, 'Drafts');
-    expect(app.sees('budget is done, thanks'), isFalse);
-    app.relay.drop();
+    tester.view.physicalSize = const Size(390, 844);
     await app.settle();
-    expect(app.relay.sockets.length, greaterThan(2), reason: 'reconnected');
-    await chooseType(app, 'All');
-    app.expectSees(['budget moved to Monday']);
+    app.relay.seed([
+      edit(budget, 'budget is done, thanks'),
+      edit(plan, 'launch plan moved to May'),
+    ]);
+    await reconnect();
+    expect(newReads(), isEmpty);
+    await app.openTab('Activity');
+    app.expectSees(['budget is done, thanks', 'launch plan moved to May']);
+    expect(newReads(), [
+      [
+        allOf(
+          containsPair('#e', unorderedEquals([budget.id, plan.id])),
+          containsPair('#h', unorderedEquals([_launch, _general])),
+        ),
+      ],
+    ]);
 
-    // Pull-to-refresh reads it again too.
-    app.relay.seed([edit(later, 'budget is back on for Friday')]);
-    await tester.fling(
-      find.text('budget moved to Monday'),
-      const Offset(0, 400),
-      1000,
-    );
-    await app.settle();
-    app.expectSees(['budget is back on for Friday']);
+    // A reconnect with Activity open reads them once more, and asks about
+    // deletions only when a known edit is gone.
+    final monday = edit(plan, 'launch plan moved to Monday');
+    await arrives(monday);
+    app.expectSees(['launch plan moved to Monday']);
+    await reconnect();
+    app.expectSees(['launch plan moved to Monday']);
+    expect(newReads(), hasLength(1));
+    app.relay.seed([withdraw(monday)]);
+    await reconnect();
+    app.expectSees(['launch plan moved to May']);
+    expect(newReads(), hasLength(2));
 
-    // A refresh whose edit read fails keeps the text shown.
+    // A failed refresh keeps the text, and so does one while disconnected,
+    // which reads once the connection is back.
+    app.relay.seed([edit(plan, 'launch plan is final')]);
     app.relay.failQuery(
       (filter) =>
-          (filter['kinds'] as List?)?.contains(EventKind.streamMessageEdit) ??
-          false,
+          (filter['kinds'] as List?)?.contains(EventKind.streamMessageEdit) ==
+              true &&
+          (filter['kinds'] as List).length == 1,
     );
-    await tester.fling(
-      find.text('budget is back on for Friday'),
-      const Offset(0, 400),
-      1000,
-    );
+    await pull('launch plan moved to May');
+    app.expectSees(['launch plan moved to May', 'budget is done, thanks']);
+    newReads();
+    final auth = app.relay.holdAuth();
+    app.relay.drop();
+    await app.settle(const Duration(seconds: 9));
+    await pull('launch plan moved to May');
+    app.expectSees(['launch plan moved to May', 'budget is done, thanks']);
+    expect(newReads(), isEmpty);
+    auth.complete();
     await app.settle();
-    app.expectSees(['budget is back on for Friday']);
+    app.expectSees(['launch plan is final']);
+    expect(newReads(), hasLength(1));
+
+    // An edit withdrawn while a read that includes it is on its way stays
+    // withdrawn.
+    final cancelled = edit(plan, 'launch plan is cancelled');
+    app.relay.seed([cancelled]);
+    final read = app.relay.holdQuery(
+      matching: (filter) =>
+          '${filter['kinds']}' == '[${EventKind.streamMessageEdit}]',
+    );
+    await pull('launch plan is final');
+    final withdrawal = withdraw(cancelled);
+    await arrives(withdrawal);
+    // The relay answered before it stored the deletion.
+    app.relay.stored.remove(withdrawal);
+    read.complete();
+    await app.settle();
+    app.relay.seed([withdrawal]);
+    app.expectSees(['launch plan is final']);
+
+    app.relay.seed([edit(plan, 'launch plan shipped')]);
+    await pull('launch plan is final');
+    app.expectSees(['launch plan shipped']);
+
+    // Row actions use the text shown. A private channel's chat quotes it.
+    await tester.longPress(find.text('launch plan shipped'));
+    await app.settle();
+    await app.tapText('Start Solo chat');
+    expect(find.textContaining('launch plan shipped'), findsWidgets);
+    expect(find.textContaining('can you take the launch plan?'), findsNothing);
+    await app.back();
+    await arrives(edit(plan, ''));
+    expect(app.sees('launch plan'), isFalse);
+    await tester.longPress(find.text('No additional details.'));
+    await app.settle();
+    expect(find.text('Open conversation'), findsOneWidget);
+    expect(find.text('Start Solo chat'), findsNothing);
+    await tester.tapAt(const Offset(200, 20));
+    await app.settle();
 
     await app.quit();
     await app.launch();
     await app.openTab('Activity');
-    app.expectSees(['never mind, Blake has the launch plan']);
-    expect(app.sees('can you take the launch plan?'), isFalse);
+    app.expectSees(['budget is done, thanks', 'No additional details.']);
+    expect(app.sees('please review the budget'), isFalse);
     await app.quit();
   });
-}
-
-Future<void> chooseType(AppJourney app, String label) async {
-  await app.tester.tap(find.byKey(const ValueKey('activity-type-menu')));
-  await app.settle();
-  await app.tester.tap(
-    find.descendant(
-      of: find.byKey(const ValueKey('activity-type-popover')),
-      matching: find.text(label),
-    ),
-  );
-  await app.settle();
 }

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/reduce_motion.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -82,6 +83,9 @@ class FilterChipBar<T> extends StatelessWidget {
   /// Uses native glass capsules on iOS for navigation-style filters.
   final bool useNativeGlass;
 
+  /// A sliding fill for exclusive choices or separate fills for independent menus.
+  final bool sliding;
+
   /// Optional outline for Material capsules.
   final BorderSide side;
 
@@ -110,6 +114,7 @@ class FilterChipBar<T> extends StatelessWidget {
     required this.onSelected,
     this.expandItems = false,
     this.useNativeGlass = false,
+    this.sliding = false,
     this.side = BorderSide.none,
     this.labelOffset = Offset.zero,
     this.minControlHeight = 0,
@@ -121,6 +126,7 @@ class FilterChipBar<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (sliding) return _slidingBar(context);
     if (useNativeGlass && defaultTargetPlatform == TargetPlatform.iOS) {
       final widths = [
         for (final item in items)
@@ -248,6 +254,171 @@ class FilterChipBar<T> extends StatelessWidget {
       scrollDirection: Axis.horizontal,
       padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
       child: Row(children: chips),
+    );
+  }
+
+  static final iosLabelStyle = filterChipTextStyle.copyWith(
+    fontSize: 17,
+    fontWeight: FontWeight.w500,
+  );
+  static Color inactiveLabelColor(BuildContext context) =>
+      context.colors.onSurface.withValues(alpha: .56);
+
+  static double slidingFilterHeight(BuildContext context) {
+    final size = defaultTargetPlatform == TargetPlatform.iOS
+        ? iosLabelStyle.fontSize!
+        : 16.0;
+    return math.max(
+      48.0,
+      MediaQuery.textScalerOf(context).scale(size) * 1.4 + 16,
+    );
+  }
+
+  Widget _slidingBar(BuildContext context) {
+    final ios = defaultTargetPlatform == TargetPlatform.iOS;
+    final labelStyle = ios
+        ? iosLabelStyle
+        : filterChipTextStyle.copyWith(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+          );
+    final height = slidingFilterHeight(context);
+    final widths = [
+      for (final item in items)
+        nativeGlassChipWidth(
+          context,
+          item.label,
+          menu: item.menu != null,
+          labelStyle: labelStyle,
+        ),
+    ];
+
+    final duration = reduceMotionOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 280);
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: EdgeInsets.symmetric(
+        horizontal: horizontalPadding,
+        vertical: barVerticalPadding,
+      ),
+      child: Stack(
+        children: [
+          for (final (active, choice) in items.indexed)
+            if (_isSelected(choice))
+              AnimatedPositionedDirectional(
+                key: const ValueKey('filter-selection'),
+                duration: duration,
+                curve: Curves.easeOut,
+                start: widths
+                    .take(active)
+                    .fold<double>(0, (x, w) => x + w + Grid.xxs),
+                width: widths[active],
+                top: Grid.half,
+                bottom: Grid.half,
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: Color.alphaBlend(
+                      context.colors.onSurface.withValues(
+                        alpha: context.theme.brightness == Brightness.dark
+                            ? .12
+                            : .05,
+                      ),
+                      context.colors.surface.withValues(alpha: 1),
+                    ),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+              ),
+          Row(
+            children: [
+              for (final (index, item) in items.indexed) ...[
+                if (index > 0) const SizedBox(width: Grid.xxs),
+                _RevealWhenSelected(
+                  selected: _isSelected(item),
+                  label: item.label,
+                  margin: horizontalPadding,
+                  child: Builder(
+                    builder: (anchor) {
+                      void activate() => item.menu == null
+                          ? _press(item)
+                          : _openMenu(anchor, item);
+                      final color = _isSelected(item)
+                          ? context.colors.onSurface
+                          : inactiveLabelColor(context);
+                      if (ios && item.menu != null) {
+                        // Keep the pill in Flutter and let UIKit present the menu.
+                        return IosMessageCreateButton(
+                          key: item.key,
+                          label: item.label,
+                          labelFontSize: labelStyle.fontSize!,
+                          labelFontWeight: labelStyle.fontWeight!,
+                          icon: 'chevronDown',
+                          iconSize: Grid.menuChevronSize,
+                          showIconWithLabel: true,
+                          eagerGestures: false,
+                          accessibilityLabel: item.semanticLabel ?? item.label,
+                          width: widths[index],
+                          height: height,
+                          fillWidth: true,
+                          deferMenuActions: false,
+                          foregroundColor: color,
+                          selected: _isSelected(item),
+                          tintsSelection: false,
+                          selectedIndex: item.menuCheckedIndex,
+                          actions: [
+                            for (final choice in item.menu!)
+                              (
+                                label: choice.label,
+                                symbol: '',
+                                onPressed: choice.onPressed,
+                              ),
+                          ],
+                        );
+                      }
+                      return Semantics(
+                        key: item.key,
+                        button: true,
+                        selected: _isSelected(item),
+                        label: item.semanticLabel ?? item.label,
+                        onTap: activate,
+                        excludeSemantics: true,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: activate,
+                          child: SizedBox(
+                            width: widths[index],
+                            height: height,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                AnimatedDefaultTextStyle(
+                                  duration: duration,
+                                  curve: Curves.easeOut,
+                                  style: labelStyle.copyWith(color: color),
+                                  child: Text(item.label),
+                                ),
+                                if (item.menu != null) ...[
+                                  const SizedBox(width: Grid.half),
+                                  Icon(
+                                    BuzzIcons.chevronDown,
+                                    size: Grid.menuChevronSize,
+                                    color: color,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -417,6 +588,8 @@ class FilterChipBar<T> extends StatelessWidget {
             builder: (rowContext) => AppMenuRow(
               label: menu[index].label,
               selected: index == item.menuCheckedIndex,
+              useSelectionCheckmark:
+                  defaultTargetPlatform == TargetPlatform.android,
               onTap: () => Navigator.of(rowContext).pop(index),
             ),
           ),
@@ -445,7 +618,7 @@ class _RevealWhenSelected extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = reduceMotionOf(context);
     useEffect(() {
       if (!selected) return null;
       WidgetsBinding.instance.addPostFrameCallback((_) {

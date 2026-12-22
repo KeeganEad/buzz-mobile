@@ -1,3 +1,5 @@
+import '../../../shared/theme/expressive.dart';
+import '../../../shared/widgets/header_menu_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -118,6 +120,21 @@ useMeWorkspace(
       !locked &&
       !busy.value &&
       (unified || groups != null || groupState?.hasError == true);
+  List<PopupMenuEntry<String>> items(BuildContext _) => [
+    CheckedPopupMenuItem(
+      value: '',
+      checked: current == null,
+      child: const Text('No Workspace'),
+    ),
+    for (final group in choices)
+      CheckedPopupMenuItem(
+        value: group.id,
+        checked: current == group.id,
+        child: Text(group.name),
+      ),
+    if (!unified && groupState?.hasError == true)
+      const PopupMenuItem(value: '+reload', child: Text('Reload workspaces')),
+  ];
   return (
     busy: busy.value,
     name:
@@ -172,31 +189,24 @@ useMeWorkspace(
                   );
             if (picked != null && context.mounted) await choose(picked);
           },
-    action: PopupMenuButton<String>(
-      key: const ValueKey('me-workspace-button'),
-      tooltip: label,
-      enabled: available,
-      icon: const Icon(BuzzIcons.folder),
-      onSelected: choose,
-      itemBuilder: (_) => [
-        CheckedPopupMenuItem(
-          value: '',
-          checked: current == null,
-          child: const Text('No Workspace'),
-        ),
-        for (final group in choices)
-          CheckedPopupMenuItem(
-            value: group.id,
-            checked: current == group.id,
-            child: Text(group.name),
+    action: expressiveAndroid
+        ? HeaderMenuButton<String>(
+            key: const ValueKey('me-workspace-button'),
+            tooltip: label,
+            enabled: available,
+            width: 224,
+            itemBuilder: items,
+            onSelected: choose,
+            child: const Icon(BuzzIcons.folder),
+          )
+        : PopupMenuButton<String>(
+            key: const ValueKey('me-workspace-button'),
+            tooltip: label,
+            enabled: available,
+            icon: const Icon(BuzzIcons.folder),
+            onSelected: choose,
+            itemBuilder: items,
           ),
-        if (!unified && groupState?.hasError == true)
-          const PopupMenuItem(
-            value: '+reload',
-            child: Text('Reload workspaces'),
-          ),
-      ],
-    ),
     nativeAction: IosNavigationAction(
       label: label,
       icon: BuzzIcons.folder,

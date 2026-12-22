@@ -235,7 +235,7 @@ void main() {
       expect(
         [
           for (final width in [1, 1280, 1281, 2560, 2561])
-            MediaVariant.covering(width, 4 / 3),
+            MediaVariant.covering(width, 4 / 3, dataSaver: false),
         ],
         [
           MediaVariant.medium,
@@ -249,13 +249,26 @@ void main() {
 
     test('covers a portrait image by its longer side', () {
       // A 1200x4800 upload's medium copy is only 320px wide.
-      expect(MediaVariant.covering(320, 1 / 4), MediaVariant.medium);
-      expect(MediaVariant.covering(630, 1 / 4), MediaVariant.large);
-      expect(MediaVariant.covering(641, 1 / 4), isNull);
+      expect(
+        MediaVariant.covering(320, 1 / 4, dataSaver: false),
+        MediaVariant.medium,
+      );
+      expect(
+        MediaVariant.covering(630, 1 / 4, dataSaver: false),
+        MediaVariant.large,
+      );
+      expect(MediaVariant.covering(641, 1 / 4, dataSaver: false), isNull);
     });
 
-    test('loads the original for an image of unknown shape', () {
-      expect(MediaVariant.covering(100, null), isNull);
+    test('loads medium for an unknown shape and under data saver', () {
+      expect(
+        MediaVariant.covering(100, null, dataSaver: false),
+        MediaVariant.medium,
+      );
+      expect(
+        MediaVariant.covering(2561, 1 / 4, dataSaver: true),
+        MediaVariant.medium,
+      );
     });
   });
 
@@ -861,6 +874,72 @@ void main() {
         ..clearLiveImages();
       expect(await show(1), [4]);
       expect(requested, hasLength(2));
+    });
+
+    test('a load joining an original download shows the bytes already '
+        'loaded', () async {
+      MediaImageProvider.debugResetMissingVariants();
+      final original = '$_relayBase/media/${'d8' * 32}.png';
+      final auth = _auth();
+      final release = Completer<void>();
+      final requested = <String>[];
+      final client = _StreamingClient((request) async {
+        requested.add(request.url.path);
+        if (request.url.path.endsWith('.medium.webp')) {
+          return http.StreamedResponse(const Stream.empty(), 404);
+        }
+        Stream<List<int>> body() async* {
+          yield _pngBytes.sublist(0, 10);
+          await release.future;
+          yield _pngBytes.sublist(10);
+        }
+
+        return http.StreamedResponse(
+          body(),
+          200,
+          contentLength: _pngBytes.length,
+        );
+      });
+      MediaImageProvider provider({MediaVariant? variant}) =>
+          MediaImageProvider(
+            url: original,
+            auth: auth,
+            client: client,
+            variant: variant,
+            fullResolution: variant == null,
+          );
+      final firstChunk = Completer<void>();
+      final pinch = provider().resolve(ImageConfiguration.empty);
+      final pinchListener = ImageStreamListener(
+        (image, _) => image.dispose(),
+        onChunk: (_) {
+          if (!firstChunk.isCompleted) firstChunk.complete();
+        },
+      );
+      pinch.addListener(pinchListener);
+      await firstChunk.future.timeout(const Duration(seconds: 5));
+
+      // The variant is missing, so this load joins the pinch's download.
+      final joined = Completer<int>();
+      final fallback = provider(
+        variant: MediaVariant.medium,
+      ).resolve(ImageConfiguration.empty);
+      final fallbackListener = ImageStreamListener(
+        (image, _) => image.dispose(),
+        onChunk: (event) {
+          if (!joined.isCompleted) joined.complete(event.cumulativeBytesLoaded);
+        },
+      );
+      fallback.addListener(fallbackListener);
+      final loaded = await joined.future.timeout(const Duration(seconds: 5));
+      expect(loaded, 10);
+
+      release.complete();
+      await _wait(fallback);
+      pinch.removeListener(pinchListener);
+      fallback.removeListener(fallbackListener);
+      expect(requested.where((path) => path.endsWith('.png')), hasLength(1));
+      PaintingBinding.instance.imageCache.clear();
     });
 
     test('a background download of the original shares it with a '

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'dart:async';
@@ -632,14 +633,14 @@ class _ProfileTextEditSheet extends HookWidget {
               controller: controller,
               autofocus: true,
               enabled: !isSaving.value,
-              minLines: multiline ? 4 : 1,
+              minLines: multiline ? (expressiveAndroid ? 5 : 4) : 1,
               maxLines: multiline ? 6 : 1,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: multiline
                   ? TextInputAction.newline
                   : TextInputAction.done,
               onSubmitted: multiline ? null : (_) => unawaited(save()),
-              decoration: InputDecoration(hintText: hintText),
+              decoration: editorField(hintText),
             ),
             if (error.value != null) ...[
               const SizedBox(height: Grid.xxs),

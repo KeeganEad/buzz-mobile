@@ -17,80 +17,128 @@ class _ExpandableHomeCard extends HookWidget {
     final expanded = useState(false);
     final overflows = useState(false);
     final limit = MediaQuery.sizeOf(context).height / 3;
-    final buttonSpace = expanded.value ? 48.0 : 0.0;
-    return AnimatedSize(
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: Stack(
-        alignment: Alignment.bottomCenter,
-        children: [
-          NotificationListener<ScrollMetricsNotification>(
-            onNotification: (event) {
-              if (event.depth == 0 && !expanded.value) {
-                final clipped = event.metrics.maxScrollExtent > 0;
-                if (clipped != overflows.value) overflows.value = clipped;
-              }
-              return false;
-            },
-            child: Padding(
-              padding: EdgeInsets.only(bottom: buttonSpace),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: expanded.value ? double.infinity : limit,
-                ),
-                child: SingleChildScrollView(
-                  primary: false,
-                  physics: const NeverScrollableScrollPhysics(),
-                  child: child,
-                ),
+    final spring = useSpringController();
+    final progress = useAnimation(spring);
+    final extent = useRef(0.0);
+    final magnetic = expressiveAndroid;
+    final reduced = magnetic
+        ? reduceMotionOf(context)
+        : MediaQuery.disableAnimationsOf(context);
+    final label = Text(expanded.value ? 'Show less' : 'See more');
+    final buttonSpace = magnetic
+        ? 48.0 * math.max(0.0, progress)
+        : expanded.value
+        ? 48.0
+        : 0.0;
+    // Only constrain the reveal while moving. At rest an open card must
+    // reflow freely when its pane narrows or more content arrives.
+    final moving = magnetic && spring.isAnimating;
+    final height = moving && overflows.value
+        ? limit + math.max(0.0, extent.value - limit) * progress
+        : expanded.value
+        ? double.infinity
+        : limit;
+    final content = Stack(
+      alignment: Alignment.bottomCenter,
+      children: [
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (event) {
+            if (event.depth == 0 && !moving) {
+              extent.value =
+                  event.metrics.viewportDimension +
+                  event.metrics.maxScrollExtent;
+              if (expanded.value) return false;
+              final clipped = event.metrics.maxScrollExtent > 0;
+              if (clipped != overflows.value) overflows.value = clipped;
+            }
+            return false;
+          },
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom:
+                  buttonSpace +
+                  (moving && progress > 1
+                      ? math.max(0.0, height - extent.value)
+                      : 0),
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: math.max(0.0, height)),
+              child: SingleChildScrollView(
+                primary: false,
+                physics: const NeverScrollableScrollPhysics(),
+                child: child,
               ),
             ),
           ),
-          if (overflows.value)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: -8,
-              height: expanded.value ? 56 : math.min(96.0, limit + buttonSpace),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: expanded.value
-                      ? null
-                      : LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [color.withValues(alpha: 0), color, color],
-                          stops: const [0, .65, 1],
-                        ),
+        ),
+        if (overflows.value)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: -8,
+            height: expanded.value ? 56 : math.min(96.0, limit + buttonSpace),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: expanded.value
+                    ? null
+                    : LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [color.withValues(alpha: 0), color, color],
+                        stops: const [0, .65, 1],
+                      ),
+              ),
+              child: TextButton(
+                onPressed: () {
+                  expanded.value = !expanded.value;
+                  if (magnetic) {
+                    animateExpansion(
+                      spring,
+                      expanded: expanded.value,
+                      reducedMotion: reduced,
+                    );
+                  }
+                  if (!expanded.value) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (context.mounted) {
+                        Scrollable.ensureVisible(
+                          context,
+                          alignmentPolicy:
+                              ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+                        );
+                      }
+                    });
+                  }
+                },
+                style: TextButton.styleFrom(
+                  alignment: Alignment.bottomCenter,
+                  padding: const EdgeInsets.only(bottom: 16),
                 ),
-                child: TextButton(
-                  onPressed: () {
-                    expanded.value = !expanded.value;
-                    if (!expanded.value) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (context.mounted) {
-                          Scrollable.ensureVisible(
-                            context,
-                            alignmentPolicy: ScrollPositionAlignmentPolicy
-                                .keepVisibleAtStart,
-                          );
-                        }
-                      });
-                    }
-                  },
-                  style: TextButton.styleFrom(
-                    alignment: Alignment.bottomCenter,
-                    padding: const EdgeInsets.only(bottom: 16),
-                  ),
-                  child: Text(expanded.value ? 'Show less' : 'See more'),
-                ),
+                child: !magnetic
+                    ? label
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          label,
+                          const SizedBox(width: 4),
+                          Transform.rotate(
+                            key: const ValueKey('home-expand-arrow'),
+                            angle: math.pi * progress,
+                            child: const Icon(BuzzIcons.chevronDown, size: 16),
+                          ),
+                        ],
+                      ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
+    );
+    if (magnetic) return content;
+    return AnimatedSize(
+      duration: reduced ? Duration.zero : const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: content,
     );
   }
 }
@@ -168,157 +216,6 @@ class _CardMessage extends ConsumerWidget {
       ),
     );
   }
-}
-
-class _MarkReadSwipe extends HookWidget {
-  const _MarkReadSwipe({
-    required this.id,
-    required this.onRead,
-    required this.child,
-  });
-  final String id;
-  final VoidCallback onRead;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    const threshold = .58;
-    final gestureRead = useRef<VoidCallback?>(null);
-    final progress = useValueNotifier(0.0);
-    final pulse = useAnimationController(
-      duration: const Duration(milliseconds: 180),
-    );
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final accent = context.appColors.success;
-    final android = defaultTargetPlatform == TargetPlatform.android;
-    final gestures = MediaQuery.gestureSettingsOf(context);
-    final swipe = Dismissible(
-      dragStartBehavior: android
-          ? DragStartBehavior.down
-          : DragStartBehavior.start,
-      key: ValueKey(id),
-      direction: DismissDirection.endToStart,
-      dismissThresholds: const {DismissDirection.endToStart: threshold},
-      confirmDismiss: (_) async {
-        (gestureRead.value ?? onRead)();
-        gestureRead.value = null;
-        return false;
-      },
-      onUpdate: (details) {
-        if (details.progress == 0) {
-          gestureRead.value = null;
-        } else {
-          gestureRead.value ??= onRead;
-        }
-        progress.value = (details.progress / threshold).clamp(0.0, 1.0);
-        if (details.reached == details.previousReached) return;
-        if (details.reached) {
-          HapticFeedback.mediumImpact();
-          if (!reducedMotion) pulse.forward(from: 0);
-        } else {
-          pulse.reset();
-        }
-      },
-      background: Padding(
-        padding: const EdgeInsetsDirectional.only(end: Grid.sm),
-        child: Align(
-          alignment: AlignmentDirectional.centerEnd,
-          child: ExcludeSemantics(
-            child: AnimatedBuilder(
-              animation: Listenable.merge([progress, pulse]),
-              builder: (context, _) {
-                final amount = progress.value;
-                return Opacity(
-                  opacity: amount,
-                  child: Transform.scale(
-                    scale: reducedMotion
-                        ? 1
-                        : (.5 + .5 * amount) *
-                              (1 + .12 * math.sin(math.pi * pulse.value)),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox.square(
-                          dimension: 44,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: amount == 1
-                                      ? accent
-                                      : Colors.transparent,
-                                ),
-                              ),
-                              CircularProgressIndicator(
-                                value: amount,
-                                strokeWidth: 2,
-                                strokeAlign: -1,
-                                color: accent,
-                                backgroundColor: Colors.transparent,
-                              ),
-                              Icon(
-                                BuzzIcons.check,
-                                size: 22,
-                                color: amount == 1
-                                    ? Colors.white
-                                    : context.colors.primary,
-                              ),
-                            ],
-                          ),
-                        ),
-                        ...[
-                          const SizedBox(height: Grid.quarter),
-                          Text(
-                            'Mark as read',
-                            style: context.textTheme.labelSmall?.copyWith(
-                              color: context.colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ),
-      ),
-      child: android
-          ? MediaQueryOverride(
-              transform: (media) => media.copyWith(gestureSettings: gestures),
-              child: child,
-            )
-          : child,
-    );
-    if (!android) return swipe;
-    // Give the feed a chance to claim diagonal drags at its normal scroll slop.
-    // Leaf overrides keep keyboard frames from rebuilding every card.
-    return MediaQueryOverride(
-      transform: (media) => media.copyWith(
-        gestureSettings: DeviceGestureSettings(
-          touchSlop: 2 * (gestures.touchSlop ?? kTouchSlop),
-        ),
-      ),
-      child: swipe,
-    );
-  }
-}
-
-String _sectionCount(String section, int count) {
-  final label = switch (section) {
-    'Mentions' => 'mention',
-    'Thread replies' => 'thread reply',
-    'DMs' => 'DM',
-    'Solo' => 'Solo update',
-    _ => section,
-  };
-  if (count == 1) return '1 $label';
-  return section == 'Thread replies'
-      ? '$count thread replies'
-      : '$count ${label}s';
 }
 
 NostrEvent _recapEvent(CatchUpEntry item) => NostrEvent(
@@ -479,6 +376,7 @@ class _ReactionBubble extends HookConsumerWidget {
                   onToggle: (emoji) => toggleReaction(
                     context,
                     container,
+                    channelId,
                     TimelineMessage(
                       id: message.id,
                       pubkey: message.pubkey,
@@ -523,7 +421,7 @@ class _ChannelRecap extends StatelessWidget {
   final String? source;
   final CatchUpEntry item;
   final Widget Function(String author, {required double size}) avatar;
-  final Widget footer;
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
@@ -536,6 +434,7 @@ class _ChannelRecap extends StatelessWidget {
       color: ink,
     );
 
+    final titleStyle = typography.copyWith(fontWeight: FontWeight.w600);
     final avatarSize = _cardMessageAvatarSize(context);
     final multipleAuthors = messages.map((e) => e.pubkey).toSet().length > 1;
     Widget bubble(NostrEvent event) => reactionBubble(
@@ -585,26 +484,22 @@ class _ChannelRecap extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (source case final label?) ...[
-          Text(label, style: typography.copyWith(fontWeight: FontWeight.w600)),
+        if (source != null || senderTitle != null) ...[
+          Semantics(
+            headingLevel: 3,
+            container: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(senderTitle ?? source!, style: titleStyle),
+                if (source != null && senderTitle != null)
+                  Text(source!, style: titleStyle),
+              ],
+            ),
+          ),
           const SizedBox(height: Grid.xs),
         ],
         if (sender != null) ...[sender!, const SizedBox(height: Grid.twelve)],
-        if (senderTitle case final title?) ...[
-          Semantics(
-            header: true,
-            container: true,
-            child: Text(
-              title,
-              style: typography.copyWith(
-                fontSize: 32,
-                fontWeight: FontWeight.w500,
-                height: 1.15,
-              ),
-            ),
-          ),
-          const SizedBox(height: Grid.twelve),
-        ],
         if (source != null || sender != null || senderTitle != null)
           const SizedBox(height: Grid.xxs),
         if (exchange != null)
@@ -625,8 +520,7 @@ class _ChannelRecap extends StatelessWidget {
           ]
         else
           bubble(_recapEvent(item)),
-        const SizedBox(height: Grid.sm),
-        footer,
+        if (footer != null) ...[const SizedBox(height: Grid.sm), footer!],
       ],
     );
   }
@@ -693,24 +587,29 @@ class _ReplyFooter extends StatelessWidget {
   final VoidCallback onReact;
   @override
   Widget build(BuildContext context) {
-    const height = 48.0;
-    final style = _secondaryActionStyle(context);
     return Row(
       children: [
         Expanded(
           child: _SecondaryButton(label: 'Reply', onPressed: onReply),
         ),
         const SizedBox(width: Grid.xxs),
-        SizedBox.square(
-          dimension: height,
-          child: IconButton(
-            tooltip: 'React with emoji',
-            onPressed: onReact,
-            style: style,
-            icon: const Icon(BuzzIcons.smile),
-          ),
-        ),
+        _ReactButton(onReact: onReact),
       ],
     );
   }
+}
+
+class _ReactButton extends StatelessWidget {
+  const _ReactButton({required this.onReact});
+  final VoidCallback onReact;
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: 48,
+    child: IconButton(
+      tooltip: 'React with emoji',
+      onPressed: onReact,
+      style: _secondaryActionStyle(context),
+      icon: const Icon(BuzzIcons.smile),
+    ),
+  );
 }

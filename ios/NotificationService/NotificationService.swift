@@ -9,6 +9,7 @@ final class NotificationService: UNNotificationServiceExtension {
   private var resolvedScope: BuzzNotificationCacheScope?
   private var bestAttemptContent: UNMutableNotificationContent?
   private var restrictedFallbackContent: UNMutableNotificationContent?
+  private var wake: Wake?
   private lazy var interactionCleanup = BuzzInteractionCleanupRetry(
     containerURL: ageRestrictionContainerURL, deletion: interactionDeletionDeadline)
   private let communicationPresenter = BuzzCommunicationNotificationPresenter()
@@ -33,7 +34,9 @@ final class NotificationService: UNNotificationServiceExtension {
   // coming up or dropping).
   private var session: URLSession?
   private var resolver: BuzzPushNotificationResolving?
-  private func makeResolver(session: URLSession) -> BuzzPushNotificationResolving {
+  private func makeResolver(
+    session: URLSession, tally: BuzzPushWakeTally
+  ) -> BuzzPushNotificationResolving {
     let keychainAccessGroup =
       Bundle.main.object(
         forInfoDictionaryKey: "BuzzKeychainAccessGroup"
@@ -51,8 +54,30 @@ final class NotificationService: UNNotificationServiceExtension {
       },
       notificationCache: notificationCache,
       avatarLoader: notificationAvatarLoader,
-      assertionIssuer: Self.assertionIssuer
+      assertionIssuer: Self.assertionIssuer,
+      verifiedNames: verifiedNameReader,
+      tally: tally
     )
+  }
+
+  /// Names the app has already verified, offered to each notification without a lookup.
+  private lazy var verifiedNameReader: (any BuzzVerifiedNameReading)? = appGroupIdentifier
+    .flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+    .map { BuzzVerifiedNameStore(containerURL: $0) }
+
+  /// One push being handled, for its outcome record.
+  private struct Wake {
+    let receivedAt = Date()
+    let startedNanos = DispatchTime.now().uptimeNanoseconds
+    let tally = BuzzPushWakeTally()
+    /// Set once the notification carries a message, so a late expiry still counts it shown.
+    var resolved = false
+  }
+
+  /// What the content handed to `finish` stands for.
+  private enum Shown {
+    case message
+    case generic(BuzzPushWakeOutcome.Reason, BuzzPushWakeOutcome.Failure? = nil)
   }
 
   /// Process-wide, so consecutive notifications reuse an assertion until it nears expiry.
@@ -142,8 +167,11 @@ final class NotificationService: UNNotificationServiceExtension {
   ) {
     resolvedScope = nil
     handoff = BuzzNotificationHandoff(handler: contentHandler)
+    let wake = Wake()
+    self.wake = wake
     guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
-      finish(request.content)
+      // The gateway's own text shows, and no community was asked.
+      finish(request.content, shown: .generic(.notQueried))
       return
     }
     // Workaround until https://github.com/block/buzz/pull/8431 lands.
@@ -166,7 +194,7 @@ final class NotificationService: UNNotificationServiceExtension {
     configuration.httpShouldSetCookies = false
     let session = URLSession(configuration: configuration)
     self.session = session
-    let resolver = makeResolver(session: session)
+    let resolver = makeResolver(session: session, tally: wake.tally)
     self.resolver = resolver
     resolver.resolve { [weak self] resolution in
       guard let self else { return }
@@ -174,7 +202,7 @@ final class NotificationService: UNNotificationServiceExtension {
         guard let scope = resolution.notificationScope, self.isCurrent(scope),
           self.resolver?.isStillAuthorized() == true
         else {
-          self.finish(Self.restrictedFallback(from: content))
+          self.finish(Self.restrictedFallback(from: content), shown: .generic(.restricted))
           return
         }
         self.resolvedScope = scope
@@ -199,33 +227,44 @@ final class NotificationService: UNNotificationServiceExtension {
           content.userInfo = userInfo
         }
         self.bestAttemptContent = content
+        self.wake?.resolved = true
         // finish re-checks scope, authorization and age restriction.
         self.finish(
-          self.communicationPresenter.present(ordinaryContent: content, resolution: resolution))
+          self.communicationPresenter.present(ordinaryContent: content, resolution: resolution),
+          shown: .message)
         return
       }
-      self.finish(content)
+      let (reason, failure) = wake.tally.genericReason
+      self.finish(content, shown: .generic(reason, failure))
     }
   }
 
   override func serviceExtensionTimeWillExpire() {
     if let bestAttemptContent {
-      finish(bestAttemptContent)
+      finish(bestAttemptContent, shown: wake?.resolved == true ? .message : .generic(.expired))
     }
   }
 
-  private func finish(_ content: UNNotificationContent) {
+  private func finish(_ content: UNNotificationContent, shown: Shown) {
     // Cancelling on expiry also stops a retry that is running or about to start.
     resolver?.cancel()
     session?.invalidateAndCancel()
     session = nil
-    handoff?.finish(
+    let revoked =
       resolvedScope.map { isCurrent($0) && resolver?.isStillAuthorized() != false } == false
-        ? Self.restrictedFallback(from: content) : content,
+    // Set only by the one call that hands the notification over.
+    var handedOver: Shown?
+    defer {
+      if let handedOver { record(handedOver) }
+    }
+    handoff?.finish(
+      revoked ? Self.restrictedFallback(from: content) : content,
       restrictedFallback: restrictedFallbackContent ?? Self.restrictedFallback(from: content),
       handoffIfAllowed: { deliver in
-        BuzzAgeRestrictionSession.handoffIfAllowed(
+        let allowed = BuzzAgeRestrictionSession.handoffIfAllowed(
           containerURL: ageRestrictionContainerURL, deliver: deliver)
+        handedOver = allowed && !revoked ? shown : .generic(.restricted)
+        return allowed
       }
     ) { [self] in
       // The service deadline cannot wait for Intents cleanup. The safe content
@@ -239,6 +278,27 @@ final class NotificationService: UNNotificationServiceExtension {
         center.removeAllPendingNotificationRequests()
       }
     }
+  }
+
+  /// Leaves this wake's outcome for the app to count. Runs after the handoff, so writing it
+  /// never delays the notification; a failed write loses only this record.
+  private func record(_ shown: Shown) {
+    guard let wake, let containerURL = ageRestrictionContainerURL else { return }
+    self.wake = nil
+    let outcome: BuzzPushWakeOutcome
+    let durationMillis = Int64(
+      (DispatchTime.now().uptimeNanoseconds - wake.startedNanos) / 1_000_000)
+    switch shown {
+    case .message:
+      outcome = BuzzPushWakeOutcome(
+        result: .shown, receivedAt: wake.receivedAt, durationMillis: durationMillis)
+    case .generic(let reason, let failure):
+      outcome = BuzzPushWakeOutcome(
+        result: .generic, reason: reason, failure: failure, receivedAt: wake.receivedAt,
+        durationMillis: durationMillis)
+    }
+    do { try BuzzPushWakeOutcomeStore(containerURL: containerURL).save(outcome) }
+    catch { NSLog("Push wake outcome not saved: %@", String(describing: error)) }
   }
 
   private var ageRestrictionContainerURL: URL? {

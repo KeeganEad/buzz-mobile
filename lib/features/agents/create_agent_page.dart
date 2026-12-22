@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'agent_avatar_hero.dart';
 import 'agent_character_artwork.dart';
 
@@ -115,27 +116,29 @@ class CreateAgentPage extends HookConsumerWidget {
         name.text.trim().isNotEmpty &&
         validAgentModelSelection(catalog, model.value, effort.value);
     InputDecoration fieldDecoration(String label, {String? hint}) =>
-        InputDecoration(
-          hintText: hint,
-          filled: false,
-          fillColor: context.colors.surfaceContainerHighest,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: Grid.xs,
-            vertical: Grid.xs,
-          ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(Radii.container),
-            borderSide: BorderSide.none,
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(Radii.container),
-            borderSide: BorderSide.none,
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(Radii.container),
-            borderSide: BorderSide.none,
-          ),
-        );
+        expressiveAndroid
+        ? editorField(hint)
+        : InputDecoration(
+            hintText: hint,
+            filled: false,
+            fillColor: context.colors.surfaceContainerHighest,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: Grid.xs,
+              vertical: Grid.xs,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(Radii.container),
+              borderSide: BorderSide.none,
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(Radii.container),
+              borderSide: BorderSide.none,
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(Radii.container),
+              borderSide: BorderSide.none,
+            ),
+          );
 
     Future<void> create() async {
       error.value = null;
