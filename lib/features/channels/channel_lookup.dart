@@ -17,15 +17,26 @@ final channelByIdProvider = Provider.autoDispose.family<Channel?, String>(
 extension ChannelLinkLookup on ChannelsNotifier {
   /// Read the target and our membership together. Public metadata on its
   /// own cannot tell a recent join from a read-only preview.
-  Future<Channel?> fetchLinkedChannel(String id, Duration timeout) async {
+  Future<Channel?> fetchLinkedChannel(String id, Duration timeout) =>
+      _withOpeningAuthority(
+        id,
+        (authorities) => _readLinkedChannel(id, timeout, authorities),
+      );
+
+  Future<Channel?> _readLinkedChannel(
+    String id,
+    Duration timeout,
+    MembershipAuthorityStore authorities,
+  ) async {
     final me = _lifecycleRef.read(myPubkeyProvider);
     final session = _lifecycleRef.read(relaySessionProvider.notifier);
-    final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
+
     final events = await session.queryRelay([
-      NostrFilters.channelMetadata([id]),
+      _strongChannelMetadata(id),
       if (me != null) ...[
         NostrFilter(
           kinds: const [39002],
+          extensions: const {'consistency': 'strong'},
           tags: {
             '#d': [id],
             '#p': [me],
@@ -85,6 +96,23 @@ extension ChannelLinkLookup on ChannelsNotifier {
       isMember: member,
       displayNames: names,
     );
+  }
+
+  // A newer directory revision can arrive before or during either lookup.
+  Future<Channel?> _withOpeningAuthority(
+    String id,
+    Future<Channel?> Function(MembershipAuthorityStore) read,
+  ) async {
+    final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
+    final finish = authorities.beginOpen(id);
+    try {
+      _seedOpenFromDirectory(id, authorities);
+      final channel = await read(authorities);
+      if (channel != null) authorities.acceptChannel(channel);
+      return channel;
+    } finally {
+      finish();
+    }
   }
 
   /// Restore Messages and live mentions through the usual batched list read.
@@ -158,15 +186,15 @@ extension _ChannelMetadataRead on ChannelsNotifier {
     if (!strong) {
       return session.fetchHistory(NostrFilters.channelMetadata([channelId]));
     }
-    return session.queryRelay([
-      NostrFilter(
-        kinds: const [39000],
-        tags: {
-          '#d': [channelId],
-        },
-        limit: 1,
-        extensions: const {'consistency': 'strong'},
-      ),
-    ]);
+    return session.queryRelay([_strongChannelMetadata(channelId)]);
   }
+
+  NostrFilter _strongChannelMetadata(String channelId) => NostrFilter(
+    kinds: const [39000],
+    tags: {
+      '#d': [channelId],
+    },
+    limit: 1,
+    extensions: const {'consistency': 'strong'},
+  );
 }

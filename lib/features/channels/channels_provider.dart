@@ -1077,31 +1077,17 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// filters the read by the caller's access, so call this only on a
   /// connected session. Like directory discovery, a private channel or DM
   /// opens only from the member list. Returns null when no channel qualifies.
-  Future<Channel?> fetchOpenChannel(
-    String channelId, {
-    bool strong = false,
-  }) async {
-    final authorities = ref.read(membershipAuthorityStoreProvider);
-    final finish = authorities.beginOpen(channelId);
-    try {
-      _seedOpenFromDirectory(channelId, authorities);
-      final metas = await _readChannelMetadata(channelId, strong: strong);
-      final latest = _latestChannelEvents(metas, kind: 39000)[channelId];
-      if (latest == null) return null;
-      final data = ChannelData.fromEvent(latest);
-      if (data.visibility == 'private' || data.channelType == 'dm') return null;
-      final channel = _channelFromMeta(
-        latest,
-        data,
-        authorities,
-        isMember: false,
-      );
-      authorities.acceptChannel(channel);
-      return channel;
-    } finally {
-      finish();
-    }
-  }
+  Future<Channel?> fetchOpenChannel(String channelId, {bool strong = false}) =>
+      _withOpeningAuthority(channelId, (authorities) async {
+        final metas = await _readChannelMetadata(channelId, strong: strong);
+        final latest = _latestChannelEvents(metas, kind: 39000)[channelId];
+        if (latest == null) return null;
+        final data = ChannelData.fromEvent(latest);
+        if (data.visibility == 'private' || data.channelType == 'dm') {
+          return null;
+        }
+        return _channelFromMeta(latest, data, authorities, isMember: false);
+      });
 
   /// Makes the directory available to a reader that just opened: restores
   /// the saved copy or reads the whole directory, then checks the relay for

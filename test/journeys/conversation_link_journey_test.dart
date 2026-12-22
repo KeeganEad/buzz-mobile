@@ -1,3 +1,5 @@
+import 'package:buzz/shared/deeplink/deep_link.dart';
+import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/message_link_finders.dart';
@@ -14,6 +16,7 @@ void main() {
       const missing = '55555555-5555-4555-8555-555555555555';
       const joined = '66666666-6666-4666-8666-666666666666';
       const hidden = '77777777-7777-4777-8777-777777777777';
+      const room = '88888888-8888-4888-8888-888888888888';
       const base = 'https://relay.test/open';
       final app = await AppJourney.start(
         tester,
@@ -22,6 +25,12 @@ void main() {
       final message = app.teammatePosts(listed, 'Review these icons');
       final target = app.teammatePosts(joined, 'From another device');
       final reply = app.teammatePosts(joined, 'Thread update', replyTo: target);
+      final earlier = app.teammatePosts(source, 'Previous decision');
+      app.teammatePosts(
+        source,
+        '[Earlier]($base/message?channel=$source&id=${earlier.id}) '
+        '[Room]($base/channel/$room)',
+      );
       app.teammatePosts(
         source,
         '[Icons]($base/message?channel=$listed&id=${message.id}) '
@@ -66,17 +75,79 @@ void main() {
         await tester.pump();
       }
 
+      await tap('Earlier');
+      await app.settle();
+      app.expectSees(['Previous decision']);
+      await app.back();
+      await app.tapText('general');
+
+      relay.seed([
+        relay.sign(
+          kind: 39000,
+          tags: [
+            ['d', room],
+            ['name', 'huddle-88888888'],
+            ['t', 'stream'],
+            ['private'],
+            ['ttl', '3600'],
+          ],
+        ),
+        relay.sign(
+          kind: 39002,
+          tags: [
+            ['d', room],
+            ['p', relay.pubkey],
+          ],
+        ),
+      ]);
+      await tap('Room');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Conversation not found here'), findsOneWidget);
+      await app.settle(const Duration(seconds: 5));
+
+      final interrupted = relay.holdQuery(
+        matching: (filter) => (filter['#d'] as List?)?.contains(garden) == true,
+      );
+      await tap('Garden');
+      expect(loading, findsOneWidget);
+      addTearDown(() => pendingPushNotificationLink.value = null);
+      pendingPushNotificationLink.value = MessageDeepLink(
+        channelId: listed,
+        messageId: message.id,
+      );
+      await app.settle();
+      app.expectSees(['design']);
+      interrupted.complete();
+      await app.settle();
+      app.expectSees(['Review these icons']);
+      await app.back();
+      app.expectSees(['Previous decision']);
+
       await tap('Icons');
       expect(loading, findsNothing);
       await app.settle();
       app.expectSees(['Review these icons']);
       await app.back();
-      final lookup = relay.holdQuery();
+      // A join on another device can still be missing on a replica.
+      final lookup = relay.holdQuery(
+        matching: (filter) =>
+            filter['consistency'] == 'strong' &&
+            (filter['#d'] as List?)?.contains(joined) == true,
+      );
+
       await tap('Thread');
       expect(loading, findsOneWidget);
       app.teammatePosts(source, 'New while opening');
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
+      final request = relay.queries.lastWhere(
+        (batch) =>
+            batch.any((f) => (f['#d'] as List?)?.contains(joined) == true),
+      );
+      expect([
+        for (final f in request)
+          if (f['consistency'] == 'strong') ...(f['kinds'] as List),
+      ], unorderedEquals([39000, 39002]));
       lookup.complete();
       await app.settle();
       app.expectSees(['Thread update', 'Reply']);

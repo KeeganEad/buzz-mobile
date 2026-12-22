@@ -6136,6 +6136,16 @@ class _FakeRelaySession extends RelaySessionNotifier {
           if (since == null || event.createdAt >= since) event,
       ];
     }
+    if (filters.any(
+      (f) => f.kinds.contains(39000) && f.tags.containsKey('#d'),
+    )) {
+      final meta = filters.firstWhere((f) => f.kinds.contains(39000));
+      return _matching(filters, [
+        ...memberships,
+        ...await fetchHistory(meta),
+        ...creations,
+      ]);
+    }
     queryBatches.add(filters);
     if (_explicitChannelValues(filters) > kMaxExplicitChannelValues) {
       throw RelayException(400, '{"error":"too many explicit channels"}');

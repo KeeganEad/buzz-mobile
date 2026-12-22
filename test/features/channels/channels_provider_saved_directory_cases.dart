@@ -160,11 +160,15 @@ void _savedDirectoryCases() {
               await app.launch();
             }
 
+            Future<Channel?> searchHit() => app.channels.fetchLinkedChannel(
+              _channelA,
+              const Duration(seconds: 5),
+            );
             late Future<Channel?> hit;
             if (order != 'before tap') {
               app.session.pauseNextMemberMetadataQuery();
               final started = app.session.nextMemberMetadataQueryStarted;
-              hit = app.channels.fetchOpenChannel(_channelA);
+              hit = searchHit();
               await started;
             }
             app.session.metadata = [
@@ -193,7 +197,7 @@ void _savedDirectoryCases() {
             if (order == 'before tap') {
               // A held public row cannot authorize an open on its own.
               app.session.metadata = [];
-              expect(await app.channels.fetchOpenChannel(_channelA), isNull);
+              expect(await searchHit(), isNull);
               expect(app.channels.channelForLink(_channelA), isNull);
               expect(
                 app.container
@@ -203,7 +207,7 @@ void _savedDirectoryCases() {
               );
               // A lagging reader still names the former manager.
               app.session.metadata = [old];
-              hit = app.channels.fetchOpenChannel(_channelA);
+              hit = searchHit();
             } else {
               app.session.resumePausedMemberMetadataQuery();
             }
