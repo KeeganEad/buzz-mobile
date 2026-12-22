@@ -14,7 +14,6 @@ import 'bestie_transcription_status.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/composer_geometry.dart';
 import 'landing_highlight.dart';
-import 'landing_highlight_scope.dart';
 import 'message_author_visibility.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';

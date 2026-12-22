@@ -38,7 +38,6 @@ import 'package:buzz/features/channels/bestie_welcome_storage.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/landing_highlight.dart';
-import 'package:buzz/features/channels/landing_highlight_scope.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';

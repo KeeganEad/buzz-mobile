@@ -8,6 +8,8 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import 'landing_highlight_scope.dart';
 
+export 'landing_highlight_scope.dart';
+
 /// How long a landed-on message stays tinted before it starts to fade.
 const landingHighlightHold = Duration(milliseconds: 1500);
 
