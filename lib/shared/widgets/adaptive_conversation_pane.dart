@@ -157,14 +157,19 @@ const voiceNoteHeldNotice = 'Finish or discard your voice note first';
 /// the way the pane gate refuses it. Staged attachments survive being
 /// covered, so they don't count. [navigator] defaults to the one above
 /// [context].
-bool mayCoverConversation(BuildContext context, {NavigatorState? navigator}) {
+bool mayCoverConversation(
+  BuildContext context, {
+  NavigatorState? navigator,
+  bool includeNested = false,
+}) {
   final stack = navigator ?? Navigator.of(context);
-  // A root presentation also covers recordings in nested detail panes.
+  // The blocking lookup dialog also covers recordings in nested detail panes.
   final covered = _coverGuards.entries.any((entry) {
     final owner = entry.key.navigator;
     if (owner == null || !owner.mounted) return false;
     return (owner == stack ||
-            Navigator.of(owner.context, rootNavigator: true) == stack) &&
+            (includeNested &&
+                Navigator.of(owner.context, rootNavigator: true) == stack)) &&
         entry.value.any((guard) => guard());
   });
   if (!covered) return true;

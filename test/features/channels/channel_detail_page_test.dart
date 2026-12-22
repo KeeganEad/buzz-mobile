@@ -152,6 +152,7 @@ import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/huddle/huddle.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
+import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';

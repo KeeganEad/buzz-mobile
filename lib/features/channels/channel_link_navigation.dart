@@ -116,7 +116,13 @@ Future<Channel?> resolveChannelToOpen(
   if (listed != null) return listed;
 
   final navigator = Navigator.of(context, rootNavigator: true);
-  if (!mayCoverConversation(context, navigator: navigator)) return null;
+  if (!mayCoverConversation(
+    context,
+    navigator: navigator,
+    includeNested: true,
+  )) {
+    return null;
+  }
   final page = ModalRoute.of(context);
   final connection = container.read(relayConfigProvider);
   final key = (page, connection, channelId);

@@ -380,28 +380,41 @@ void _conversationPathWorkTests() {
     });
 
     testWidgets(
-      'an unlisted search result protects a recording in the detail pane',
+      'Search protects a pane recording but a notification opens its chat',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(1024, 768);
         addTearDown(tester.view.reset);
         final pane = ConversationPaneController();
         addTearDown(pane.dispose);
+        PendingDeepLinkNotifier.debugUriStreamOverride = const Stream.empty();
+        addTearDown(() {
+          PendingDeepLinkNotifier.debugUriStreamOverride = null;
+          pendingPushNotificationLink.value = null;
+        });
+        final other = Channel.fromJson({
+          ..._testChannel.toJson(),
+          'id': _otherChannelId,
+          'name': 'random',
+        });
         await tester.pumpWidget(
           _buildTestable(
-            messages: const [],
+            messages: [root],
+            channels: [_testChannel, other],
             users: users,
             extraOverrides: overrides(),
             navigatorObservers: [appRouteObserver],
-            home: AdaptiveConversationPane(
-              controller: pane,
-              list: Builder(
-                builder: (context) => TextButton(
-                  onPressed: () => resolveChannelToOpen(
-                    context,
-                    _ChannelMetadataRelaySession.unlistedId,
+            home: DeepLinkDispatcher(
+              child: AdaptiveConversationPane(
+                controller: pane,
+                list: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => resolveChannelToOpen(
+                      context,
+                      _ChannelMetadataRelaySession.unlistedId,
+                    ),
+                    child: const Text('Search result'),
                   ),
-                  child: const Text('Search result'),
                 ),
               ),
             ),
@@ -417,6 +430,21 @@ void _conversationPathWorkTests() {
         await tester.pumpAndSettle();
         expect(find.text(voiceNoteHeldNotice), findsOneWidget);
         expect(recording, findsOneWidget);
+        pendingPushNotificationLink.value = MessageDeepLink(
+          channelId: other.id,
+          messageId: root.id,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+              .channel
+              .id,
+          other.id,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(recording, findsNothing);
       },
     );
 
