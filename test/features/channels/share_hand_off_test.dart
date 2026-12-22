@@ -175,6 +175,18 @@ void main() {
 
   for (final (name, manifest) in [
     (
+      'a community that fails to switch',
+      {
+        'version': 1,
+        'target': shareConversationIdentifier(
+          communityId: 'switch-fails',
+          channelId: 'channel-1',
+        ),
+        'text': ['hello'],
+        'files': ['shot.png'],
+      },
+    ),
+    (
       'a conversation in a community this device no longer has',
       {
         'version': 1,
@@ -211,7 +223,12 @@ void main() {
     ('a missing manifest', null),
   ]) {
     testWidgets('a share to $name is reported and dropped', (tester) async {
-      if (manifest != null) writeShare(manifest);
+      if (manifest != null) {
+        writeShare(
+          manifest,
+          files: (manifest['files'] as List?)?.cast<String>() ?? const [],
+        );
+      }
 
       final container = await pumpDispatcher(tester);
 
@@ -264,6 +281,16 @@ class _FakePendingDeepLinkNotifier extends PendingDeepLinkNotifier {
 
   @override
   BuzzDeepLink? build() => link;
+
+  @override
+  Future<DeepLinkCommunityPreparation> prepareCommunity(
+    String? communityId,
+  ) async {
+    if (communityId == 'switch-fails') {
+      return DeepLinkCommunityPreparation.failed;
+    }
+    return super.prepareCommunity(communityId);
+  }
 }
 
 class _ConnectedSession extends RelaySessionNotifier {

@@ -229,6 +229,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
           kind: ToastKind.error,
         );
       case DeepLinkCommunityPreparation.failed:
+        ref.read(pendingDeepLinkProvider.notifier).consume();
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
           const SnackBar(content: Text('Couldn’t open community')),
           kind: ToastKind.error,
@@ -277,15 +278,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         unawaited(_dispatchNavigableLink(link));
       case DeepLinkCommunityPreparation.switched:
         await _afterCommunitySwitch(link);
-      case DeepLinkCommunityPreparation.unavailable:
-        ref.read(pendingDeepLinkProvider.notifier).consume();
+      case DeepLinkCommunityPreparation.unavailable ||
+          DeepLinkCommunityPreparation.failed ||
+          null:
         _rejectShare(link);
-        _maybeDispatch(ref.read(pendingDeepLinkProvider));
-      case DeepLinkCommunityPreparation.failed || null:
-        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
-          const SnackBar(content: Text('Couldn’t open community')),
-          kind: ToastKind.error,
-        );
+        ref.read(pendingDeepLinkProvider.notifier).consume();
     }
   }
 
@@ -431,6 +428,12 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         }
       } catch (error) {
         debugPrint('deep-link: failed to prepare invite: $error');
+        if (mounted &&
+            !consumed &&
+            identical(ref.read(pendingDeepLinkProvider), link)) {
+          ref.read(pendingDeepLinkProvider.notifier).consume();
+          consumed = true;
+        }
         if (navigatorContext.mounted) {
           messenger?.showFeedbackSnackBar(
             const SnackBar(

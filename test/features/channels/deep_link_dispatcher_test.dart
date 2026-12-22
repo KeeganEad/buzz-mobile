@@ -781,36 +781,65 @@ void main() {
     expect(destination.link, link);
   });
 
-  testWidgets('retains invite and surfaces prepare failure', (tester) async {
-    const link = InviteDeepLink(
-      relayUrl: 'wss://relay.example.com',
-      code: 'invite-code',
-    );
-    final container = ProviderContainer(
-      overrides: [
-        communityStorageProvider.overrideWithValue(_ThrowingCommunityStorage()),
-        pendingDeepLinkProvider.overrideWith(
-          () => _FakePendingDeepLinkNotifier(link),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const MaterialApp(
-          home: DeepLinkDispatcher(child: Scaffold(body: SizedBox())),
-        ),
+  for (final (link, error) in const <(BuzzDeepLink, String)>[
+    (
+      InviteDeepLink(relayUrl: 'wss://relay.example.com', code: 'invite-code'),
+      'Couldn’t open invite. Reopen the link.',
+    ),
+    (
+      MessageDeepLink(
+        communityId: 'community-2',
+        channelId: 'channel-1',
+        messageId: 'message-2',
       ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(container.read(pendingDeepLinkProvider), same(link));
-    expect(container.read(inviteJoinProvider).status, InviteJoinStatus.idle);
-    expect(find.text('Couldn’t open invite. Reopen the link.'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      'Couldn’t open community',
+    ),
+  ]) {
+    testWidgets('failed ${link.runtimeType} preparation releases later links', (
+      tester,
+    ) async {
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          communityStorageProvider.overrideWithValue(
+            _ThrowingCommunityStorage(),
+          ),
+          pendingDeepLinkProvider.overrideWith(
+            () => _FakePendingDeepLinkNotifier(link),
+          ),
+          channelsProvider.overrideWith(
+            () => _FakeChannelsNotifier(Future.value([_linkedForum])),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final pending = container.read(pendingDeepLinkProvider.notifier);
+      pending.open(Uri.parse(_channelLink));
+      final opened = <BuzzDeepLink>[];
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: DeepLinkDispatcher(
+              destinationBuilder: (channel, link) {
+                opened.add(link);
+                return _CapturedDestination(channel: channel, link: link);
+              },
+              child: const Scaffold(body: SizedBox()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(container.read(pendingDeepLinkProvider), isNull);
+      expect(container.read(inviteJoinProvider).status, InviteJoinStatus.idle);
+      expect(find.text(error, skipOffstage: false), findsOneWidget);
+      expect(opened, [const ChannelDeepLink(channelId: _linkedChannelId)]);
+      pending.open(Uri.parse(_channelLink));
+      await tester.pumpAndSettle();
+      expect(opened, hasLength(2));
+    });
+  }
 
   testWidgets('prepares an invite once while listeners re-enter', (
     tester,
