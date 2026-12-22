@@ -289,7 +289,8 @@ class _SliverChannelsList extends HookConsumerWidget {
         ? _QuickFilter.all
         : quick.value;
     final filtered = quickFilter != _QuickFilter.all;
-    final groupRead = quickFilter == _QuickFilter.unreads
+    // Until read state is ready, Unreads says it is checking, as without groups.
+    final groupRead = quickFilter == _QuickFilter.unreads && readState.isReady
         ? ref.watch(groupReadStatusProvider)
         : GroupReadStatus.settled;
     final pinned = soloSliver == null
