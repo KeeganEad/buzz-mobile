@@ -392,11 +392,8 @@ void _conversationPathWorkTests() {
           PendingDeepLinkNotifier.debugUriStreamOverride = null;
           pendingPushNotificationLink.value = null;
         });
-        final other = Channel.fromJson({
-          ..._testChannel.toJson(),
-          'id': _otherChannelId,
-          'name': 'random',
-        });
+        final other = _channel(id: _otherChannelId, name: 'random');
+        final link = MessageDeepLink(channelId: other.id, messageId: root.id);
         await tester.pumpWidget(
           _buildTestable(
             messages: [root],
@@ -408,12 +405,20 @@ void _conversationPathWorkTests() {
               child: AdaptiveConversationPane(
                 controller: pane,
                 list: Builder(
-                  builder: (context) => TextButton(
-                    onPressed: () => resolveChannelToOpen(
-                      context,
-                      _ChannelMetadataRelaySession.unlistedId,
-                    ),
-                    child: const Text('Search result'),
+                  builder: (context) => Column(
+                    children: [
+                      TextButton(
+                        onPressed: () => resolveChannelToOpen(
+                          context,
+                          _ChannelMetadataRelaySession.unlistedId,
+                        ),
+                        child: const Text('Search result'),
+                      ),
+                      MessageContent(
+                        content:
+                            '[Listed message](buzz://message?channel=${other.id}&id=${root.id})',
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -430,10 +435,15 @@ void _conversationPathWorkTests() {
         await tester.pumpAndSettle();
         expect(find.text(voiceNoteHeldNotice), findsOneWidget);
         expect(recording, findsOneWidget);
-        pendingPushNotificationLink.value = MessageDeepLink(
-          channelId: other.id,
-          messageId: root.id,
-        );
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(find.text(voiceNoteHeldNotice), findsNothing);
+        // A listed link from the list pane skips the lookup dialog.
+        await tester.tapAt(linkCenter(tester, 'Listed message'));
+        await tester.pumpAndSettle();
+        expect(find.text(voiceNoteHeldNotice), findsOneWidget);
+        expect(recording, findsOneWidget);
+        pendingPushNotificationLink.value = link;
         await tester.pumpAndSettle();
         expect(
           tester

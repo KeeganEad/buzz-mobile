@@ -160,10 +160,10 @@ const voiceNoteHeldNotice = 'Finish or discard your voice note first';
 bool mayCoverConversation(
   BuildContext context, {
   NavigatorState? navigator,
-  bool includeNested = false,
+  bool includeNested = true,
 }) {
   final stack = navigator ?? Navigator.of(context);
-  // The blocking lookup dialog also covers recordings in nested detail panes.
+  // A root presentation also covers recordings in nested detail panes.
   final covered = _coverGuards.entries.any((entry) {
     final owner = entry.key.navigator;
     if (owner == null || !owner.mounted) return false;

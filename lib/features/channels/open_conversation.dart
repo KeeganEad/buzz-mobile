@@ -81,6 +81,7 @@ Future<void> openConversation(
   String? selectionId,
   VoidCallback? onOpened,
   bool usePane = true,
+  bool allowCoveringPaneRecording = false,
   bool replacing = false,
   bool returnToChat = false,
   NavigatorState? navigator,
@@ -148,7 +149,14 @@ Future<void> openConversation(
     return;
   }
   // A page over the conversation hides it, ending a voice note it holds.
-  if (!replacing && !mayCoverConversation(context, navigator: stack)) return;
+  if (!replacing &&
+      !mayCoverConversation(
+        context,
+        navigator: stack,
+        includeNested: !allowCoveringPaneRecording,
+      )) {
+    return;
+  }
   final route =
       routeBuilder?.call(builder) ?? MaterialPageRoute<void>(builder: builder);
   final closed = replacing ? stack!.pushReplacement(route) : stack!.push(route);
