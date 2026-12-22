@@ -44,28 +44,29 @@ void main() {
     (17, 'wide close'),
     (17, 'wide immediate close'),
     (17, 'thread'),
+    (17, 'wide dialog'),
     (120, 'stay'),
     (120, 'latest'),
     (120, 'second hit'),
     (120, 'Page Up'),
     (120, 'Page Down'),
-    (120, 'oldest hidden Page Up'),
+    (320, 'oldest hidden Page Up'),
     (120, 'oldest hit'),
     (120, 'both oldest'),
-    (120, 'oldest newer'),
-    (120, 'oldest jump'),
+    (120, 'newer'),
+    (120, 'jump'),
     (120, 'oldest retry'),
-    (120, 'oldest hidden'),
-    (120, 'oldest hidden held Latest'),
-    (120, 'oldest hidden held Back'),
-    (120, 'oldest hidden reverse drag'),
-    (120, 'oldest hidden reverse tap'),
-    (370, 'oldest hidden held thread'),
-    (370, 'oldest hidden capped'),
-    (370, 'oldest hidden reverse drag'),
-    (370, 'oldest hidden reverse tap'),
-    (120, 'oldest hidden live during'),
-    (120, 'oldest hidden live after'),
+    (320, 'oldest hidden'),
+    (320, 'oldest hidden held Latest'),
+    (320, 'oldest hidden held Back'),
+    (320, 'oldest hidden reverse drag'),
+    (320, 'oldest hidden reverse tap'),
+    (570, 'oldest hidden held thread'),
+    (570, 'oldest hidden capped'),
+    (570, 'oldest hidden reverse drag'),
+    (570, 'oldest hidden reverse tap'),
+    (320, 'oldest hidden live during'),
+    (320, 'oldest hidden live after'),
     (120, 'join'),
     (120, 'failure'),
   ]) {
@@ -282,6 +283,22 @@ void main() {
           return route;
         }
 
+        if (leave == 'wide dialog') {
+          await openResult();
+          final dialog = DialogRoute<void>(
+            context: navigator.context,
+            builder: (_) => const Dialog(),
+          );
+          unawaited(navigator.push(dialog));
+          await tester.pumpAndSettle();
+          expect(find.text('search hit'), findsOneWidget);
+          expect(reads(), 1);
+          navigator.pop();
+          await tester.pumpAndSettle();
+          expect(find.text('row 12'), findsOneWidget);
+          expect(reads(), 2);
+          return;
+        }
         final held = relay.holdQuery();
         final route = await openResult();
         for (var i = 0; i < 10 && reads() < 2; i++) {
@@ -341,6 +358,9 @@ void main() {
                 ..sort(compareChannelTimelineEventsChronologically);
           if (leave == 'oldest retry' || leave.startsWith('oldest hidden')) {
             final failure = leave == 'oldest retry';
+            // Hidden pages leave the oldest row on screen, so ordinary fill
+            // spends its five pages before offering the button.
+            final filled = failure ? 2 : 6;
             void failPage() => relay.failQuery((f) => f['top_level'] == true);
             if (failure) failPage();
             final held = leave.endsWith('during') ? relay.holdQuery() : null;
@@ -352,7 +372,7 @@ void main() {
             for (var i = 0; i < 10 && reads() < 2; i++) {
               await tester.pump();
             }
-            expect(reads(), 2);
+            expect(reads(), held == null ? filled : 2);
             final button = find.text('Load earlier messages');
             final container = ProviderScope.containerOf(
               tester.element(find.byType(ChannelDetailPage)),
@@ -379,10 +399,10 @@ void main() {
               position.jumpTo(position.maxScrollExtent);
               await tester.pumpAndSettle();
               expect(position.pixels, position.maxScrollExtent);
-              expect(reads(), 2);
+              expect(reads(), filled);
               await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
               await tester.pumpAndSettle();
-              expect(reads(), 4);
+              expect(reads(), filled + 2);
               expectVisibleHistory();
               return;
             }
@@ -390,13 +410,13 @@ void main() {
               final page = relay.holdQuery();
               await tester.tap(button);
               await tester.pump();
-              expect(reads(), 3);
+              expect(reads(), filled + 1);
               if (leave.endsWith('Back')) {
                 await open(closed: true);
                 page.complete();
                 await tester.pumpAndSettle();
                 expect(tester.takeException(), isNull);
-                expect(reads(), 3);
+                expect(reads(), filled + 1);
                 return;
               }
               if (leave.endsWith('thread')) {
@@ -406,7 +426,7 @@ void main() {
                 await cover(navigator);
                 page.complete();
                 await tester.pumpAndSettle();
-                expect(reads(), 3);
+                expect(reads(), filled + 1);
                 expect(
                   find.byKey(
                     const ValueKey('buzz-loading-indicator-spinner'),
@@ -416,10 +436,10 @@ void main() {
                 );
                 navigator.pop();
                 await tester.pumpAndSettle();
-                expect(reads(), 8);
+                expect(reads(), filled + 6);
                 await tester.tap(button);
                 await tester.pumpAndSettle();
-                expect(reads(), 9);
+                expect(reads(), filled + 7);
                 expectVisibleHistory();
                 return;
               }
@@ -433,8 +453,8 @@ void main() {
               expect(newest, findsOneWidget);
               page.complete();
               await tester.pumpAndSettle();
-              expect(reads(), 3);
-              for (var i = 0; i < 24 && reads() == 3; i++) {
+              expect(reads(), filled + 1);
+              for (var i = 0; i < 24 && reads() == filled + 1; i++) {
                 await tester.dragFrom(
                   const Offset(190, 155),
                   const Offset(0, 300),
@@ -442,7 +462,7 @@ void main() {
                 await tester.pump(const Duration(milliseconds: 350));
                 await tester.pump();
               }
-              expect(reads(), 4);
+              expect(reads(), filled + 2);
               await tester.pumpAndSettle();
               expectVisibleHistory();
               return;
@@ -459,7 +479,7 @@ void main() {
               expect(loaded(live.id), isTrue);
               held?.complete();
               await tester.pumpAndSettle();
-              expect(reads(), 2);
+              expect(reads(), filled);
               expect(button, findsOneWidget);
             }
             final capped = leave.endsWith('capped');
@@ -467,7 +487,7 @@ void main() {
               // One tap and five automatic continuations, all hidden.
               await tester.tap(button);
               await tester.pumpAndSettle();
-              expect(reads(), 8);
+              expect(reads(), filled + 6);
             }
             final interrupted = leave.contains('reverse')
                 ? relay.holdQuery()
@@ -482,7 +502,7 @@ void main() {
                 );
               }
               await tester.pump();
-              expect(reads(), 3);
+              expect(reads(), filled + 1);
             }
             if (!leave.contains('live')) {
               await tester.dragFrom(
@@ -491,12 +511,12 @@ void main() {
               );
               if (interrupted != null) {
                 await tester.pump();
-                expect(reads(), 3);
+                expect(reads(), filled + 1);
                 interrupted.complete();
               }
               await tester.pumpAndSettle();
               if (interrupted == null) {
-                expect(reads(), capped ? 8 : 2);
+                expect(reads(), capped ? filled + 6 : filled);
                 expect(button, findsOneWidget);
               }
             }
@@ -504,18 +524,18 @@ void main() {
               failPage();
               await tester.tap(button);
               await tester.pumpAndSettle();
-              expect(reads(), 3);
+              expect(reads(), filled + 1);
             }
-            if (interrupted != null && burst == 370) {
+            if (interrupted != null && burst == 570) {
               // The drag spends one of five pages. The tap starts five more.
-              expect(reads(), leave.endsWith('tap') ? 8 : 7);
+              expect(reads(), filled + (leave.endsWith('tap') ? 6 : 5));
               expect(button, findsOneWidget);
             }
-            if (interrupted == null || burst == 370) {
+            if (interrupted == null || burst == 570) {
               await tester.tap(button);
               await tester.pumpAndSettle();
             }
-            expect(reads(), burst == 370 ? 9 : 4);
+            expect(reads(), filled + (burst == 570 ? 7 : 2));
             if (!failure) expectVisibleHistory();
             expect(button, findsNothing);
             return;
@@ -529,7 +549,7 @@ void main() {
           await tester.pump();
           expect(find.text(initial.content), findsOneWidget);
           expect(find.text('Load earlier messages'), findsNothing);
-          expect(reads(), 2);
+          expect(reads(), leave == 'both oldest' ? 4 : 2);
           final boundary = rows[7].id;
           if (pending == null) await open(closed: true);
           if (leave == 'latest') {
@@ -546,11 +566,16 @@ void main() {
             await open(id: secondHit.id, search: true);
             expect(find.text(secondHit.content), findsOneWidget);
             expect(find.text('Load earlier messages'), findsNothing);
+            if (leave.contains('oldest')) {
+              // The oldest row on screen keeps the ordinary fill.
+              expect(reads(), 4);
+              return;
+            }
             expect(reads(), 2);
             expect(noticeReads(), 1);
           }
-          if (leave == 'oldest jump' || leave == 'oldest newer') {
-            if (leave == 'oldest jump') {
+          if (leave == 'jump' || leave == 'newer') {
+            if (leave == 'jump') {
               await tester.tap(
                 find.byKey(const ValueKey('channel-jump-to-latest')),
               );
@@ -566,7 +591,7 @@ void main() {
             expect(reads(), 2);
             expect(noticeReads(), 1);
             expect(find.text('Load earlier messages'), findsNothing);
-            if (leave == 'oldest jump') return;
+            if (leave == 'jump') return;
           }
           final removal = relay.sign(
             kind: EventKind.systemMessage,
@@ -661,6 +686,80 @@ void main() {
       expect(tester.getTopLeft(find.text('search hit')).dy, closeTo(y, 1));
       await open(id: hit.id, search: true);
       expect(reads(), 2);
+    });
+  }
+
+  for (final (height, burst, newer, oldest, pages) in [
+    (844.0, 75, 41, true, 3),
+    (844.0, 40, 32, false, 2),
+    (570.0, 40, 32, false, 2),
+  ]) {
+    testWidgets('Search shows consecutive rows at $height high '
+        '(burst=$burst, oldest=$oldest)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      tester.view.physicalSize = Size(390, height);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final relay = FakeRelay();
+      final author = nostr.Keys('1'.padLeft(64, '0'));
+      const second = 1751500000;
+      NostrEvent message(String text, int time, [int ms = 0]) => relay.sign(
+        author: author,
+        kind: EventKind.streamMessage,
+        content: text,
+        createdAt: time,
+        tags: [
+          ['h', _channelId],
+          ['ms', '$ms'],
+        ],
+      );
+      final rows = [
+        for (var i = 0; i < burst; i++) message('row $i', second, i),
+      ];
+      final after = message('search hit', second + 1);
+      relay.seed([
+        ...rows,
+        after,
+        for (var i = 0; i < newer; i++) message('later $i', second + 2 + i),
+      ]);
+      // The relay splits the burst by ID, but the list orders it by ms.
+      final loaded =
+          (rows.toList()..sort((a, b) => a.id.compareTo(b.id)))
+              .take(49 - newer)
+              .toList()
+            ..sort(compareChannelTimelineEventsChronologically);
+      final target = oldest ? loaded.first : after;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            appLifecycleProvider.overrideWith(_Resumed.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: ChannelDetailPage(
+              channel: _channel,
+              initialMessageId: target.id,
+              targetsAwaitWindow: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(target.content).hitTestable(), findsOneWidget);
+      final shown = [
+        for (var i = 0; i < burst; i++)
+          if (find.text('row $i').hitTestable().evaluate().isNotEmpty) i,
+      ];
+      expect(shown.length, greaterThan(3));
+      final last = oldest ? shown.last : burst - 1;
+      expect(shown, [for (var i = shown.first; i <= last; i++) i]);
+      expect(
+        relay.queries.expand((q) => q).where((f) => f['top_level'] == true),
+        hasLength(pages),
+      );
     });
   }
 

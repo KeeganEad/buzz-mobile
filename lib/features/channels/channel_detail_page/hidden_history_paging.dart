@@ -240,7 +240,6 @@ class _HistoryPaging {
   required ChannelMessagesNotifier notifier,
   required String? searchHitId,
   required int? searchAnchor,
-  required bool searchRoute,
   required double height,
   required double header,
   required double bottom,
@@ -248,49 +247,37 @@ class _HistoryPaging {
   required bool busy,
   required _HistoryPaging paging,
 }) {
-  // Releasing the placement anchor (e.g. Jump to Latest) does not request
-  // older history. Until an older drag, both ends must clear the padding.
-  // Allow half a logical pixel of rounding in reported item positions.
-  final fits = searchRoute && !scrolled && !paging.manualFill
-      ? !notifier.isCatchingUp &&
-            height > header + bottom &&
-            positions.any(
-              (p) => p.index == 0 && p.itemLeadingEdge * height >= bottom - 0.5,
-            ) &&
-            positions.any(
-              (p) =>
-                  p.index == rows.length - 1 &&
-                  p.itemTrailingEdge * height <= height - header + 0.5,
-            )
-      : _historyFits(positions, rows, notifier);
+  final fits = _historyFits(positions, rows, notifier);
   // A page can split a second in ID order while rows display by milliseconds.
-  // Let a placed Search hit fill the same edge a drag would, once. A normal
-  // viewport fill already spent that page. Detached hits have no nearby cursor.
+  // Let a placed Search hit fill a gap that split leaves on screen, once. A
+  // normal viewport fill already spent that page. Detached hits have no
+  // nearby cursor.
   final nearEdge =
       rows.isNotEmpty && positions.any((p) => p.index >= rows.length - 3);
   final search =
       searchAnchor != null &&
       paging.pages == 0 &&
-      nearEdge &&
       !notifier.hasPendingSearchContext &&
       !notifier.windowRefreshDue &&
       searchHitId != null &&
       !notifier.isDetachedTarget(searchHitId) &&
-      positions.any((p) => p.index == searchAnchor);
+      positions.any((p) => p.index == searchAnchor) &&
+      _visibleHistory(
+        positions,
+        rows,
+        bottom,
+        header,
+        height,
+      ).any((message) => notifier.splitsSecond(message.createdAt));
   final stopped = paging.paused.value || paging.pages >= _maxAutoOlderPages;
   return (
     fetch:
-        nearEdge &&
         !notifier.reachedOldest &&
         !stopped &&
-        (scrolled || (!busy && (fits || search))),
+        (scrolled ? nearEdge : !busy && (fits || search)),
     searchContext: search && !fits && !scrolled,
     // A failed or capped fetch still offers the ordinary edge retry.
-    offerLoadEarlier:
-        stopped &&
-        !busy &&
-        !notifier.reachedOldest &&
-        _historyFits(positions, rows, notifier),
+    offerLoadEarlier: stopped && !busy && !notifier.reachedOldest && fits,
   );
 }
 

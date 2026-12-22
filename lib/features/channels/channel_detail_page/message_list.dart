@@ -562,7 +562,8 @@ class _MessageList extends HookConsumerWidget {
 
     final shown =
         TickerMode.valuesOf(context).enabled &&
-        (ModalRoute.isCurrentOf(context) ?? true);
+        (ModalRoute.isCurrentOf(context) ?? true) &&
+        ConversationPaneScope.isActiveOf(context);
     useEffect(
       () => _watchHistoryPositions(
         itemPositionsListener,
@@ -596,12 +597,11 @@ class _MessageList extends HookConsumerWidget {
             searchHitId: initialMessageId,
             notifier: notifier,
             searchAnchor: searchHit ? initialMessageAnchor.value : null,
-            searchRoute: searchHit,
             scrolled:
                 hasUserScrolled.value && (!searchHit || paging.olderDemand),
             height: timelineViewportHeight.value,
             header: headerHeight.value,
-            bottom: timelineBottomInset(),
+            bottom: latestAlignment(),
             busy: boundaryFetchInFlight.value || isLoadingOlder.value,
             paging: paging,
           );
@@ -635,7 +635,7 @@ class _MessageList extends HookConsumerWidget {
             notifier,
             isLoadingOlder,
             searchIndex: searchContext ? slotIndexById : null,
-            continueFill: paging.manualFill || (searchHit && paging.olderDemand)
+            continueFill: paging.manualFill || searchHit
                 ? checkOlderPages
                 : null,
             onDone: checkAfterLayout,
