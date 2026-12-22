@@ -39,6 +39,7 @@ import 'package:buzz/shared/reminders/reminder_service.dart' as reminder;
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/profile/profile_snapshot.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
@@ -173,6 +174,7 @@ void main() {
     List<Reminder> reminders = const [],
     RemindersNotifier Function()? remindersNotifier,
     Set<String> knownAgentPubkeys = const {},
+    Override? knownAgents,
     List<Override> overrides = const [],
     UserCacheNotifier Function()? userCache,
     TextDirection textDirection = TextDirection.ltr,
@@ -197,7 +199,8 @@ void main() {
         userCacheProvider.overrideWith(
           userCache ?? () => _FakeUserCacheNotifier(users ?? testUsers),
         ),
-        knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
+        knownAgents ??
+            knownAgentPubkeysProvider.overrideWithValue(knownAgentPubkeys),
         readStateProvider.overrideWith(
           () => _FakeReadStateNotifier(readContexts, forced),
         ),
@@ -1698,6 +1701,12 @@ void main() {
     ]);
     expect(find.textContaining('body d1'), findsOneWidget);
     expect(find.textContaining('body o1'), findsNothing);
+    // The recheck tracks no verified name for the author People still hides.
+    final verified = ProviderScope.containerOf(
+      tester.element(find.byType(ActivityPage)),
+    ).read(verifiedProfilesProvider.notifier);
+    expect(verified.needsTracking(person), isFalse);
+    expect(verified.needsTracking(owned), isTrue);
 
     await tester.pump(const Duration(seconds: 3));
     expect([
@@ -2683,6 +2692,117 @@ void main() {
     expect(find.textContaining('body o1'), findsOneWidget);
   });
 
+  for (final change in [
+    'its profile',
+    'the feed',
+    'the account',
+    'the community',
+  ]) {
+    testWidgets('People keeps hiding an agent the directory drops, and '
+        'rechecks it, until $change changes', (tester) async {
+      final sender = ValueNotifier('People');
+      addTearDown(sender.dispose);
+      final directory = ValueNotifier(const {'dir_pk'});
+      addTearDown(directory.dispose);
+      final owners = ValueNotifier(const {'dir_pk': 'owner_pk'});
+      addTearDown(owners.dispose);
+      final cache = _RecordingUserCacheNotifier(testUsers);
+      final config = _SignedInConfig();
+      FeedItem mention(String id, String pubkey, String channelId) => FeedItem(
+        id: id,
+        kind: 9,
+        pubkey: pubkey,
+        content: 'body $id',
+        createdAt: now - 100,
+        channelId: channelId,
+        channelName: 'general',
+        tags: const [],
+        category: 'mention',
+      );
+      final agent = mention('g1', 'dir_pk', 'ch1');
+      final person = mention('p1', 'bob_pk', 'ch2');
+      HomeFeedResponse feed(List<FeedItem> mentions, {bool complete = true}) =>
+          HomeFeedResponse(
+            mentions: mentions,
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+            complete: complete,
+          );
+      final activity = _FakeActivityNotifier(feed([agent, person]));
+      T follow<T>(Ref ref, ValueNotifier<T> source) {
+        source.addListener(ref.invalidateSelf);
+        ref.onDispose(() => source.removeListener(ref.invalidateSelf));
+        return source.value;
+      }
+
+      await tester.pumpWidget(
+        await buildTestable(
+          activityNotifier: () => activity,
+          senderFilter: sender,
+          userCache: () => cache,
+          knownAgents: knownAgentPubkeysProvider.overrideWith(
+            (ref) => follow(ref, directory),
+          ),
+          overrides: [
+            relayConfigProvider.overrideWith(() => config),
+            agentOwnersProvider.overrideWith(
+              (ref) async => follow(ref, owners),
+            ),
+            for (final id in ['ch1', 'ch2'])
+              channelMembersProvider(
+                id,
+              ).overrideWith((ref) async => const <ChannelMember>[]),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('body p1'), findsOneWidget);
+      expect(find.textContaining('body g1'), findsNothing);
+      expect(cache.rechecked, isEmpty);
+
+      // The connection drops before the owners are read again, and the agent
+      // then leaves the directory's latest page. Meanwhile a failed read
+      // empties the feed, a retry fails in part, and the next brings the
+      // agent's mention back.
+      owners.value = const {};
+      await tester.pumpAndSettle();
+      activity.fail();
+      await tester.pumpAndSettle();
+      directory.value = const {};
+      await tester.pumpAndSettle();
+      activity.replace(feed([person], complete: false));
+      await tester.pumpAndSettle();
+      activity.replace(feed([agent, person]));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('body p1'), findsOneWidget);
+      expect(find.textContaining('body g1'), findsNothing);
+      expect(cache.preloaded, isNot(contains('dir_pk')));
+      expect(cache.rechecked, {'dir_pk'});
+
+      switch (change) {
+        case 'its profile':
+          cache.put(const UserProfile(pubkey: 'dir_pk', displayName: 'Dir'));
+        case 'the feed':
+          activity.replace(feed([person]));
+          await tester.pumpAndSettle();
+          activity.replace(feed([agent, person]));
+        case 'the account':
+          config.update(
+            baseUrl: _SignedInConfig.relay,
+            nsec: nostr.Nip19.encode(
+              prefix: nostr.Nip19Prefix.nsec,
+              data: '2' * 64,
+            ),
+          );
+        case 'the community':
+          config.update(baseUrl: 'https://other.test', nsec: config.state.nsec);
+      }
+      await tester.pumpAndSettle();
+      expect(find.textContaining('body g1'), findsOneWidget);
+    });
+  }
+
   testWidgets('Threads releases a roster People read for a mention it '
       'hides', (tester) async {
     final sender = ValueNotifier('People');
@@ -3615,6 +3735,7 @@ class _FakeActivityNotifier extends ActivityNotifier {
   _FakeActivityNotifier(this._feed);
 
   void replace(HomeFeedResponse feed) => state = AsyncData(feed);
+  void fail() => state = AsyncError('offline', StackTrace.empty);
 
   @override
   Future<HomeFeedResponse> build() async => _feed;

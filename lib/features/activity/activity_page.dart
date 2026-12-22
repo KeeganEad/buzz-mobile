@@ -77,7 +77,6 @@ import '../channels/thread_follows/thread_follows_provider.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
-import '../../shared/verified_profiles/verified_profile_directory.dart';
 import 'activity_provider.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import 'dm_resurface.dart';
@@ -90,6 +89,7 @@ import '../channels/unread_badge/observed_unread_event.dart';
 import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';
+part 'activity_page/held_agent_owners.dart';
 part 'activity_page/sections.dart';
 part 'activity_page/retained_rows.dart';
 part 'activity_page/inbox_row.dart';
@@ -199,7 +199,6 @@ class ActivityPage extends HookConsumerWidget {
     final display = useListenable(sortOrder)?.value ?? ActivitySort.unreadFirst;
     final sender = useListenable(senderFilter ?? localSender);
     final agents = ref.watch(knownAgentPubkeysProvider);
-    final profiles = ref.watch(userCacheProvider);
     final scrollController = useScrollController();
     useScrollToTopOn(tabReselection, scrollController);
     final filterHeight = topLevelFilterRowHeight(context);
@@ -217,6 +216,7 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
+    final owned = _useOwnedAuthors(ref, allItems);
     // Retain opened rows only while the list stays beside the conversation.
     // A compact chat uses the same controller but covers the list.
     final beside = DuoToolbarScope.besideConversationOf(context);
@@ -280,9 +280,9 @@ class ActivityPage extends HookConsumerWidget {
     bool isAgent(FeedItem e, {bool read = true, bool owner = true}) {
       final pk = e.pubkey.toLowerCase();
       final channelId = e.channelId;
-      // The directory or a cached owner already names these agents, so no
+      // The directory or a verified owner already names these agents, so no
       // roster is opened for one; one its shown row already reads is kept.
-      if (agents.contains(pk) || (owner && profiles[pk]?.ownerPubkey != null)) {
+      if (agents.contains(pk) || (owner && owned(pk))) {
         if (channelId != null && read) {
           ref.exists(agentMentionPubkeysProvider(channelId))
               ? roster(channelId)
@@ -482,8 +482,6 @@ class ActivityPage extends HookConsumerWidget {
       final cache = ref.read(userCacheProvider.notifier);
       cache.preload(preloadPubkeys);
       if (recheckPubkeys.isEmpty) return null;
-      // Tracked, as a preload does, so the next launch still has the owner.
-      ref.read(verifiedProfilesProvider.notifier).track(recheckPubkeys);
       cache.requestInBackground(recheckPubkeys);
       return null;
     }, [preloadPubkeys.join('\u0000'), recheckPubkeys.join('\u0000')]);

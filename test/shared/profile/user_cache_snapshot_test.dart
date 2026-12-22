@@ -21,7 +21,15 @@ final _nsec = nostr.Nip19.encode(
   prefix: nostr.Nip19Prefix.nsec,
   data: '1' * 64,
 );
+final _otherNsec = nostr.Nip19.encode(
+  prefix: nostr.Nip19Prefix.nsec,
+  data: '2' * 64,
+);
 const _alice = 'a11ce';
+
+// Only full-length keys have verified names to track.
+final _carol = 'c' * 64;
+final _dave = 'd' * 64;
 const _agentSecret =
     '0000000000000000000000000000000000000000000000000000000000000003';
 const _ownerSecret =
@@ -416,6 +424,144 @@ void main() {
     expect(cache2.containsKey(unseen), isFalse);
   });
 
+  test('a restored name only a background read confirmed is saved with its '
+      'latest profile', () async {
+    final storage = ProfileSnapshotStorage(prefs);
+    final me = pubkeyFromNsec(_nsec)!;
+    await storage.write(storage.capture(me, _relay), [
+      _parsed(_carol, 1, 'Carol'),
+    ]);
+    final launch = cacheScope(
+      _ProfileSession([
+        Future.value([
+          _profile('v2', 2, 'Carol Renamed', pubkey: _carol),
+          _profile('d1', 1, 'Dave', pubkey: _dave),
+        ]),
+      ]),
+    );
+    final cache = launch.read(userCacheProvider.notifier);
+    cache.requestInBackground([_carol, _dave]);
+    await _settled(
+      launch,
+      (profiles) => profiles[_carol]?.displayName == 'Carol Renamed',
+    );
+    await pumpEventQueue();
+    expect(cache.needsSeenTracking(_carol), isTrue);
+    launch.dispose();
+    await pumpEventQueue();
+
+    // Dave, whom nobody saw, is still left out.
+    final saved = storage.read(me, _relay).single.profile;
+    expect(saved.pubkey, _carol);
+    expect(saved.displayName, 'Carol Renamed');
+  });
+
+  for (final (scope, relay, nsec) in [
+    ('account', _relay, _otherNsec),
+    ('community', 'https://other.test', _nsec),
+  ]) {
+    test('a name restored for one $scope is not saved for the next one, where '
+        'only a background read stored it', () async {
+      final storage = ProfileSnapshotStorage(prefs);
+      final me = pubkeyFromNsec(_nsec)!;
+      await storage.write(storage.capture(me, _relay), [
+        _parsed(_carol, 1, 'Carol'),
+      ]);
+      final launch = cacheScope(
+        _ProfileSession([
+          Future.value([
+            _profile('v2', 2, 'Carol Elsewhere', pubkey: _carol),
+            _profile('d1', 1, 'Dave', pubkey: _dave),
+          ]),
+        ]),
+      );
+      expect(launch.read(userCacheProvider)[_carol]?.displayName, 'Carol');
+
+      launch
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: relay, nsec: nsec);
+      expect(launch.read(userCacheProvider), isEmpty);
+      final cache = launch.read(userCacheProvider.notifier);
+      cache.requestInBackground([_carol, _dave]);
+      await _settled(launch, (profiles) => profiles.length == 2);
+      await pumpEventQueue();
+      expect(cache.needsSeenTracking(_carol), isTrue);
+      cache.trackSeen([_dave]);
+      launch.dispose();
+      await pumpEventQueue();
+
+      expect(
+        storage
+            .read(pubkeyFromNsec(nsec)!, relay)
+            .map((saved) => saved.profile.pubkey),
+        [_dave],
+      );
+      expect(storage.read(me, _relay).single.profile.displayName, 'Carol');
+    });
+  }
+
+  test('a preload leaves a restored name to its background check on the wire, '
+      'which is sent again if it fails', () async {
+    final storage = ProfileSnapshotStorage(prefs);
+    await storage.write(storage.capture(pubkeyFromNsec(_nsec)!, _relay), [
+      _parsed(_carol, 1, 'Carol'),
+    ]);
+    final check = Completer<List<NostrEvent>>();
+    final session = _ProfileSession([
+      check.future,
+      Future.value(const []),
+      Future.value([_profile('v2', 2, 'Carol Renamed', pubkey: _carol)]),
+    ]);
+    final launch = cacheScope(session);
+    final cache = launch.read(userCacheProvider.notifier);
+    cache.requestInBackground([_carol]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(session.asked, [
+      [_carol],
+    ]);
+
+    // A name with no profile yet is asked for at once.
+    await cache.preload([_carol, _dave]);
+    expect(session.asked.skip(1), [
+      [_dave],
+    ]);
+
+    check.completeError(StateError('offline'));
+    await _settled(
+      launch,
+      (profiles) => profiles[_carol]?.displayName == 'Carol Renamed',
+    );
+    expect(session.asked.skip(2), [
+      [_carol],
+    ]);
+  });
+
+  test('a missing name on the wire in the background, and a restored one still '
+      'waiting there, are asked for at once when someone needs them', () async {
+    final storage = ProfileSnapshotStorage(prefs);
+    await storage.write(storage.capture(pubkeyFromNsec(_nsec)!, _relay), [
+      _parsed(_carol, 1, 'Carol'),
+    ]);
+    final held = Completer<List<NostrEvent>>();
+    final session = _ProfileSession([held.future]);
+    final cache = cacheScope(session).read(userCacheProvider.notifier);
+    cache.requestInBackground([_dave]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    cache.requestInBackground([_carol]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(session.asked, [
+      [_dave],
+    ]);
+
+    cache.requestLinked([_dave]);
+    await cache.preload([_carol]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(session.asked.skip(1), [
+      unorderedEquals([_carol, _dave]),
+    ]);
+    held.complete(const []);
+  });
+
   test('a background name seen after a snapshot write is saved by the next '
       'one', () async {
     final key = 'c' * 64;
@@ -674,16 +820,21 @@ NostrEvent _signedProfile({
   );
 }
 
-NostrEvent _profile(String id, int createdAt, String name, {String? zone}) =>
-    NostrEvent(
-      id: id,
-      pubkey: _alice,
-      createdAt: createdAt,
-      kind: 0,
-      tags: const [],
-      content: jsonEncode({'name': name, 'tz': ?zone}),
-      sig: 'sig',
-    );
+NostrEvent _profile(
+  String id,
+  int createdAt,
+  String name, {
+  String? zone,
+  String pubkey = _alice,
+}) => NostrEvent(
+  id: id,
+  pubkey: pubkey,
+  createdAt: createdAt,
+  kind: 0,
+  tags: const [],
+  content: jsonEncode({'name': name, 'tz': ?zone}),
+  sig: 'sig',
+);
 
 ({UserProfile profile, int createdAt, String eventId}) _parsed(
   String pubkey,
@@ -706,6 +857,7 @@ class _ProfileSession extends RelaySessionNotifier {
   final List<Future<List<NostrEvent>>> _results;
   final bool fail;
   int requests = 0;
+  final asked = <List<String>>[];
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -716,6 +868,7 @@ class _ProfileSession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     requests++;
+    asked.add(filter.authors ?? const []);
     if (fail) throw StateError('offline');
     return _results.isEmpty ? const [] : await _results.removeAt(0);
   }

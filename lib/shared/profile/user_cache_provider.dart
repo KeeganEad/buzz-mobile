@@ -129,13 +129,17 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     if (storage == null || pubkey == null) return {};
     final relay = config.baseUrl;
     final token = storage.capture(pubkey, relay);
+    final restored = <String, UserProfile>{};
+    final restoredKeys = <String>{};
     _snapshotWriter = () {
       final profiles = [
         for (final MapEntry(:key, value: order) in _profileEventOrders.entries)
           // A name only a background read stored, which nobody has seen,
           // is left out, so the next launch looks it up and tracks its
-          // verified name on first view, as on main.
-          if (_latest[key] case final profile? when !_untracked.contains(key))
+          // verified name on first view, as on main. A restored name keeps
+          // its place, though only a background read has confirmed it.
+          if (_latest[key] case final profile?
+              when restoredKeys.contains(key) || !_untracked.contains(key))
             (
               profile: profile,
               createdAt: order.createdAt,
@@ -153,7 +157,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
             },
           );
     };
-    final restored = <String, UserProfile>{};
     for (final parsed in storage.read(
       pubkey,
       relay,
@@ -161,6 +164,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     )) {
       final key = parsed.profile.pubkey;
       restored[key] = parsed.profile;
+      restoredKeys.add(key);
       _profileEventOrders[key] = (
         createdAt: parsed.createdAt,
         eventId: parsed.eventId,
@@ -498,7 +502,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   void _scheduleFetch(String pubkey) {
     if (_isCached(pubkey) ||
         _pending.contains(pubkey) ||
-        _inFlight.contains(pubkey)) {
+        _inFlight.contains(pubkey) ||
+        // A restored profile shows already, so its check on the wire will do.
+        (_unrevalidated.contains(pubkey) &&
+            _backgroundInFlight.contains(pubkey))) {
       return;
     }
     // Someone needs it now: it no longer waits for the foreground to idle.
