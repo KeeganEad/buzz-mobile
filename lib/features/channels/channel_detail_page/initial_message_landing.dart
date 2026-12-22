@@ -56,7 +56,16 @@ _Landing _useInitialMessageLanding(
   double top() => headerYielded ? statusBar : headerHeight();
   final landed = useState<Object?>(null);
   final clamps = useRef(false);
-  final physics = useMemoized(() => _LandingPhysics(clamps));
+  final topFraction = useRef<double?>(null);
+  final resizeOffset = useRef<double? Function(double)>((_) => null)
+    ..value = (height) {
+      final fraction = topFraction.value;
+      if (anchor.value == null || fraction == null) return null;
+      // The reversed list holds the older row at its original fraction of
+      // the viewport. Positive scroll pixels move the target down.
+      return top() + _landingTopMargin - fraction * height;
+    };
+  final physics = useMemoized(() => _LandingPhysics(clamps, resizeOffset));
   // The oldest row's top is below the header, so nothing is out of view.
   bool fitsOnScreen(double height) {
     final laidOut = positions.itemPositions.value;
@@ -89,15 +98,15 @@ _Landing _useInitialMessageLanding(
         didJump.value = true;
         anchor.value = index;
         final height = viewportHeight();
+        topFraction.value = null;
         if (height > 0 && !fitsOnScreen(height)) {
           clamps.value = true;
           WidgetsBinding.instance.addPostFrameCallback(
             (_) => clamps.value = false,
           );
-          controller.jumpTo(
-            index: index + 1,
-            alignment: (height - top() - _landingTopMargin) / height,
-          );
+          final fraction = (top() + _landingTopMargin) / height;
+          topFraction.value = fraction;
+          controller.jumpTo(index: index + 1, alignment: 1 - fraction);
         }
         onPlaced();
         landed.value = target;
@@ -128,13 +137,14 @@ typedef _Landing = ({
 /// a message near either end never springs back into place. [clamps] is set
 /// for that one frame.
 class _LandingPhysics extends ScrollPhysics {
-  const _LandingPhysics(this.clamps, {super.parent});
+  const _LandingPhysics(this.clamps, this.resizeOffset, {super.parent});
 
   final ObjectRef<bool> clamps;
+  final ObjectRef<double? Function(double)> resizeOffset;
 
   @override
   _LandingPhysics applyTo(ScrollPhysics? ancestor) =>
-      _LandingPhysics(clamps, parent: buildParent(ancestor));
+      _LandingPhysics(clamps, resizeOffset, parent: buildParent(ancestor));
 
   @override
   double adjustPositionForNewDimensions({
@@ -145,8 +155,13 @@ class _LandingPhysics extends ScrollPhysics {
   }) {
     // The list's jump can start a spring from the old layout's range, so
     // clamp even while it runs.
-    if (clamps.value) {
-      return newPosition.pixels.clamp(
+    final offset = clamps.value
+        ? newPosition.pixels
+        : oldPosition.viewportDimension != newPosition.viewportDimension
+        ? resizeOffset.value(newPosition.viewportDimension)
+        : null;
+    if (offset != null) {
+      return offset.clamp(
         newPosition.minScrollExtent,
         newPosition.maxScrollExtent,
       );

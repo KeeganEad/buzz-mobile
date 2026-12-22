@@ -431,6 +431,7 @@ Widget _buildTestable({
   String? canvasContent,
   List<Override> extraOverrides = const [],
   ChannelStarsNotifier Function()? pinsNotifier,
+  bool focusComposer = false,
   String? initialMessageId,
   String? initialThreadRootId,
   InitialThreadRouteBehavior initialThreadRouteBehavior =
@@ -754,6 +755,7 @@ Widget _buildTestable({
             channel: resolvedChannel,
             personalChat: personalChat,
             placement: placement,
+            focusComposer: focusComposer,
             initialMessageId: initialMessageId,
             initialThreadRootId: initialThreadRootId,
             initialThreadRouteBehavior: initialThreadRouteBehavior,
@@ -12942,49 +12944,65 @@ void main() {
       );
     });
 
-    testWidgets('a link to the oldest message survives the keyboard', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [
-            for (var i = 0; i < 140; i++)
-              _textMsg(
-                id: 'msg$i',
-                pubkey: i.isEven ? 'alice' : 'bob',
-                content: 'Message $i',
-                createdAt: 1000 + i,
-              ),
-          ],
-          initialMessageId: 'msg0',
-        ),
-      );
-      await tester.pumpAndSettle();
-      final oldest = find.byKey(const ValueKey('channel-message-group-msg0'));
-      final landedTop = tester.getRect(oldest).top;
+    for (final index in [0, 70]) {
+      testWidgets('a link to msg$index survives the keyboard', (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              for (var i = 0; i < 140; i++)
+                _textMsg(
+                  id: 'msg$i',
+                  pubkey: i.isEven ? 'alice' : 'bob',
+                  content: 'Message $i',
+                  createdAt: 1000 + i,
+                ),
+            ],
+            initialMessageId: 'msg$index',
+            // Home opens a message ready to reply.
+            focusComposer: index != 0,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final target = find.byKey(ValueKey('channel-message-group-msg$index'));
+        final landedTop = tester.getRect(target).top;
 
-      await tester.tap(find.text('Message'));
-      await tester.pump();
-      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-      await tester.pumpAndSettle();
-      // The reader keeps their place while the screen is shorter.
-      expect(tester.getRect(oldest).top, greaterThanOrEqualTo(0));
-      expect(
-        tester.getRect(oldest).top,
-        lessThan(
-          tester
-              .getRect(find.byKey(const ValueKey('channel-composer-dock')))
-              .top,
-        ),
-      );
+        if (index == 0) {
+          await tester.tap(find.text('Message'));
+          await tester.pump();
+        }
+        expect(tester.testTextInput.isVisible, isTrue);
+        for (final inset in [100.0, 200.0, 300.0, 150.0, 0.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump();
+          final header = tester.getRect(find.byType(FrostedAppBar).first);
+          final composer = tester.getRect(
+            find.byKey(const ValueKey('channel-composer-dock')),
+          );
+          expect(
+            tester.getRect(target).top,
+            inInclusiveRange(header.bottom - 0.5, composer.top - 1),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(tester.getRect(target).top, moreOrLessEquals(landedTop));
 
-      tester.view.viewInsets = const FakeViewPadding();
-      await tester.pumpAndSettle();
-      expect(tester.getRect(oldest).top, moreOrLessEquals(landedTop));
-    });
+        if (index == 0) return;
+        // Once the reader scrolls, resizing must not snap back to the link.
+        await tester.drag(
+          find.byKey(const ValueKey('channel-message-list')),
+          const Offset(0, 220),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Message'));
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(target).top, greaterThan(landedTop + 100));
+      });
+    }
 
     testWidgets('a huge oldest message in landscape lands with its top shown', (
       tester,
