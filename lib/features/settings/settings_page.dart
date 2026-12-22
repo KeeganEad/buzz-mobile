@@ -315,19 +315,22 @@ class SettingsPage extends HookConsumerWidget {
                       verticalPadding: Grid.twelve,
                       children: [
                         for (final (name, icon, page) in group)
-                          AppListRow(
-                            icon: icon,
-                            title: name,
-                            trailing: const _RowChevron(),
-                            onTap: () {
-                              controller.open(
-                                name,
-                                (_) => page is ThemePickerPage
-                                    ? page
-                                    : detail(name, page),
-                                animate: !wide,
-                              );
-                            },
+                          Semantics(
+                            button: true,
+                            child: AppListRow(
+                              icon: icon,
+                              title: name,
+                              trailing: const _RowChevron(),
+                              onTap: () {
+                                controller.open(
+                                  name,
+                                  (_) => page is ThemePickerPage
+                                      ? page
+                                      : detail(name, page),
+                                  animate: !wide,
+                                );
+                              },
+                            ),
                           ),
                       ],
                     ),

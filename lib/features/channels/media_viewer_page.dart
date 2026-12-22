@@ -18,6 +18,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../shared/http/data_saver.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
@@ -27,6 +28,7 @@ import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import '../../shared/widgets/navigation_backdrop.dart';
+import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
 import 'media_viewer_hero.dart';
 
@@ -276,6 +278,12 @@ class MediaImageViewerPage extends HookConsumerWidget {
     );
     final zoomResetListener = useRef<VoidCallback?>(null);
     final fullResolutionIndices = useState<Set<int>>(<int>{});
+    // The copy each upgraded photo zooms into, fixed when it upgrades so a
+    // data saver change never swaps a loading photo: null for the original.
+    final zoomVariants = useRef(<int, MediaVariant?>{});
+    // False while the pager moves, so photos passed on the way to another
+    // don't preload.
+    final pageSettled = useState(true);
     // Photos whose original failed during the current gesture.
     final failedUpgrades = useRef(<int>{});
     final isTransformed = useState(false);
@@ -355,10 +363,21 @@ class MediaImageViewerPage extends HookConsumerWidget {
         !fullResolutionIndices.value.contains(index) &&
         !failedUpgrades.value.contains(index);
 
-    void upgradeToFullResolution(int index) {
+    void upgradeToFullResolution(int index, {required MediaVariant? variant}) {
       if (!needsFullResolution(index)) return;
+      zoomVariants.value[index] = variant;
       fullResolutionIndices.value = {...fullResolutionIndices.value, index};
     }
+
+    // Under data saver, or before the first answer, zoom into the large copy,
+    // a fraction of the original's size and enough for a moderate zoom. A
+    // saved original still shows.
+    void upgradeForZoom(int index) => upgradeToFullResolution(
+      index,
+      variant: (ref.read(dataSaverProvider) ?? true)
+          ? MediaVariant.large
+          : null,
+    );
 
     // The original failed and the timeline's copy is back on screen. Drop
     // the upgrade so a later pinch tries again, but not the one in progress,
@@ -372,10 +391,31 @@ class MediaImageViewerPage extends HookConsumerWidget {
       });
     }
 
+    final routeAnimation = ModalRoute.of(context)?.animation;
+    final routeSettled = useListenableSelector(
+      routeAnimation,
+      () => routeAnimation?.isCompleted ?? true,
+    );
+    // Preload the original for zoom once a photo settles, unless a fresh
+    // answer says data saver is on. Wait for the route too: the hero flies
+    // the timeline's copy. Moving on before the answer cancels the preload.
+    useEffect(() {
+      if (!routeSettled || !pageSettled.value) return null;
+      final index = currentIndex.value;
+      var cancelled = false;
+      unawaited(
+        ref.read(dataSaverProvider.notifier).refresh().then((on) {
+          if (cancelled || on || !context.mounted) return;
+          upgradeToFullResolution(index, variant: null);
+        }),
+      );
+      return () => cancelled = true;
+    }, [routeSettled, pageSettled.value, currentIndex.value]);
+
     void onImageInteractionStart(int index, ScaleStartDetails details) {
       failedUpgrades.value.remove(index);
       if (details.pointerCount > 1) {
-        upgradeToFullResolution(index);
+        upgradeForZoom(index);
       }
       if (details.pointerCount == 1 && !isTransformed.value) {
         isDragging.value = true;
@@ -385,7 +425,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
     void onImageInteractionUpdate(int index, ScaleUpdateDetails details) {
       if (details.pointerCount > 1 || details.scale != 1) {
         if (isDragging.value || needsFullResolution(index)) {
-          upgradeToFullResolution(index);
+          upgradeForZoom(index);
           isDragging.value = false;
           dragOffset.value = 0;
         }
@@ -575,121 +615,164 @@ class MediaImageViewerPage extends HookConsumerWidget {
                 offset: Offset(0, dragOffset.value),
                 child: Transform.scale(
                   scale: imageScale,
-                  child: PageView.builder(
-                    key: const ValueKey('message-media-image-viewer-pages'),
-                    controller: pageController,
-                    physics: isTransformed.value
-                        ? const NeverScrollableScrollPhysics()
-                        : const PageScrollPhysics(),
-                    itemCount: images.length,
-                    onPageChanged: onPageChanged,
-                    itemBuilder: (context, index) {
-                      final image = images[index];
-                      return Padding(
-                        padding: inRail
-                            ? EdgeInsets.zero
-                            : _mediaViewerPadding(context),
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final viewerSize = _imageViewerSize(
-                              Size(constraints.maxWidth, constraints.maxHeight),
-                              image.aspectRatio,
-                            );
-                            final dpr = MediaQuery.devicePixelRatioOf(context);
-                            Widget viewerImage(
-                              double? decodeWidth, {
-                              Key? key,
-                              required ImageErrorWidgetBuilder errorBuilder,
-                            }) => MediaImage(
-                              key: key,
-                              url: image.url,
-                              decodeWidth: decodeWidth,
-                              variant: decodeWidth == null
-                                  ? null
-                                  : MediaVariant.covering(
-                                      decodeWidth * dpr,
-                                      image.aspectRatio,
-                                    ),
-                              boundDecodeToLayout: false,
-                              fit: BoxFit.contain,
-                              semanticLabel: image.semanticLabel,
-                              errorBuilder: errorBuilder,
-                            );
-                            Widget failure(_, _, _) => const _MediaLoadFailure(
-                              message: 'Failed to load image',
-                              icon: BuzzIcons.imageOff,
-                            );
-                            final preview = image.previewDecodeWidth;
-                            // Until a pinch asks for full resolution, show
-                            // the timeline's copy so the hero reuses it. The
-                            // original may not be saved, so if it fails to
-                            // load, that copy stays until the next pinch.
-                            final upgraded =
-                                preview != null &&
-                                fullResolutionIndices.value.contains(index);
-                            return GestureDetector(
-                              key: ValueKey(
-                                'message-media-image-viewer-gesture:$index',
-                              ),
-                              behavior: HitTestBehavior.opaque,
-                              onDoubleTap: () => resetImageTransform(index),
-                              child: InteractiveViewer(
-                                transformationController:
-                                    transformationControllers[index],
-                                onInteractionStart: (details) =>
-                                    onImageInteractionStart(index, details),
-                                onInteractionUpdate: (details) =>
-                                    onImageInteractionUpdate(index, details),
-                                onInteractionEnd: onImageInteractionEnd,
-                                panEnabled: isTransformed.value,
-                                scaleEnabled: true,
-                                minScale: 1,
-                                maxScale: 4,
-                                boundaryMargin: const EdgeInsets.all(Grid.xxl),
-                                clipBehavior: Clip.none,
-                                child: Align(
-                                  alignment: Alignment.center,
-                                  child: SizedBox(
-                                    width: viewerSize.width,
-                                    height: viewerSize.height,
-                                    child: HeroMode(
-                                      key: index == safeInitialIndex
-                                          ? const ValueKey(
-                                              'message-media-image-viewer-hero-mode',
-                                            )
-                                          : ValueKey(
-                                              'message-media-image-viewer-hero-mode-$index',
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      if (notification.depth != 0) return false;
+                      if (notification is ScrollStartNotification) {
+                        pageSettled.value = false;
+                      } else if (notification is ScrollEndNotification) {
+                        pageSettled.value = true;
+                      }
+                      return false;
+                    },
+                    child: PageView.builder(
+                      key: const ValueKey('message-media-image-viewer-pages'),
+                      controller: pageController,
+                      physics: isTransformed.value
+                          ? const NeverScrollableScrollPhysics()
+                          : const PageScrollPhysics(),
+                      itemCount: images.length,
+                      onPageChanged: onPageChanged,
+                      itemBuilder: (context, index) {
+                        final image = images[index];
+                        return Padding(
+                          padding: inRail
+                              ? EdgeInsets.zero
+                              : _mediaViewerPadding(context),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final viewerSize = _imageViewerSize(
+                                Size(
+                                  constraints.maxWidth,
+                                  constraints.maxHeight,
+                                ),
+                                image.aspectRatio,
+                              );
+                              Widget viewerImage(
+                                double? decodeWidth, {
+                                Key? key,
+                                required ImageErrorWidgetBuilder errorBuilder,
+                                ImageFrameBuilder? frameBuilder,
+                              }) => MediaImage(
+                                key: key,
+                                url: image.url,
+                                decodeWidth: decodeWidth,
+                                frameBuilder: frameBuilder,
+                                // Matches the timeline's choice, so the hero's
+                                // decoded copy and its download are reused.
+                                variant: decodeWidth != null
+                                    ? MediaVariant.covering(
+                                        decodeWidth *
+                                            MediaQuery.devicePixelRatioOf(
+                                              context,
                                             ),
-                                      enabled:
-                                          !disableHeroOnDismiss.value &&
-                                          index == safeInitialIndex,
-                                      child: MediaViewerHero(
-                                        tag: image.heroTag,
-                                        child: viewerImage(
-                                          upgraded ? null : preview,
-                                          key: ValueKey(
-                                            'message-media-image-viewer-image:$index',
+                                        image.aspectRatio,
+                                        dataSaver:
+                                            ref.watch(dataSaverProvider) ??
+                                            false,
+                                      )
+                                    : zoomVariants.value[index],
+                                boundDecodeToLayout: false,
+                                fit: BoxFit.contain,
+                                semanticLabel: image.semanticLabel,
+                                errorBuilder: errorBuilder,
+                              );
+                              Widget failure(_, _, _) =>
+                                  const _MediaLoadFailure(
+                                    message: 'Failed to load image',
+                                    icon: BuzzIcons.imageOff,
+                                  );
+                              final preview = image.previewDecodeWidth;
+                              // Until a pinch asks for full resolution, show
+                              // the timeline's copy so the hero reuses it. The
+                              // original may not be saved, so if it fails to
+                              // load, that copy stays until the next pinch.
+                              final upgraded =
+                                  preview != null &&
+                                  fullResolutionIndices.value.contains(index);
+                              return GestureDetector(
+                                key: ValueKey(
+                                  'message-media-image-viewer-gesture:$index',
+                                ),
+                                behavior: HitTestBehavior.opaque,
+                                onDoubleTap: () => resetImageTransform(index),
+                                child: InteractiveViewer(
+                                  transformationController:
+                                      transformationControllers[index],
+                                  onInteractionStart: (details) =>
+                                      onImageInteractionStart(index, details),
+                                  onInteractionUpdate: (details) =>
+                                      onImageInteractionUpdate(index, details),
+                                  onInteractionEnd: onImageInteractionEnd,
+                                  panEnabled: isTransformed.value,
+                                  scaleEnabled: true,
+                                  minScale: 1,
+                                  maxScale: 4,
+                                  boundaryMargin: const EdgeInsets.all(
+                                    Grid.xxl,
+                                  ),
+                                  clipBehavior: Clip.none,
+                                  child: Align(
+                                    alignment: Alignment.center,
+                                    child: SizedBox(
+                                      width: viewerSize.width,
+                                      height: viewerSize.height,
+                                      child: HeroMode(
+                                        key: index == safeInitialIndex
+                                            ? const ValueKey(
+                                                'message-media-image-viewer-hero-mode',
+                                              )
+                                            : ValueKey(
+                                                'message-media-image-viewer-hero-mode-$index',
+                                              ),
+                                        enabled:
+                                            !disableHeroOnDismiss.value &&
+                                            index == safeInitialIndex,
+                                        child: MediaViewerHero(
+                                          tag: image.heroTag,
+                                          child: viewerImage(
+                                            upgraded ? null : preview,
+                                            key: ValueKey(
+                                              'message-media-image-viewer-image:$index',
+                                            ),
+                                            // The timeline's copy shows instead of
+                                            // the original until the original
+                                            // paints, so a slow original never
+                                            // blanks the photo. Only that copy:
+                                            // gapless playback keeps the old
+                                            // pixels in `child` too, and two
+                                            // copies would darken a translucent
+                                            // photo and read its label twice.
+                                            frameBuilder: upgraded
+                                                ? (_, child, frame, _) =>
+                                                      frame != null
+                                                      ? child
+                                                      : viewerImage(
+                                                          preview,
+                                                          errorBuilder: failure,
+                                                        )
+                                                : null,
+                                            errorBuilder: upgraded
+                                                ? (_, _, _) {
+                                                    dropFailedUpgrade(index);
+                                                    return viewerImage(
+                                                      preview,
+                                                      errorBuilder: failure,
+                                                    );
+                                                  }
+                                                : failure,
                                           ),
-                                          errorBuilder: upgraded
-                                              ? (_, _, _) {
-                                                  dropFailedUpgrade(index);
-                                                  return viewerImage(
-                                                    preview,
-                                                    errorBuilder: failure,
-                                                  );
-                                                }
-                                              : failure,
                                         ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            );
-                          },
-                        ),
-                      );
-                    },
+                              );
+                            },
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ),
               ),
@@ -781,6 +864,27 @@ class MediaImageViewerPage extends HookConsumerWidget {
                         ),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            // Not while the pager moves: the bar resolves the photo itself, so
+            // passing one whose download was abandoned would restart it.
+            if (pageSettled.value &&
+                images[currentIndex.value].previewDecodeWidth != null &&
+                fullResolutionIndices.value.contains(currentIndex.value))
+              Positioned(
+                top: inRail ? 0 : MediaQuery.paddingOf(context).top,
+                left: 0,
+                right: 0,
+                child: Opacity(
+                  opacity: chromeOpacity,
+                  child: _FullResolutionLoadingBar(
+                    key: ValueKey(
+                      'message-media-image-viewer-original-progress:'
+                      '${currentIndex.value}',
+                    ),
+                    url: images[currentIndex.value].url,
+                    variant: zoomVariants.value[currentIndex.value],
                   ),
                 ),
               ),

@@ -5,6 +5,7 @@ part of '../adaptive_conversation_pane.dart';
 class DuoWorkspaceSplit extends HookConsumerWidget {
   const DuoWorkspaceSplit({
     required this.strip,
+    required this.androidSplit,
     required this.tablet,
     required this.pane,
     required this.child,
@@ -13,6 +14,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
 
   final ConversationPaneController? pane;
   final FoldStrip? strip;
+  final bool androidSplit;
   final bool tablet;
   final Widget child;
 
@@ -25,9 +27,9 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     final reduceMotion = reduceMotionOf(context);
     final rail = strip;
     final size = MediaQuery.sizeOf(context);
-    final book = rail == null ? null : bookDivisionOf(context);
+    final split = rail != null || androidSplit || tablet;
+    final book = split ? bookDivisionOf(context) : null;
     final left = rail?.side == FoldStripSide.left ? rail!.width : 0.0;
-    final split = tablet || rail != null;
     // Keep the native tabs and New comfortably spaced. On narrower iPads
     // give the conversation at least half the space after the divider.
     const tabletMinWidth = 394.5;
@@ -35,7 +37,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     final min = tablet
         ? math.min(tabletMinWidth, halfWidth)
         : math.min(
-            duoMessagesListWidth,
+            androidSplit ? 280.0 : duoMessagesListWidth,
             (size.width - (rail?.width ?? 0) - 1) / 2,
           );
     final max = tablet ? halfWidth : math.max(min, size.width / 2 - left);
@@ -78,6 +80,11 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     // The hidden cover divider is outside the unfolded list's valid range.
     // Start at the saved width and animate only within split mode.
     final wasSplit = usePrevious(split) ?? false;
+    // A resize can leave the previous tween value outside the new window.
+    double bounded(double value) => androidSplit
+        ? book?.center.dx ?? value.clamp(left + min, left + max)
+        : value;
+
     final resizingWindow = usePrevious(size.width) != size.width;
     return TweenAnimationBuilder<double>(
       tween: Tween(end: book?.center.dx ?? left + width),
@@ -91,20 +98,21 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
           : Duration.zero,
       curve: Curves.easeInOutCubic,
       child: child,
-      builder: (context, divider, child) => Stack(
+      builder: (context, animated, child) => Stack(
         fit: StackFit.expand,
         children: [
           _WorkspaceGeometry(
-            geometry: !split ? null : (divider: divider, book: book),
+            geometry: !split ? null : (divider: bounded(animated), book: book),
             child: child!,
           ),
           if (resizable)
             Positioned(
-              // Leave the list side available for row swipes.
-              left: divider,
+              // Center Android's touch target on the visible grip. Duo keeps
+              // the list edge free for swipes and reveals its grip on drag.
+              left: androidSplit ? bounded(animated) - 12 : animated,
               top: 0,
               bottom: 0,
-              width: 12,
+              width: androidSplit ? 24 : 12,
               child: Semantics(
                 label: 'List width',
                 value: describe(width),
@@ -132,10 +140,14 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
                   onHorizontalDragCancel: () => dragWidth.value = null,
                   child: IgnorePointer(
                     child: Transform.translate(
-                      offset: const Offset(-6, 0),
+                      offset: androidSplit ? Offset.zero : const Offset(-6, 0),
                       child: Center(
                         child: AnimatedOpacity(
-                          opacity: dragWidth.value == null ? 0 : 1,
+                          opacity: dragWidth.value != null
+                              ? 1
+                              : androidSplit
+                              ? 0.4
+                              : 0,
                           duration: reduceMotion
                               ? Duration.zero
                               : const Duration(milliseconds: 120),

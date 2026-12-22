@@ -12,6 +12,8 @@ import 'activity_store.dart' show buzzV1RetryDelay, buzzV1Transient;
 
 /// Pages one read takes at most; the next read continues from there.
 const _readPages = 20;
+// Bound the copy across reads too. A later delta may add new threads.
+const _maxChoices = _readPages * activityPageLimit;
 
 /// Back in the foreground, still connected, a read this soon after the last one
 /// is skipped: a follow made on another device also arrives live over NIP-RS,
@@ -76,6 +78,7 @@ class RelayFollowSync {
   final _refused = <({String key, int at, bool follow})>{};
   Map<String, ThreadFollowChoice> _readSnapshot = const {};
   int _after = 0;
+  bool _overflow = false;
   bool _restart = false;
   bool _started = false;
   bool _loaded = false;
@@ -94,16 +97,28 @@ class RelayFollowSync {
   bool _paused = false;
   bool _closed = false;
 
-  bool get _stopped => _paused || _closed;
+  bool get _stopped => _paused || _closed || _overflow;
 
   /// Reads what changed since the last read, or everything the first time,
   /// then sends what the relay lacks. Waits out a backoff. Unless [force], does
   /// not read again within [followsReadFloor] of the last read.
-  Future<void> sync({bool force = false}) async {
+  Future<void> sync({
+    bool force = false,
+    ({int after, int next})? unchanged,
+  }) async {
     final readAt = _readAt;
     final age = readAt == null ? null : clock.now().difference(readAt);
     final recent = age != null && !age.isNegative && age < followsReadFloor;
     if (_stopped || _retryAt != null) return;
+    if (unchanged != null &&
+        _loaded &&
+        readAt != null &&
+        !_restart &&
+        _reading == null &&
+        _after >= unchanged.after) {
+      _after = math.max(_after, unchanged.next);
+      return check();
+    }
     if (!force && !_restart && recent) return check();
     // Only the read: one asked for while a send is in flight still runs.
     await (_reading ??= _readNew().whenComplete(() => _reading = null));
@@ -137,6 +152,9 @@ class RelayFollowSync {
 
   Future<void> _readAll() async {
     _started = true;
+    // Keep the last published copy visible, but never send from a partial
+    // replacement or use its position as proof that a range is covered.
+    _loaded = false;
     // Cut short, this read is not a recent one.
     _readAt = null;
     if (_restart) _after = 0;
@@ -145,7 +163,7 @@ class RelayFollowSync {
     for (var page = 0; page < _readPages; page++) {
       if (_stopped) return;
       final result = await read(_after);
-      if (_closed) return;
+      if (_closed || _overflow) return;
       if (result.reset) {
         if (_after == 0) break;
         _after = 0;
@@ -156,11 +174,13 @@ class RelayFollowSync {
       }
       result.follows.forEach(_learn);
       _after = result.next;
-      if (!result.more) break;
+      if (!result.more) {
+        _loaded = true;
+        _readAt = clock.now();
+        _publish();
+        return;
+      }
     }
-    _loaded = true;
-    _readAt = clock.now();
-    _publish();
   }
 
   static bool _dated(int at) =>
@@ -184,12 +204,19 @@ class RelayFollowSync {
                 _rank(follow.follow) <= _rank(known.follow))) {
       return;
     }
+    if (known == null && _known.length >= _maxChoices) {
+      _overflow = true;
+      _loaded = false;
+      throw StateError(
+        'Relay follow copy incomplete: more than $_maxChoices choices',
+      );
+    }
     _known[key] = follow;
     _changed = true;
   }
 
   void _publish() {
-    if (!_changed) return;
+    if (!_loaded || !_changed) return;
     _changed = false;
     publish(Map.of(_known));
   }

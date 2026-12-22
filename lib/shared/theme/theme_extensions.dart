@@ -35,6 +35,12 @@ class InboxSelection extends InheritedWidget {
 extension AppThemeExtension on BuildContext {
   ThemeData get theme => Theme.of(this);
   ColorScheme get colors => theme.colorScheme;
+
+  /// The canvas behind the Android conversation sheet, rail and split Inbox.
+  Color get conversationCanvas => theme.brightness == Brightness.dark
+      ? buzz.surfacePopover
+      : buzz.surfaceApp;
+
   Color get controlSurface => neutralControlSurface(theme.brightness);
 
   BorderSide get navigationControlStroke =>

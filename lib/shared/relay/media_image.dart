@@ -41,6 +41,22 @@ MediaImageProvider mediaImageProviderFor(WidgetRef ref, String url) =>
       diskCache: ref.read(mediaDiskCacheProvider),
     );
 
+/// The provider a full-resolution [MediaImage] of [url] and [variant] loads
+/// (no `decodeWidth`, not bound to layout), for following that load, such
+/// as showing its progress.
+MediaImageProvider fullResolutionMediaImageProvider(
+  WidgetRef ref,
+  String url, {
+  MediaVariant? variant,
+}) => MediaImageProvider(
+  url: url,
+  auth: ref.read(mediaGetAuthServiceProvider),
+  client: ref.read(mediaHttpClientProvider),
+  diskCache: ref.read(mediaDiskCacheProvider),
+  variant: variant,
+  fullResolution: true,
+);
+
 /// The providers to try, best first, for [url] drawn at most
 /// [MediaImage.thumbnailMaxPhysicalSize] physical pixels outside a
 /// [MediaImage], such as a native bar's avatar bitmap. This is the source
@@ -116,8 +132,9 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   final MediaVariant? variant;
 
   /// A load for zooming in, such as a pinch in the viewer, which only the
-  /// original serves. Other loads draw at a bounded size, so a saved copy of
-  /// another photo size can stand in while the one they asked for loads.
+  /// original or the requested [variant] serves. Other loads draw at a
+  /// bounded size, so a saved copy of another photo size can stand in while
+  /// the one they asked for loads.
   /// Part of equality, so a stand-in never reaches a full-resolution load.
   final bool fullResolution;
 
@@ -178,6 +195,14 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   @visibleForTesting
   static void debugResetMissingVariants() => _missingVariants.clear();
+
+  /// The latest variant download per original, until its bytes are saved, so
+  /// a load of the original can use them instead of downloading them again
+  /// when the relay served the original at the variant URL. Bounded, since a
+  /// load abandoned before decoding never saves.
+  static final Map<(String, MediaGetAuthService), _VariantDownload>
+  _variantDownloads = {};
+  static const _maxVariantDownloads = 8;
 
   /// Background refreshes of stale disk bytes running or queued, per cache
   /// and URL.
@@ -266,6 +291,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
             abandoned.future,
             onFetch: (fetch) => fetched = fetch,
             onBytes: (bytes) => loadedBytes = bytes,
+            onProgress: (event) => completer._reportProgress(event),
           ),
           scale: key.scale,
           debugLabel: url,
@@ -297,6 +323,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     Future<void> abandoned, {
     required void Function(_SharedFetch) onFetch,
     required void Function(Uint8List) onBytes,
+    required ValueChanged<ImageChunkEvent> onProgress,
   }) async {
     var wasAbandoned = false;
     try {
@@ -312,10 +339,17 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       );
       fetch.join();
       onFetch(fetch);
+      void reportProgress() {
+        final event = fetch.progress.value;
+        if (event != null) onProgress(event);
+      }
+
+      fetch.progress.addListener(reportProgress);
       var left = false;
       void leave() {
         if (left) return;
         left = true;
+        fetch.progress.removeListener(reportProgress);
         fetch.leave();
       }
 
@@ -416,51 +450,118 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
   /// [source]'s bytes downloaded, and saved once they decode.
   Future<Uint8List> _download(String source, _SharedFetch fetch) async {
-    if (source == url) {
-      // One download of the original serves this load and a full-resolution
-      // load of it, such as a pinch, whichever started first.
-      final key = _originalFetchKey;
-      final other = _inFlight[key];
-      if (other != null && other != fetch) return _join(other, fetch);
-      _inFlight[key] = fetch;
-    }
-    final response = await _fetch(source, fetch.aborted);
+    if (source == url) return _downloadOriginal(fetch);
+    final download = _downloadVariant(
+      source,
+      fetch.aborted,
+      onProgress: fetch.reportProgress,
+    );
+    final response = await download.response;
     fetch.source = source;
     final cache = diskCache;
     if (cache != null) {
-      fetch.onDecoded = () => unawaited(_save(cache, source, response));
+      fetch.onDecoded = () => unawaited(_saveVariant(cache, source, download));
+      fetch.onFailed = () => _withdraw(download);
     }
     return response.bytes;
   }
 
-  /// Saves [response], downloaded from [source]. A variant URL serves the
-  /// original unchanged when it needs no resizing (small enough, or
-  /// animated); that is saved once, as the original, which every later load
-  /// of this file reads.
-  Future<void> _save(
-    MediaDiskCache cache,
-    String source,
-    BoundedResponse response,
-  ) async {
-    final key = source != url && await _isOriginal(response) ? url : source;
-    await cache.write(key, response.bytes, immutable: _isContentAddressed(key));
+  /// The original's bytes: from a variant download the relay served them
+  /// at, or else downloaded, and saved once they decode.
+  Future<Uint8List> _downloadOriginal(_SharedFetch fetch) async {
+    // One download of the original serves this load and a full-resolution
+    // load of it, such as a pinch, whichever started first.
+    final key = _originalFetchKey;
+    final other = _inFlight[key];
+    if (other != null && other != fetch) return _join(other, fetch);
+    _inFlight[key] = fetch;
+    BoundedResponse? served;
+    if (_variantDownloads[(url, auth)] case final download?) {
+      served = await download.waitForOriginal(fetch.aborted);
+      // Everyone left during the wait, so don't start a request to cancel.
+      if (fetch.isAborted) throw FetchCancelledException(Uri.parse(url));
+    }
+    fetch.source = url;
+    final response =
+        served ??
+        await _fetch(url, fetch.aborted, onProgress: fetch.reportProgress);
+    final cache = diskCache;
+    if (cache != null) {
+      // Saves served bytes too: the variant's load may have no disk cache, or
+      // be abandoned before it decodes.
+      fetch.onDecoded = () => unawaited(_save(cache, url, response));
+    }
+    return response.bytes;
   }
 
-  Future<bool> _isOriginal(BoundedResponse response) async {
-    final type = response.headers['content-type']?.toLowerCase();
-    if (type != null && !type.startsWith('image/webp')) return true;
-    // A WebP original has a built variant's type; only its hash tells them
-    // apart.
-    return isRelayOriginal(url, auth, response.bytes);
+  /// Downloads the variant at [source], offering it to loads of the original
+  /// until it is saved or withdrawn, or without a disk cache until it settles.
+  _VariantDownload _downloadVariant(
+    String source,
+    Future<void> abort, {
+    _ProgressCallback? onProgress,
+  }) {
+    final key = (url, auth);
+    final download = _VariantDownload(
+      (download) => _fetch(
+        source,
+        abort,
+        onProgress: (received, total) {
+          download.received.value = received;
+          onProgress?.call(received, total);
+        },
+        onBuilding: download.markBuilding,
+      ),
+      isOriginal: (bytes) => isRelayOriginal(url, auth, bytes),
+    );
+    _variantDownloads
+      ..remove(key)
+      ..[key] = download;
+    if (_variantDownloads.length > _maxVariantDownloads) {
+      _variantDownloads.remove(_variantDownloads.keys.first);
+    }
+    download.response.then((_) {
+      if (diskCache == null) _withdraw(download);
+    }, onError: (Object _) => _withdraw(download)).ignore();
+    return download;
   }
+
+  static void _withdraw(_VariantDownload download) =>
+      _variantDownloads.removeWhere((_, other) => other == download);
+
+  /// Saves [download], from [source]. A variant URL serves the original
+  /// unchanged when it needs no resizing (small enough, or animated); that is
+  /// saved once, as the original, which every later load of this file reads.
+  Future<void> _saveVariant(
+    MediaDiskCache cache,
+    String source,
+    _VariantDownload download,
+  ) async {
+    try {
+      final key = await download.original == null ? source : url;
+      await _save(cache, key, await download.response);
+    } finally {
+      _withdraw(download);
+    }
+  }
+
+  Future<void> _save(
+    MediaDiskCache cache,
+    String key,
+    BoundedResponse response,
+  ) => cache.write(key, response.bytes, immutable: _isContentAddressed(key));
 
   /// [other]'s bytes, from the download of the original it started first.
   Future<Uint8List> _join(_SharedFetch other, _SharedFetch fetch) async {
     other.join();
+    void forwardProgress() => fetch.progress.value = other.progress.value;
+    other.progress.addListener(forwardProgress);
+    forwardProgress();
     var left = false;
     void leave() {
       if (left) return;
       left = true;
+      other.progress.removeListener(forwardProgress);
       other.leave();
     }
 
@@ -533,12 +634,17 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       // Nobody is waiting on it, so it stops only when its cache retires.
       if (cache.isClosed) return null;
       if (source == url) return await _refreshOriginal(cache);
-      final response = await _fetch(source, cache.closed);
-      // Nothing displays these bytes yet, so check they decode before they
-      // replace the saved copy.
-      await _checkDecodes(response.bytes, source);
-      await _save(cache, source, response);
-      return response.bytes;
+      final download = _downloadVariant(source, cache.closed);
+      try {
+        final response = await download.response;
+        // Nothing displays these bytes yet, so check they decode before they
+        // replace the saved copy.
+        await _checkDecodes(response.bytes, source);
+        await _saveVariant(cache, source, download);
+        return response.bytes;
+      } finally {
+        _withdraw(download);
+      }
     } on Object catch (error) {
       // The stale bytes stay; the next load after the cooldown retries.
       debugPrint('[MediaImageProvider] refresh of $source failed: $error');
@@ -556,6 +662,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final response = await _fetch(
         url,
         Future.any([fetch.aborted, cache.closed]),
+        onProgress: fetch.reportProgress,
       );
       await _checkDecodes(response.bytes, url);
       await _save(cache, url, response);
@@ -648,7 +755,12 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// Downloads [source]: [url], or its [variant]. Completing [abort] means
   /// every load waiting for this download was abandoned, so the URL is not
   /// put on cooldown.
-  Future<BoundedResponse> _fetch(String source, Future<void> abort) async {
+  Future<BoundedResponse> _fetch(
+    String source,
+    Future<void> abort, {
+    _ProgressCallback? onProgress,
+    VoidCallback? onBuilding,
+  }) async {
     final cooldownKey = _cooldownKey(source);
     final until = _cooldownUntil[cooldownKey];
     if (until != null) {
@@ -660,7 +772,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
 
     final uri = Uri.parse(source);
     final isVariant = source != url;
-    var response = await _get(uri, abort, cooldownKey);
+    var response = await _get(uri, abort, cooldownKey, onProgress);
     // 503 means the relay is building the variant. Wait briefly, since the
     // original is the large file the variant exists to avoid, but load it
     // after that: the relay builds two at a time, so a screen of new photos
@@ -670,8 +782,9 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       isVariant && response.statusCode == 503 && retry < _maxVariantRetries;
       retry++
     ) {
+      onBuilding?.call();
       await _waitForVariant(uri, response, retry, abort);
-      response = await _get(uri, abort, cooldownKey);
+      response = await _get(uri, abort, cooldownKey, onProgress);
     }
     if (isVariant && response.statusCode == 404) {
       MediaImage._rememberBounded(_missingVariants, source);
@@ -707,6 +820,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     Uri uri,
     Future<void> abort,
     (String, bool) cooldownKey,
+    _ProgressCallback? onProgress,
   ) async {
     try {
       return await boundedGet(
@@ -717,6 +831,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
         stallTimeout: stallTimeout,
         maxFetchDuration: maxFetchDuration,
         cancel: abort,
+        onProgress: onProgress,
       );
     } catch (error) {
       final wasAbandoned = error is FetchCancelledException;
@@ -787,6 +902,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       'MediaImageProvider("$url", variant: ${variant?.name}, '
       'scale: ${scale.toStringAsFixed(1)})';
 }
+
+typedef _ProgressCallback = void Function(int received, int? total);
 
 typedef _FetchKey = (
   String url,

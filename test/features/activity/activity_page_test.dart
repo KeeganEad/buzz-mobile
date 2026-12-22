@@ -619,7 +619,8 @@ void main() {
         if (kind == 'mention') {
           final reads =
               scope.read(readStateProvider.notifier) as _FakeReadStateNotifier;
-          expect(reads.writes, containsPair(key, message.createdAt));
+          // The unfiltered feed action publishes the channel timestamp.
+          expect(reads.writes, {chat.id: message.createdAt});
         }
         expect(row, findsOneWidget);
         expect(find.byKey(ValueKey('inbox-row-${'d' * 64}')), findsNothing);
@@ -1948,12 +1949,15 @@ void main() {
     },
   );
 
-  for (final mode in ['Home', 'feed', 'partial']) {
+  for (final mode in ['Home', 'feed', 'partial', 'mention first']) {
     final home = mode == 'Home';
     final partial = mode == 'partial';
     testWidgets(
       'cleared DM preview respects coverage on the next read: $mode',
       (tester) async {
+        final type = ValueNotifier(InboxFilter.all);
+        addTearDown(type.dispose);
+        final mentionFirst = mode == 'mention first';
         final chat = Channel(
           id: 'dm1',
           name: 'Alice',
@@ -1974,7 +1978,7 @@ void main() {
           channelId: chat.id,
           channelName: chat.name,
           tags: const [],
-          category: 'activity',
+          category: mentionFirst && age == 1 ? 'mention' : 'activity',
         );
         final old = post('old', 1000);
         var events = <FeedItem>[];
@@ -1989,6 +1993,7 @@ void main() {
         await tester.pumpWidget(
           await buildTestable(
             channels: [chat],
+            typeFilter: type,
             manualChannels: Provider<List<Channel>>((_) => []),
             readContexts: {chat.id: now - 900},
             groups: groups,
@@ -2015,14 +2020,15 @@ void main() {
         final firstWrites = Map.of(reads.writes);
         reads.writes.clear();
         events = [
-          for (var i = 1; i <= (partial ? 2 : 500); i++) post('new-$i', i),
+          for (var i = 1; i <= (partial || mentionFirst ? 2 : 500); i++)
+            post('new-$i', i),
         ];
         if (!home) {
           (scope.read(activityProvider.notifier) as _FakeActivityNotifier)
               .replace(
                 HomeFeedResponse(
-                  mentions: [],
-                  activity: events,
+                  mentions: [if (mentionFirst) events.first],
+                  activity: mentionFirst ? events.sublist(1) : events,
                   complete: !partial,
                   agentActivity: [],
                   needsAction: [],
@@ -2031,6 +2037,17 @@ void main() {
         }
         scope.invalidate(groups);
         await tester.pumpAndSettle();
+        if (mentionFirst) {
+          type.value = InboxFilter.mention;
+          await tester.pumpAndSettle();
+          await tester.drag(_unreadRow('new-1'), const Offset(-600, 0));
+          await tester.pumpAndSettle();
+          expect(reads.writes[msgContextKey('new-1')], now - 1);
+          expect(reads.writes[chat.id] ?? 0, lessThan(now - 2));
+          reads.writes.clear();
+          type.value = InboxFilter.all;
+          await tester.pumpAndSettle();
+        }
         await tester.drag(_unreadRow('new-1'), const Offset(-600, 0));
         await tester.pumpAndSettle();
         expect(
@@ -4076,6 +4093,48 @@ void main() {
       activity: activity,
       agentActivity: const [],
     );
+
+    testWidgets('cleared preview preserves full thread and broadcast reads', (
+      tester,
+    ) async {
+      final saved = reply('saved', 400);
+      final newer = reply('newer', 50, sentToChannel: true);
+      final seeded = reply('seeded', 75);
+      await tester.pumpWidget(
+        await buildTestable(
+          manualChannels: Provider<List<Channel>>((_) => []),
+          groups: Provider<List<AttentionGroup>?>((_) => null),
+          readContexts: {
+            for (final e in [saved, newer, seeded])
+              msgContextKey(e.id): e.createdAt,
+          },
+          feed: feedOf([]),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+      );
+      final reads =
+          scope.read(readStateProvider.notifier) as _FakeReadStateNotifier;
+      scope.read(markedMessagesProvider.notifier).remember(saved);
+      reads.markContextUnread(msgContextKey(saved.id), channelId: 'ch1');
+      await tester.pumpAndSettle();
+      await tester.drag(_unreadRow(saved.id), const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(reads.writes, isEmpty);
+      (scope.read(activityProvider.notifier) as _FakeActivityNotifier).replace(
+        feedOf([ordinary, seeded, newer]),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(_unreadRow(newer.id), const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(reads.writes, {
+        threadContextKey(threadIdRoot1): seeded.createdAt,
+        msgContextKey(newer.id): newer.createdAt,
+      });
+      expect(_unreadRow(olderMention.id), findsOneWidget);
+    });
 
     // Marking the row read reads each reply also sent to the channel by its
     // own mark, never the channel marker, so the older mention stays unread.

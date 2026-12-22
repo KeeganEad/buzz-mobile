@@ -33,6 +33,22 @@ class _PinnedFeed extends InheritedWidget {
       scrolling != oldWidget.scrolling;
 }
 
+/// Give the status-bar fade the same surface as the split Inbox below it.
+ThemeData inboxSurfaceTheme(BuildContext context) {
+  final base = context.theme.brightness == Brightness.dark
+      ? context.theme
+      : utilitySurfaceThemeData(context.theme);
+  if (defaultTargetPlatform != TargetPlatform.android ||
+      !DuoToolbarScope.besideConversationOf(context)) {
+    return base;
+  }
+  final canvas = context.conversationCanvas;
+  return base.copyWith(
+    scaffoldBackgroundColor: canvas,
+    colorScheme: base.colorScheme.copyWith(surface: canvas),
+  );
+}
+
 /// Both feeds send scroll depth to UIKit without rebuilding their rows.
 class ActivityScrollScaffold extends HookWidget {
   const ActivityScrollScaffold({

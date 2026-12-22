@@ -1,12 +1,20 @@
+import 'dart:async';
+
+import 'package:buzz/shared/channels/open_channel_routes.dart';
+import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'channel.dart';
 import 'channels_provider.dart';
 import 'open_conversation.dart';
+
+// Decided: block for one bounded lookup, then open or show an error without queuing a retry.
+const _lookupLimit = Duration(seconds: 5);
 
 Future<void> openChannelLink({
   required BuildContext context,
@@ -15,103 +23,192 @@ Future<void> openChannelLink({
   required String currentChannelId,
 }) async {
   if (channelId == currentChannelId) return;
-
-  final targetChannel = await resolveChannelToOpen(context, ref, channelId);
-  if (targetChannel == null || !context.mounted) return;
-
-  // A link goes one level deeper than the conversation holding it, so it
-  // stacks over it in its own navigator, never replacing it in a pane. Back
-  // returns here; a channel already open is returned to.
-  await openConversation(
+  await openConversationLink(
     context,
-    ConversationTarget(channel: targetChannel),
-    usePane: false,
+    ref,
+    ChannelDeepLink(channelId: channelId),
+  );
+}
+
+final conversationLinkOpenerProvider = Provider((ref) => openConversationLink);
+
+Future<void> openConversationLink(
+  BuildContext context,
+  WidgetRef ref,
+  BuzzDeepLink link,
+) async {
+  final id = switch (link) {
+    ChannelDeepLink(:final channelId) ||
+    MessageDeepLink(:final channelId) => channelId,
+    _ => throw ArgumentError.value(link),
+  };
+  if (NativeProfileSheet.maybeOf(context) != null) {
+    // The sheet's context and WidgetRef go away when UIKit restores the app.
+    final restored = Navigator.of(
+      context,
+      rootNavigator: true,
+    ).overlay!.context;
+    final connection = ref.read(relayConfigProvider);
+    await dismissNativeProfilesForNavigation();
+    if (!restored.mounted) return;
+    final container = ProviderScope.containerOf(restored, listen: false);
+    if (!identical(container.read(relayConfigProvider), connection)) return;
+    return _openLink(restored, id, link);
+  }
+  return _openLink(context, id, link);
+}
+
+Future<void> _openLink(
+  BuildContext context,
+  String id,
+  BuzzDeepLink link,
+) async {
+  if (reuseShownChannel(context, id, link)) return;
+  // Incoming messages can replace the tapped row while its page stays open.
+  final navigator = Navigator.of(context);
+  final channel = await resolveChannelToOpen(context, id);
+  if (channel == null || !navigator.mounted) return;
+
+  await openConversation(
+    navigator.context,
+    ConversationTarget(
+      channel: channel,
+      messageId: link is MessageDeepLink ? link.messageId : null,
+      threadRootId: link is MessageDeepLink ? link.threadRootId : null,
+    ),
+    navigator: navigator,
     routeBuilder: (builder) => ConversationPageRoute<void>(builder: builder),
   );
 }
 
-/// Taps still resolving, so a repeated tap during a slow lookup doesn't open
-/// the channel twice. Each is keyed by the page and connection it was made
-/// on, so a lookup that will be discarded blocks no new tap: the relay config
-/// is replaced on every community or identity switch, even back to an earlier
-/// one, and a closed page's lookup is dropped.
-final _resolving = <(Object?, RelayConfig, String)>{};
-
-/// Resolves [channelId] for a tap that opens it, or shows why it can't be
-/// opened and returns null.
-///
-/// The loaded list holds member channels and, once loaded, the open
-/// directory. An open channel outside both is read from its own metadata, as
-/// `buzz://` links do, and remembered so the opened page can find it.
-/// Returns null without feedback for a repeated tap while the first one is
-/// resolving, or when the community or identity changed or the user moved to
-/// another page during the lookup.
-Future<Channel?> resolveChannelToOpen(
+bool reuseShownChannel(
   BuildContext context,
-  WidgetRef ref,
   String channelId,
-) async {
-  final key = (
-    ModalRoute.of(context),
-    ref.read(relayConfigProvider),
-    channelId,
-  );
-  if (!_resolving.add(key)) return null;
-  try {
-    return await _resolve(context, ref, channelId);
-  } finally {
-    _resolving.remove(key);
+  BuzzDeepLink link,
+) {
+  if (link is! ChannelDeepLink && link is! MessageDeepLink) return false;
+  final open = ProviderScope.containerOf(context, listen: false)
+      .read(openChannelRoutesProvider)
+      .latest(channelId, shownOn: Navigator.of(context));
+  if (open == null) return false;
+  if (link is MessageDeepLink) {
+    // An earlier target still being placed keeps this page; the new one
+    // gets its own, as before reuse.
+    if (open.pendingTarget?.placed == false) return false;
+    open.messageTarget.value = ChannelMessageTarget(
+      link.messageId,
+      link.threadRootId,
+    );
   }
+  return true;
 }
 
-Future<Channel?> _resolve(
+// Also covers search and two taps delivered before the barrier's first frame.
+final _resolving = <(Object?, RelayConfig, String)>{};
+
+Future<Channel?> resolveChannelToOpen(
   BuildContext context,
-  WidgetRef ref,
   String channelId,
 ) async {
-  final notifier = ref.read(channelsProvider.notifier);
-  final messenger = ScaffoldMessenger.of(context);
-  final connection = ref.read(relayConfigProvider);
-  final signer = ref.read(myPubkeyProvider);
-  bool sameScope() =>
-      identical(ref.read(relayConfigProvider), connection) &&
-      ref.read(myPubkeyProvider) == signer;
-  Channel? channel;
-  Object? failure;
-  try {
-    // A tap can arrive before the first list load finishes. A failed load
-    // still leaves the channel's own metadata, so the tap is a real retry,
-    // but without the list a channel the user belongs to may be unreadable.
-    channel = notifier.channelForLink(channelId);
-    if (channel == null && ref.read(channelsProvider).asData == null) {
-      try {
-        await ref.read(channelsProvider.future);
-      } catch (error) {
-        failure = error;
-      }
-      if (!context.mounted || !sameScope()) return null;
-      channel = notifier.channelForLink(channelId);
+  final container = ProviderScope.containerOf(context, listen: false);
+  final notifier = container.read(channelsProvider.notifier);
+  final listed = notifier.channelForLink(channelId);
+  if (listed != null) return listed;
+
+  final navigator = Navigator.of(context, rootNavigator: true);
+  if (!mayCoverConversation(context, navigator: navigator)) return null;
+  final page = ModalRoute.of(context);
+  final connection = container.read(relayConfigProvider);
+  final key = (page, connection, channelId);
+  if (!_resolving.add(key)) return null;
+  final signer = container.read(myPubkeyProvider);
+  final progress = RawDialogRoute<void>(
+    barrierDismissible: false,
+    transitionDuration: Duration.zero,
+    pageBuilder: (_, _, _) => const PopScope(
+      canPop: false,
+      child: Center(
+        child: CircularProgressIndicator(
+          semanticsLabel: 'Opening conversation',
+        ),
+      ),
+    ),
+  );
+  unawaited(navigator.push(progress));
+  final connected = Completer<void>();
+  final interrupted = Completer<Channel?>();
+  void stop() {
+    if (!interrupted.isCompleted) {
+      interrupted.completeError(StateError('Session changed'));
     }
-    channel ??= await notifier.fetchOpenChannel(channelId);
-  } catch (error) {
-    failure = error;
-  }
-  // The tap belongs to the connection and page it was made on: once the user
-  // has switched community or moved to another page, it opens nothing.
-  if (!context.mounted ||
-      !sameScope() ||
-      !(ModalRoute.of(context)?.isCurrent ?? true)) {
-    return null;
-  }
-  if (channel != null) {
-    notifier.rememberOpened(channel);
-    return channel;
   }
 
-  if (failure != null) {
-    debugPrint('channel $channelId lookup failed: $failure');
+  final session = container.listen(
+    relaySessionProvider.select((s) => s.status),
+    (_, status) {
+      // Once started, the HTTP query owns the remaining time. A socket
+      // disconnect must not release the tap guard while it is running.
+      if (status == SessionStatus.connected && !connected.isCompleted) {
+        connected.complete();
+      }
+    },
+    fireImmediately: true,
+  );
+  final config = container.listen(relayConfigProvider, (_, _) => stop());
+  final identity = container.listen(myPubkeyProvider, (_, _) => stop());
+  bool sameScope() =>
+      navigator.mounted &&
+      identical(container.read(relayConfigProvider), connection) &&
+      container.read(myPubkeyProvider) == signer;
+  bool active() =>
+      progress.isCurrent && !interrupted.isCompleted && sameScope();
+
+  final relay = container.read(relaySessionProvider.notifier);
+  final deadline = relay.elapsed + _lookupLimit;
+  Object? failure;
+  Future<Channel?> lookup() async {
+    if (container.read(channelsProvider).asData == null) {
+      try {
+        await container.read(channelsProvider.future);
+      } catch (_) {
+        // The targeted read can still resolve the conversation.
+      }
+      if (!active()) return null;
+      final channel = notifier.channelForLink(channelId);
+      if (channel != null) return channel;
+    }
+    await connected.future;
+    if (!active()) return null;
+    final remaining = deadline - relay.elapsed;
+    if (remaining <= Duration.zero) throw TimeoutException('Lookup expired');
+    return notifier.channelForLink(channelId) ??
+        await notifier.fetchLinkedChannel(channelId, remaining);
   }
-  messenger.showFeedbackSnackBar(
+
+  Channel? channel;
+  bool current;
+  try {
+    channel = await Future.any([
+      interrupted.future,
+      lookup(),
+    ]).timeout(_lookupLimit);
+  } catch (error) {
+    failure = error;
+  } finally {
+    current = progress.isCurrent;
+    session.close();
+    config.close();
+    identity.close();
+    if (progress.isActive) navigator.removeRoute(progress);
+    _resolving.remove(key);
+  }
+  if (!current || !sameScope() || !(page?.isCurrent ?? true)) return null;
+  if (channel != null) {
+    notifier.rememberLinkedChannel(channel);
+    return channel;
+  }
+  if (!navigator.mounted) return null;
+  ScaffoldMessenger.of(navigator.context).showFeedbackSnackBar(
     SnackBar(
       content: Text(
         failure != null

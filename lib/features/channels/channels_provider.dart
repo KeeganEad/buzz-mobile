@@ -29,6 +29,7 @@ import 'saved_channel_page.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
 import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/profile/user_profile.dart';
 import 'thread_follows/thread_follows_provider.dart';
 import 'unread_badge/is_high_priority_event.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
@@ -213,6 +214,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   bool get hasLoaded => _hasLoaded;
 
+  /// A restored list can be shown before this session confirms membership.
+  bool get hasConfirmedMembership => _hasConfirmedMembership;
+  bool _hasConfirmedMembership = false;
+
   /// Whether this scope has a reusable list from memory or local storage.
   /// Remains true during background revalidation and later refreshes.
   bool get hasCachedSnapshot => _hasCachedSnapshot;
@@ -265,6 +270,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // A cached snapshot is usable only within its relay and identity.
       // Never reuse another community or identity’s in-memory content.
       _hasLoaded = false;
+      _hasConfirmedMembership = false;
       _hasCachedSnapshot = false;
       _needsSnapshotRevalidation = false;
       _activity.clear();
@@ -417,6 +423,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
+    _hasConfirmedMembership = true;
     _hasLoaded = true;
     return channels;
   }
@@ -860,59 +867,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }
     if (deadline) return null;
     return events;
-  }
-
-  /// Build a [Channel] from a kind:39000 metadata event.
-  ///
-  /// [displayNames] maps lowercase participant pubkey → resolved label and is
-  /// used to populate [Channel.participants] for DMs so [Channel.displayLabel]
-  /// can render real names instead of the relay-canonical "DM" name.
-  Channel _channelFromMeta(
-    NostrEvent event,
-    ChannelData data,
-    MembershipAuthorityStore authorities, {
-    required bool isMember,
-    Map<String, String> displayNames = const {},
-  }) {
-    final participants = data.channelType == 'dm'
-        ? [
-            for (final pk in data.participantPubkeys)
-              displayNames[pk.toLowerCase()] ?? shortPubkey(pk),
-          ]
-        : const <String>[];
-    return Channel(
-      id: data.id,
-      name: data.name,
-      channelType: data.channelType,
-      labels: data.labels,
-      visibility: data.visibility,
-      description: data.description,
-      topic: data.topic,
-      createdBy: data.creator ?? event.pubkey,
-      createdAt: data.createdAt,
-      memberCount: 0,
-      lastMessageAt: null,
-      // `archivedAt` doubles as both the archived-state flag and the timestamp.
-      // The kind:39000 metadata only carries `["archived", "true"]`, not the
-      // moment of archival, so we stamp the event's `createdAt` — that's when
-      // the relay republished the metadata, which is the closest signal we have.
-      archivedAt: data.isArchived
-          ? DateTime.fromMillisecondsSinceEpoch(
-              event.createdAt * 1000,
-              isUtc: true,
-            )
-          : null,
-      participants: participants,
-      participantPubkeys: data.participantPubkeys,
-      isMember: isMember,
-      ttlSeconds: data.ttlSeconds,
-      ttlDeadline: data.ttlDeadline,
-      isUnlisted: data.isUnlisted,
-      joinsAsGuest: data.joinsAsGuest,
-      authorityScope: authorities.scope,
-      membershipAuthority: data.membershipAuthority,
-      metadataRevision: (createdAt: event.createdAt, id: event.id),
-    );
   }
 
   void _publishUnreadCatchUp(Map<String, int> recordedAtByChannel) {

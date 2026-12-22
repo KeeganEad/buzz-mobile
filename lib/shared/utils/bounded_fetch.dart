@@ -49,7 +49,8 @@ class FetchCancelledException implements Exception {
 /// [maxBytes], declared or streamed, throws [ResponseTooLargeException]; other statuses return
 /// without reading the body. A stall or deadline throws the client's abort
 /// error ([http.RequestAbortedException]); a cancel throws
-/// [FetchCancelledException].
+/// [FetchCancelledException]. [onProgress] hears each 200 body chunk, with
+/// the declared length when the server sent one.
 Future<BoundedResponse> boundedGet(
   http.Client client,
   Uri uri, {
@@ -59,6 +60,7 @@ Future<BoundedResponse> boundedGet(
   Duration stallTimeout = defaultStallTimeout,
   Duration maxFetchDuration = defaultMaxFetchDuration,
   Future<void>? cancel,
+  void Function(int received, int? total)? onProgress,
 }) async {
   final stop = Completer<void>();
   final request = http.AbortableRequest('GET', uri, abortTrigger: stop.future)
@@ -106,6 +108,7 @@ Future<BoundedResponse> boundedGet(
         throw ResponseTooLargeException(uri);
       }
       bytes.add(chunk);
+      onProgress?.call(bytes.length, streamed.contentLength);
     }
     return BoundedResponse(
       streamed.statusCode,

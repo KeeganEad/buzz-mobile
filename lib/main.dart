@@ -31,6 +31,7 @@ import 'shared/relay/media_disk_cache.dart';
 import 'shared/relay/relay_closed_policy.dart';
 import 'shared/relay/relay_websocket.dart';
 import 'shared/theme/theme_provider.dart';
+import 'shared/widgets/android_foldable.dart';
 
 void main() => runBuzzApp(const App());
 
@@ -49,6 +50,7 @@ Future<void> runBuzzApp(Widget app) async {
 
 Future<void> _startApp(Widget app, DiagnosticReporter reporter) async {
   installBuzzPushMethodHandler();
+  final foldable = AndroidFoldable.detect();
   // Relay upgrades name the app version, so learn it before any socket opens.
   final userAgent = loadRelayUserAgent(
     () async => (await PackageInfo.fromPlatform()).version,
@@ -80,7 +82,7 @@ Future<void> _startApp(Widget app, DiagnosticReporter reporter) async {
       mediaCacheRoot: _mediaCacheRoot,
       homeFeedSnapshots: cache == null ? null : HomeFeedSnapshotStorage(cache),
       reporter: reporter,
-      child: app,
+      child: await foldable ? AndroidFoldable(child: app) : app,
     ),
   );
 }

@@ -19,7 +19,7 @@ void _collectManualPreviews(
   required List<_ManualTarget> manual,
   required Map<String, FeedItem> previews,
   required Set<String> unavailable,
-  required Set<String> savedOnly,
+  required Map<String, FeedItem> previewSources,
   required Set<String> recapRead,
   required ReadStateState reads,
 }) {
@@ -76,8 +76,9 @@ void _collectManualPreviews(
     covered.add(id);
     if (!matchesSender(event)) continue;
     relevant.add(id);
-    if (!feedById.containsKey(id)) {
-      savedOnly.add(id);
+    if (feedById[id] case final source?) {
+      previewSources[id] = source;
+    } else {
       // Check original tags before an unavailable preview drops mention tags.
       final viewer = reads.pubkey;
       if (viewer != null &&
@@ -281,46 +282,85 @@ void _joinHomeReminders(
   }
 }
 
-/// Return the original DM events for the normal coverage check. A reminder
-/// outside the feed must never raise the timestamp of that group.
-InboxItem? _readPreviewEvents(
-  WidgetRef ref,
-  InboxItem item, {
-  required Set<String> savedOnly,
-  required Set<String> recapRead,
-  required Set<String> previewIds,
-  required bool joinedHome,
-  required bool Function(String) isDm,
-}) {
-  final current = ref.read(readStateProvider);
-  final local = ref.read(inboxLocalStateProvider).unreadBaselines;
-  final ids = groupedInboxItemIds(item);
-  final dm = !joinedHome && item.conversationId.startsWith('dm:');
-  final feed = <FeedItem>[];
-  final messages = <String, int>{};
+/// Capture the filtered feed before adding or substituting saved previews.
+/// Keep the original event tags and timestamps even for unavailable text.
+List<InboxItem> _activityRowsWithPreviews(
+  Iterable<InboxItem> items,
+  Set<String> covered,
+  bool Function(FeedItem) matches,
+  Map<String, FeedItem> previews,
+  Map<String, FeedItem> sources,
+  Map<InboxItem, InboxItem> originals,
+  bool Function(String) isDm,
+) {
+  final feed = [
+    for (final row in items)
+      for (final e in row.groupItems)
+        if (!covered.contains(e.id) && matches(e)) e,
+    for (final id in previews.keys) ?sources[id],
+  ];
+  final rows = buildInboxItems(feed, isDmChannel: isDm);
+  if (previews.isEmpty) return rows;
+  // Only regroup conversations that have a saved preview.
+  final additions = <String, List<FeedItem>>{};
+  for (final event in previews.values) {
+    final id = event.channelId;
+    final group = inboxConversationId(
+      event.tags,
+      event.id,
+      dmChannelId: id != null && isDm(id) ? id : null,
+    );
+    (additions[group] ??= []).add(event);
+  }
+  final display = <InboxItem>[];
+  for (final row in rows) {
+    final extra = additions.remove(row.conversationId);
+    if (extra == null) {
+      display.add(row);
+      continue;
+    }
+    final joined = buildInboxItems([
+      for (final event in row.groupItems)
+        if (!previews.containsKey(event.id)) event,
+      ...extra,
+    ], isDmChannel: isDm).single;
+    originals[joined] = row;
+    display.add(joined);
+  }
+  for (final extra in additions.values) {
+    display.addAll(buildInboxItems(extra, isDmChannel: isDm));
+  }
+  display.sort((a, b) => b.latestActivityAt.compareTo(a.latestActivityAt));
+  return display;
+}
 
-  for (final event in item.groupItems) {
-    if (joinedHome && !previewIds.contains(event.id)) continue;
-    final saved = savedOnly.contains(event.id);
-    final explicit =
-        !saved &&
-        (current.isForcedUnread(msgContextKey(event.id)) ||
-            local.containsKey(event.id));
-    final needsRead =
-        explicit ||
-        (!recapRead.contains(event.id) &&
-            !isInboxEventRead(event, markerOf: current.effectiveTimestamp));
-    if (dm && !saved) {
-      if (needsRead) feed.add(event);
-    } else if (needsRead) {
+/// Clear reminders outside the feed separately. Never include their
+/// timestamps in a channel or thread read.
+void _clearSavedReminders(
+  WidgetRef ref,
+  InboxItem display,
+  InboxItem? original,
+  Set<String> recapRead,
+) {
+  final feedIds = {
+    for (final event in original?.groupItems ?? const <FeedItem>[]) event.id,
+  };
+  final reads = ref.read(readStateProvider);
+  final ids = <String>[];
+  final messages = <String, int>{};
+  for (final event in display.groupItems) {
+    if (feedIds.contains(event.id)) continue;
+    ids.add(event.id);
+    if (!recapRead.contains(event.id) &&
+        !isInboxEventRead(event, markerOf: reads.effectiveTimestamp)) {
       messages[event.id] = event.createdAt;
     }
   }
+  if (ids.isEmpty) return;
   ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
   final notifier = ref.read(readStateProvider.notifier);
   notifier.clearCovered(displayed: ids);
   if (messages.isNotEmpty) notifier.markMessagesRead(messages);
-  return feed.isEmpty ? null : buildInboxItems(feed, isDmChannel: isDm).single;
 }
 
 // The catch-up scope covering a row: its thread, or its whole channel

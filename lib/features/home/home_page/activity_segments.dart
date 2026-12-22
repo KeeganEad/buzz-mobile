@@ -672,3 +672,11 @@ class _RollingActivityTitle extends StatelessWidget {
     );
   }
 }
+
+MediaQueryData _withListFooter(MediaQueryData media, double footer) =>
+    media.copyWith(
+      padding: media.padding.copyWith(bottom: media.padding.bottom + footer),
+      viewPadding: media.viewPadding.copyWith(
+        bottom: media.viewPadding.bottom + footer,
+      ),
+    );

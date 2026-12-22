@@ -501,10 +501,8 @@ void main() {
     await tester.tap(find.byKey(ValueKey('search-message-row-${'a' * 64}')));
     await tester.idle();
     expect(store.tracks('general-id'), isFalse);
-    expect(
-      Navigator.of(tester.element(find.byType(SearchPage))).canPop(),
-      isFalse,
-    );
+    await tester.pump();
+    expect(find.bySemanticsLabel('Opening conversation'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     pending.complete();
     await tester.pump(const Duration(seconds: 1));

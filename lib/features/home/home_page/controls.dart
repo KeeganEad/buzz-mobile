@@ -499,7 +499,7 @@ Widget _workspaceList(
   required bool wide,
   required bool hasRail,
   required bool phoneNavigation,
-  required bool activitySelected,
+  required bool listOwnsFooter,
   required bool activityChatShown,
   required double? sidebarWidth,
   required double barTop,
@@ -531,13 +531,12 @@ Widget _workspaceList(
           padding: paneMedia.padding.copyWith(
             bottom: phoneNavigation
                 ? barTop + tabBarReserve
-                : paneMedia.padding.bottom + (activitySelected ? 0 : footer),
+                : paneMedia.padding.bottom + (listOwnsFooter ? 0 : footer),
           ),
           viewPadding: paneMedia.viewPadding.copyWith(
             bottom: phoneNavigation
                 ? tabBarReserve
-                : paneMedia.viewPadding.bottom +
-                      (activitySelected ? 0 : footer),
+                : paneMedia.viewPadding.bottom + (listOwnsFooter ? 0 : footer),
           ),
         ),
         child: destinations,

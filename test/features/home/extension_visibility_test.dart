@@ -51,7 +51,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       if (find.text('Developer').evaluate().isNotEmpty) {
-        await tester.tap(find.text('Developer').first);
+        await tester.ensureVisible(find.text('Developer'));
+        await tester.pumpAndSettle();
+        final developer = find.semantics.byLabel('Developer');
+        expect(
+          developer.evaluate().single,
+          isSemantics(isButton: true, hasTapAction: true),
+        );
+        tester.semantics.tap(developer);
         await tester.pumpAndSettle();
       }
     }
