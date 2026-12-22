@@ -127,10 +127,11 @@ class _MessageList extends HookConsumerWidget {
     final messageListContext = context;
     final isLoadingOlder = useState(false);
     final navigatingOldest = useRef(false);
-    final paging = useMemoized(_HistoryPaging.new, [
+    final paging = useMemoized(() => _HistoryPaging(search: searchHit), [
       channelId,
       messageTarget,
       initialMessageId,
+      searchHit,
     ]);
     final olderFetchPaused = paging.paused;
     if (paging.takeHiddenPage(slotIndexById)) olderFetchPaused.value = true;
@@ -612,11 +613,8 @@ class _MessageList extends HookConsumerWidget {
               : !shown && fetch
               ? _OlderSlot.waiting
               : null;
-          if (!shown ||
-              navigatingOldest.value ||
-              (searchHit && isAutoScrolling.value && !paging.olderDemand)) {
-            return;
-          }
+          if (!shown || navigatingOldest.value) return;
+          if (searchHit && isAutoScrolling.value && !paging.olderDemand) return;
           if (!fetch || isLoadingOlder.value) {
             if (paging.scrollingOlder) {
               // At a clamped edge a drag can join a preload before it lands.
@@ -639,9 +637,7 @@ class _MessageList extends HookConsumerWidget {
             notifier,
             isLoadingOlder,
             searchIndex: searchContext ? slotIndexById : null,
-            continueFill: paging.manualFill || searchHit
-                ? checkOlderPages
-                : null,
+            continueFill: checkOlderPages,
             onDone: checkAfterLayout,
           );
         },
@@ -925,7 +921,7 @@ class _MessageList extends HookConsumerWidget {
       navigatingOldest.value = false;
       releaseInitialMessage(drag: true);
       oldestNavigationGeneration.value++;
-      paging.drag(direction, searchHit);
+      paging.drag(direction);
       hasUserScrolled.value = true;
       followsLatest.value = false;
       // A drag at a clamped older edge moves no positions.

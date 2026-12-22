@@ -4,6 +4,11 @@ part of '../channel_messages_provider.dart';
 const _maxCachedRepliesPerRoot = 256;
 const _maxCachedReplies = 2048;
 
+extension ChannelHistoryFloor on ChannelMessagesNotifier {
+  /// Whether the oldest loaded page may have cut [createdAt]'s second short.
+  bool splitsSecond(int createdAt) => _historyFloor?.createdAt == createdAt;
+}
+
 extension _ChannelHistoryPagination on ChannelMessagesNotifier {
   Future<(List<NostrEvent>, List<NostrEvent>)> _fetchNewestHistory(
     RelaySessionNotifier session,

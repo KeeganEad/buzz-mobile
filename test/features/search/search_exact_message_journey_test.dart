@@ -53,6 +53,7 @@ void main() {
     (320, 'oldest hidden Page Up'),
     (120, 'oldest hit'),
     (120, 'both oldest'),
+    (120, 'unscrollable'),
     (120, 'newer'),
     (120, 'jump'),
     (120, 'touched jump'),
@@ -81,7 +82,7 @@ void main() {
       final wide = leave.startsWith('wide');
       tester.view.physicalSize = wide
           ? const Size(1024, 640)
-          : const Size(390, 570);
+          : Size(390, leave == 'unscrollable' ? 400 : 570);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final relay = FakeRelay();
@@ -128,12 +129,18 @@ void main() {
           ),
         ]);
       }
-      if (leave.startsWith('oldest hidden')) {
+      if (leave.startsWith('oldest hidden') || leave == 'unscrollable') {
         // Pages of job events advance the relay cursor without adding rows.
         final ordered =
             relay.stored.where((e) => e.createdAt == second).toList()
               ..sort((a, b) => a.id.compareTo(b.id));
-        for (final event in ordered.skip(8).take(burst - 20)) {
+        for (final event in [
+          ...ordered.skip(8).take(burst - 20),
+          if (leave == 'unscrollable')
+            ...relay.stored.where(
+              (e) => e.createdAt > hit.createdAt && e != latest,
+            ),
+        ]) {
           relay.stored[relay.stored.indexOf(event)] = NostrEvent.fromJson({
             ...event.toJson(),
             'kind': EventKind.jobProgress,
@@ -208,7 +215,7 @@ void main() {
 
       await open();
       expect(reads(), 1);
-      await open(id: latest.id, search: true);
+      if (leave != 'unscrollable') await open(id: latest.id, search: true);
       expect(reads(), 1);
       if (down || leave == 'Page Up') {
         await open(id: keyboardHit.id, search: true);
@@ -604,6 +611,17 @@ void main() {
           }
           final boundary = rows[7].id;
           if (pending == null) await open(closed: true);
+          if (leave == 'unscrollable') {
+            // On a taller screen every loaded row fits, so no drag can ask
+            // for more. Ordinary fill runs until the list reaches the start.
+            tester.view.physicalSize = const Size(390, 1366);
+            await open(id: displayed(8)[4].id, search: true);
+            expect(find.text(latest.content), findsOneWidget);
+            expect(find.text(rows.last.content), findsOneWidget);
+            expect(reads(), 4);
+            expect(noticeReads(), 3);
+            return;
+          }
           if (leave == 'latest') {
             await open();
             await tester.dragFrom(const Offset(190, 230), const Offset(0, 70));
@@ -619,10 +637,22 @@ void main() {
             expect(find.text(secondHit.content), findsOneWidget);
             expect(find.text('Load earlier messages'), findsNothing);
             if (leave.contains('oldest')) {
-              // The oldest row on screen keeps the ordinary fill.
-              expect(reads(), 4);
-              // The first hit's deferred notices are read with the next page.
-              expect(noticeReads(), leave == 'both oldest' ? 4 : 3);
+              if (leave == 'both oldest') {
+                // Neither open used the extra Search page, so ordinary fill ran.
+                expect(reads(), 4);
+                expect(noticeReads(), 4);
+                return;
+              }
+              // The first hit already read ahead. Wait for an older gesture.
+              expect(reads(), 2);
+              expect(noticeReads(), 1);
+              await tester.dragFrom(
+                const Offset(190, 230),
+                const Offset(0, 80),
+              );
+              await tester.pumpAndSettle();
+              expect(reads(), 3);
+              expect(noticeReads(), 2);
               return;
             }
             expect(reads(), 2);

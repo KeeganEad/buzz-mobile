@@ -158,6 +158,9 @@ enum _OlderSlot { retry, waiting }
 /// Paging intent outlives the placement anchor and the drag itself. A page
 /// containing only hidden rows can finish after the gesture ends.
 class _HistoryPaging {
+  _HistoryPaging({required this.search});
+
+  final bool search;
   int pages = 0;
   final paused = ObjectRef(false);
   List<String>? _searchIds;
@@ -165,11 +168,11 @@ class _HistoryPaging {
   bool olderDemand = false;
   bool manualFill = false;
 
-  void drag(ScrollDirection direction, bool searchRoute) {
+  void drag(ScrollDirection direction) {
     scrollingOlder = direction == ScrollDirection.reverse;
     // Reversing stops notice release but lets an older action finish
     // through hidden pages without granting it a fresh budget.
-    if (searchRoute && !scrollingOlder) return;
+    if (search && !scrollingOlder) return;
     olderDemand = scrollingOlder;
     pages = 0;
     paused.value = false;
@@ -201,7 +204,7 @@ class _HistoryPaging {
     ChannelMessagesNotifier notifier,
     ValueNotifier<bool> loading, {
     required Map<String, int>? searchIndex,
-    required ObjectRef<VoidCallback?>? continueFill,
+    required ObjectRef<VoidCallback?> continueFill,
     required VoidCallback onDone,
   }) {
     pages++;
@@ -213,7 +216,7 @@ class _HistoryPaging {
       searchPage: searchIndex == null
           ? null
           : () => searchPage(notifier, searchIndex),
-      continueFill: continueFill,
+      continueFill: manualFill || search ? continueFill : null,
       onDone: onDone,
     );
   }
@@ -269,11 +272,20 @@ class _HistoryPaging {
         header,
         height,
       ).any((message) => notifier.splitsSecond(message.createdAt));
+  // An earlier Search already spent its page here. Another result in the same
+  // messages waits for an older gesture before reading more, unless the newest
+  // row is on screen too: that list may have nothing to scroll.
+  final held =
+      paging.search &&
+      notifier.hasPendingSearchContext &&
+      !paging.olderDemand &&
+      !positions.any((position) => position.index == 0);
   final stopped = paging.paused.value || paging.pages >= _maxAutoOlderPages;
   return (
     fetch:
         !notifier.reachedOldest &&
         !stopped &&
+        !held &&
         (scrolled ? nearEdge : !busy && (fits || search)),
     searchContext: search && !fits && !scrolled,
     // A failed or capped fetch still offers the ordinary edge retry.

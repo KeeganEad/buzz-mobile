@@ -1158,9 +1158,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// Whether deep-link target [eventId] sits above unloaded history.
   bool isDetachedTarget(String eventId) => _isDetachedTarget(eventId);
 
-  /// Whether the oldest loaded page may have cut [createdAt]'s second short.
-  bool splitsSecond(int createdAt) => _historyFloor?.createdAt == createdAt;
-
   /// Loads specific deep-link targets that may fall outside the newest window.
   /// Each call holds its targets until a matching [releaseDeepLinkEvents],
   /// and shares a read already in flight for any of them.
