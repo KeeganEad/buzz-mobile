@@ -13,6 +13,60 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final (size, padding, open) in [
+    (const Size(390, 844), const FakeViewPadding(top: 59), false),
+    (const Size(466, 678), const FakeViewPadding(right: 76), false),
+    (const Size(951, 669), const FakeViewPadding(left: 76), true),
+    (const Size(669, 951), const FakeViewPadding(top: 82, bottom: 34), true),
+    (const Size(768, 1024), const FakeViewPadding(top: 24), false),
+  ]) {
+    testWidgets('native profile placement at $size', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      tester.view.padding = tester.view.viewPadding = padding;
+      const channel = MethodChannel('buzz/profile_sheet');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      Map? request;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'prepare') request = call.arguments as Map;
+        return false;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        tester.view.reset();
+        debugDefaultTargetPlatformOverride = null;
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.iOS),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showBuzzModalBottomSheet<void>(
+                  context: context,
+                  detentCorners: true,
+                  nativeDuoProfile: true,
+                  showRailCloseButton: true,
+                  showCloseButton: false,
+                  builder: (_) => const Text('Profile'),
+                ),
+                child: const Text('Show'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Show'));
+      await tester.pumpAndSettle();
+      expect(find.text('Profile'), findsOneWidget);
+      expect(request, isNotNull);
+      expect(request?['centered'] == true, open);
+      expect(request?['expanded'], open);
+      expect(request?['allowRailClose'] == true, open || padding.right > 0);
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
   for (final cover in [false, true]) {
     testWidgets(
       'nested actions check the profile after expansion (covered: $cover)',
@@ -854,6 +908,19 @@ void main() {
       await tester.tap(find.text('Open sheet'));
       await tester.pumpAndSettle();
 
+      final material = tester.widget<Material>(
+        find
+            .descendant(
+              of: find.byType(BottomSheet),
+              matching: find.byType(Material),
+            )
+            .first,
+      );
+      expect(material.clipBehavior, Clip.antiAlias);
+      expect(
+        (material.shape! as RoundedRectangleBorder).borderRadius,
+        const BorderRadius.vertical(top: Radius.circular(28)),
+      );
       expect(
         tester.widget<BottomSheet>(find.byType(BottomSheet)).backgroundColor,
         lightColorScheme.surfaceContainerHighest,

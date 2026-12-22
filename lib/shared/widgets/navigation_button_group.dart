@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -16,6 +17,7 @@ typedef NavigationProfile = ({
   String presence,
   int presenceColor,
   Uint8List? avatar,
+  VoidCallback openPresence,
   VoidCallback? appearance,
 });
 typedef NavigationProfileBuilder =
@@ -140,8 +142,8 @@ class NavigationButtonGroup extends HookWidget {
     );
     return DecoratedBox(
       decoration: ShapeDecoration(
-        color: context.buzz.surfaceApp,
-        shape: StadiumBorder(side: context.navigationControlStroke),
+        color: lightHeaderFill(context) ?? context.buzz.surfaceApp,
+        shape: StadiumBorder(side: headerButtonStroke(context)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -219,6 +221,7 @@ class _IosGlassGroup extends HookWidget {
       final channel = nativeChannel.value;
       if (channel == null) return null;
       channel.setMethodCallHandler((call) async {
+        if (call.method == 'openPresence') profileRef.value?.openPresence();
         if (call.method == 'appearance') profileRef.value?.appearance?.call();
         if (call.method == 'pressed' && call.arguments is int) {
           final index = call.arguments as int;

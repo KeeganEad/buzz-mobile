@@ -31,8 +31,8 @@ Map<String, String> _amongTheWholeRoster(
   ]);
   return {
     for (final chip in chips)
-      if (names.resolve(chip.pubkey)?.qualifier case final suffix?)
-        chip.pubkey.toLowerCase(): '${chip.label} · $suffix',
+      if (names.labelFor(chip.pubkey) != chip.label)
+        chip.pubkey.toLowerCase(): names.labelFor(chip.pubkey),
   };
 }
 

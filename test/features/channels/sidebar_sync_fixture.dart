@@ -16,11 +16,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// CLOSED classification, event batching and OK all run production code.
 /// Retains replaceable heads the way the relay does: `created_at DESC, id ASC`.
 class SidebarRelay {
-  SidebarRelay() {
+  SidebarRelay({nostr.Keys? keys}) : keys = keys ?? nostr.Keys.generate() {
     session.debugAttachSocketForTest(_ScriptedSocket(_onSend));
   }
 
-  final keys = nostr.Keys.generate();
+  final nostr.Keys keys;
   final rateLimitGate = RelayRateLimitGate();
   late final session = ConnectedRelaySession(
     httpClient: MockClient(_handleHttp),

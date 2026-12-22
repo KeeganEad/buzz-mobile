@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -429,13 +430,16 @@ void main() {
           tester.widget<TextField>(find.byType(TextField)).style!.color,
           const Color(0xFFE6EDF0),
         );
-        expect(
-          tester
-              .widget<TextField>(find.byType(TextField))
-              .decoration!
-              .fillColor,
-          const Color(0xFF233039),
-        );
+        final input = tester
+            .widget<InputDecorator>(find.byType(InputDecorator))
+            .decoration;
+        if (expressiveAndroid) {
+          expect(input.focusedBorder, filledFieldShape);
+          expect(input.enabledBorder, filledFieldShape);
+          expect(input.fillColor!.toARGB32(), 0xff282828);
+        } else {
+          expect(input.fillColor, const Color(0xFF233039));
+        }
         expect(find.text('pairing-code-draft'), findsOneWidget);
         expect(
           tester
@@ -683,30 +687,33 @@ void main() {
       expect(find.text('Settings'), findsOneWidget);
     });
 
-    testWidgets('recovery entry rejects ordinary nostrpair codes', (
-      tester,
-    ) async {
-      final notifier = _RecordingPairingNotifier();
-      await tester.pumpWidget(
-        WidgetHelpers.testable(
-          overrides: [pairingProvider.overrideWith(() => notifier)],
-          child: const PairingPage(
-            addingCommunity: true,
-            identityRecoveryOnly: true,
+    for (final code in [
+      'nostrpair://ordinary',
+      'nostrpair://desktop?mode=recover&extra=%FF',
+    ]) {
+      testWidgets('recovery entry rejects $code', (tester) async {
+        final notifier = _RecordingPairingNotifier();
+        await tester.pumpWidget(
+          WidgetHelpers.testable(
+            overrides: [pairingProvider.overrideWith(() => notifier)],
+            child: const PairingPage(
+              addingCommunity: true,
+              identityRecoveryOnly: true,
+            ),
           ),
-        ),
-      );
+        );
 
-      await _expandPairingCode(tester);
-      await tester.enterText(find.byType(TextField), 'nostrpair://ordinary');
-      await tester.ensureVisible(find.text('Connect'));
-      await tester.pump();
-      await tester.tap(find.text('Connect'));
-      await tester.pump();
+        await _expandPairingCode(tester);
+        await tester.enterText(find.byType(TextField), code);
+        await tester.ensureVisible(find.text('Connect'));
+        await tester.pump();
+        await tester.tap(find.text('Connect'));
+        await tester.pump();
 
-      expect(find.text('Scan a desktop recovery code.'), findsOneWidget);
-      expect(notifier.pairedCodes, isEmpty);
-    });
+        expect(find.text('Scan a desktop recovery code.'), findsOneWidget);
+        expect(notifier.pairedCodes, isEmpty);
+      });
+    }
 
     testWidgets('recovery entry accepts mode=recover codes', (tester) async {
       final notifier = _RecordingPairingNotifier();

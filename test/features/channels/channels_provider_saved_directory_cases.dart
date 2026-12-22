@@ -522,6 +522,19 @@ void _savedDirectoryCases() {
             return [
               _meta(id: _channelA, name: 'general', createdAt: 200),
               first.last,
+              // A newer event of another kind with the same `d` is no
+              // removal: only kind:39000 sets or removes a manager.
+              NostrEvent(
+                id: 'roster-$_channelA',
+                pubkey: 'relay',
+                createdAt: 300,
+                kind: 39002,
+                tags: [
+                  ['d', _channelA],
+                ],
+                content: '',
+                sig: '',
+              ),
             ];
           }
           return const [];

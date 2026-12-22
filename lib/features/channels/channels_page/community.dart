@@ -5,13 +5,11 @@ class _CommunityMenuSheet extends StatelessWidget {
     required this.canInvite,
     required this.onSwitchCommunity,
     this.invitePageBuilder,
-    this.appearancePageBuilder,
   });
 
   final bool canInvite;
   final VoidCallback onSwitchCommunity;
   final WidgetBuilder? invitePageBuilder;
-  final WidgetBuilder? appearancePageBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -36,25 +34,16 @@ class _CommunityMenuSheet extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (appearancePageBuilder != null ||
-                (canInvite && invitePageBuilder != null))
+            if (canInvite && invitePageBuilder != null)
               AppListCard.sheet(
                 label: 'Community settings',
                 children: [
-                  if (canInvite && invitePageBuilder != null)
-                    AppListRow(
-                      icon: BuzzIcons.userPlus,
-                      title: 'Invite',
-                      trailing: const Icon(BuzzIcons.chevronRight, size: 18),
-                      onTap: () => openPage(invitePageBuilder!),
-                    ),
-                  if (appearancePageBuilder != null)
-                    AppListRow(
-                      icon: BuzzIcons.sunMoon,
-                      title: 'Appearance',
-                      trailing: const Icon(BuzzIcons.chevronRight, size: 18),
-                      onTap: () => openPage(appearancePageBuilder!),
-                    ),
+                  AppListRow(
+                    icon: BuzzIcons.userPlus,
+                    title: 'Invite',
+                    trailing: const Icon(BuzzIcons.chevronRight, size: 18),
+                    onTap: () => openPage(invitePageBuilder!),
+                  ),
                 ],
               ),
             // An internal build reaches only its organization's community.

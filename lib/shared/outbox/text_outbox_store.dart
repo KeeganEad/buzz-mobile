@@ -117,6 +117,7 @@ final class TextOutboxStore {
 
   final Future<Directory?> Function() _directory;
   final _changes = StreamController<int>.broadcast();
+  final _deliverable = StreamController<int>.broadcast();
   int _revision = 0;
   Future<void> _tail = Future.value();
   final _retiring = <String, int>{};
@@ -128,8 +129,19 @@ final class TextOutboxStore {
   /// Fires after a successful write so readers can refresh.
   Stream<int> get changes => _changes.stream;
 
+  /// Fires after a write that can leave something for the runner to deliver.
+  /// A row saved already failed waits for the person, so it only shows in
+  /// [changes]: waking the runner for it would cut short another message's
+  /// backoff.
+  Stream<int> get deliverableChanges => _deliverable.stream;
+
   /// Releases listeners after queued database operations have settled.
-  void close() => unawaited(_tail.whenComplete(_changes.close));
+  void close() => unawaited(
+    _tail.whenComplete(() {
+      _changes.close();
+      _deliverable.close();
+    }),
+  );
 
   /// Whether community removal currently prevents new sends.
   bool isRetiring(String communityId) => _retiring.containsKey(communityId);
@@ -148,14 +160,18 @@ final class TextOutboxStore {
     }
     _retiring.remove(communityId);
     _changes.add(++_revision);
+    _deliverable.add(_revision);
   }
 
   /// Commits a send and any event from an ambiguous publish in one write.
+  /// A [failed] row is saved already waiting for Retry or Discard, so the
+  /// runner never delivers it unasked.
   Future<void> enqueue(
     TextOutboxScope scope,
     String id,
     TextOutboxDraft draft, {
     NostrEvent? possiblySent,
+    bool failed = false,
   }) => _run(
     (db) {
       if (db == null) throw StateError('Message outbox storage unavailable.');
@@ -167,8 +183,8 @@ final class TextOutboxStore {
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
         content, recipients, tags, solo_agent, personal, dm_partners,
-        mentions, signed_event
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, signed_event, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -193,11 +209,13 @@ final class TextOutboxStore {
             null => null,
           },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
+          (failed ? TextOutboxStatus.failed : TextOutboxStatus.pending).name,
         ],
       );
     },
     create: true,
     write: true,
+    wakesRunner: !failed,
     scope: scope,
   );
 
@@ -276,7 +294,9 @@ final class TextOutboxStore {
     scope: scope,
   );
 
-  /// Deletes a recoverable row if the user still sees a terminal status.
+  /// Deletes a recoverable row if the user still sees a terminal status. It
+  /// leaves nothing to deliver, so it doesn't wake the runner, which would
+  /// cut short another message's retry backoff.
   Future<void> discard(TextOutboxScope scope, String id) => _run(
     (db) {
       db?.execute(
@@ -286,6 +306,7 @@ final class TextOutboxStore {
       );
     },
     write: true,
+    wakesRunner: false,
     scope: scope,
   );
 
@@ -357,6 +378,7 @@ final class TextOutboxStore {
     T Function(Database?) operation, {
     bool create = false,
     bool write = false,
+    bool wakesRunner = true,
     TextOutboxScope? scope,
   }) {
     final result = _tail.then((_) async {
@@ -370,7 +392,10 @@ final class TextOutboxStore {
       final result = path == null
           ? operation(null)
           : await _runOnDisk(path, create, operation);
-      if (write) _changes.add(++_revision);
+      if (write) {
+        _changes.add(++_revision);
+        if (wakesRunner) _deliverable.add(_revision);
+      }
       return result;
     });
     _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});

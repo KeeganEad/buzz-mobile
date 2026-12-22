@@ -1000,6 +1000,8 @@ class _SliverChannelsList extends HookConsumerWidget {
                 padding: const EdgeInsets.all(Grid.md),
                 child: Text(
                   switch (quickFilter) {
+                    _QuickFilter.unreads when !readState.isReady =>
+                      'Checking for unread messages…',
                     _QuickFilter.unreads => "You're all caught up",
                     _QuickFilter.favorites => 'No favorites yet',
                     _ => 'Nothing here yet',

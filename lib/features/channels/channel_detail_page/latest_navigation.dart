@@ -52,17 +52,21 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
     onStart();
     latestNavigationTargetId.value = targetMessageId;
     if (afterArrival && targetMessageId == null) {
-      // The inset read here is the padding this frame was laid out with.
-      // The microtask runs after the list has reported this frame's item
-      // positions and the viewport height has updated, so the inset, the
-      // viewport height and the positions all describe the same frame.
+      // Sample the padding used for layout, then let the list report its
+      // positions and viewport height before computing the alignment.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
         final inset = timelineBottomInset();
-        scheduleMicrotask(() {
-          if (context.mounted) {
-            unawaited(latestNavigation.value(arrivalInset: inset));
+        scheduleMicrotask(() async {
+          if (!context.mounted) return;
+          final updated = timelineBottomInset();
+          // The iOS dock can publish a settled height later in the same
+          // frame. Give the list one layout with that padding.
+          if (updated != inset) {
+            await WidgetsBinding.instance.endOfFrame;
+            if (!context.mounted) return;
           }
+          await latestNavigation.value(arrivalInset: updated);
         });
       });
       WidgetsBinding.instance.ensureVisualUpdate();

@@ -23,6 +23,8 @@ Future<void> _sendTextOnlyDraft({
   required ObjectRef<int> draftRevision,
   required int submittedDraftRevision,
   required String submittedText,
+  required ProviderContainer container,
+  required String draftKey,
   required VoidCallback cleanupStoredDraft,
   required FocusNode focusNode,
   required VoidCallback clearComposer,
@@ -38,12 +40,17 @@ Future<void> _sendTextOnlyDraft({
   List<_ComposerMention>? clearedDraftMentions;
   var clearedDraftMentionsInvalid = false;
   int? clearedDraftRevision;
+  List<List<String>>? sentTags;
+  List<String>? sentDmPartners;
+  final queueAtSubmit = onQueueText;
 
   bool draftChanged() =>
       draftRevision.value != submittedDraftRevision ||
       (onQueueText != null && controller.text != submittedText);
 
-  void restoreClearedDraft() {
+  /// Puts the sent draft back unless the person has started a new one.
+  /// Returns whether it is back.
+  bool restoreClearedDraft() {
     final text = clearedDraftText;
     final mentions = clearedDraftMentions;
     if (!context.mounted ||
@@ -51,7 +58,7 @@ Future<void> _sendTextOnlyDraft({
         mentions == null ||
         clearedDraftRevision == null ||
         draftRevision.value != clearedDraftRevision) {
-      return;
+      return false;
     }
     controller.replaceDraft(
       text,
@@ -59,6 +66,51 @@ Future<void> _sendTextOnlyDraft({
       mentionsInvalid: clearedDraftMentionsInvalid,
     );
     focusNode.requestFocus();
+    return true;
+  }
+
+  bool draftHoldsSubmission() => context.mounted
+      ? !draftChanged()
+      : container
+                .read(composeDraftsProvider.notifier)
+                .draftFor(draftKey)
+                ?.text ==
+            submittedText;
+
+  /// Keeps the text of a send the relay refused for good once a newer draft
+  /// has taken its place, or the composer is gone, as a "Not sent" row in the
+  /// outbox. The row goes to the conversation this send was made in: the queue
+  /// action and tags are the ones this submission started with, and the action
+  /// reads nothing from this composer's widget. Does nothing where there is no
+  /// outbox, so the failure is only reported. Returns the error that kept it
+  /// from being saved, which replaces the refusal in the report.
+  Future<Object?> keepRefusedSend(Object error) async {
+    if (!_refusedForGood(error)) return null;
+    final queue = queueAtSubmit;
+    final tags = sentTags;
+    if (queue == null ||
+        tags == null ||
+        // The text is already kept where the send left it when the send never
+        // cleared it and the editor, or for a composer that is gone the saved
+        // draft, still holds it. A replacement draft leaves it nowhere else.
+        (clearedDraftText == null && draftHoldsSubmission())) {
+      return null;
+    }
+    try {
+      await queue(
+        const Uuid().v4(),
+        submittedText,
+        payload.content,
+        outgoing.pubkeys,
+        tags,
+        failed: true,
+        dmPartners: sentDmPartners,
+      );
+    } catch (storageError) {
+      debugPrint('Could not keep a refused send: ${storageError.runtimeType}');
+      return storageError;
+    }
+    return null;
   }
 
   try {
@@ -73,7 +125,7 @@ Future<void> _sendTextOnlyDraft({
       );
       return;
     }
-    final tags = [...payload.mediaTags, ...outgoing.referenceTags];
+    final tags = sentTags = [...payload.mediaTags, ...outgoing.referenceTags];
     if (onQueueText != null && outbox.shouldQueue(submittedText)) {
       final id = await outbox.claim(submittedText);
       if (!context.mounted || draftChanged()) {
@@ -126,6 +178,7 @@ Future<void> _sendTextOnlyDraft({
         }
       },
       connectionFallback: onQueueText == null ? null : queueAfterConnectionLoss,
+      onDmPartners: (partners) => sentDmPartners = [...partners],
     );
     // A send destination without an optimistic timeline clears on success.
     if (clearedDraftRevision == null) {
@@ -138,9 +191,11 @@ Future<void> _sendTextOnlyDraft({
   } catch (error) {
     // The caller runs unawaited, so surface publish failures and restore the
     // sent draft unless the user has already started a new one.
-    restoreClearedDraft();
+    final notSaved = restoreClearedDraft()
+        ? null
+        : await keepRefusedSend(error);
     messenger?.showFeedbackSnackBar(
-      SnackBar(content: Text(_sendFailureMessage(error))),
+      SnackBar(content: Text(_sendFailureMessage(notSaved ?? error))),
       kind: ToastKind.error,
     );
   }
@@ -500,3 +555,15 @@ ComposeBarOnSend _withSubmittedDraft(
         mediaFingerprint: fingerprint,
       ),
     );
+
+/// Whether the relay answered `OK false` for a reason that retrying the same
+/// event won't change on its own. Rate limits and relay errors pass with
+/// time, and a duplicate means the relay already has the message.
+bool _refusedForGood(Object error) =>
+    error is RelayEventRejectedException &&
+    switch (error.reason) {
+      RelayReason.rateLimited ||
+      RelayReason.error ||
+      RelayReason.duplicate => false,
+      _ => true,
+    };

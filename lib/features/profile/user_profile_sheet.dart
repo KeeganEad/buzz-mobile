@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../shared/widgets/profile_action_chip.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
@@ -28,6 +29,7 @@ import '../../shared/widgets/avatar_shape.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/native_profile_sheet.dart';
 import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
@@ -36,6 +38,7 @@ import '../channels/message_content.dart';
 import 'presence_cache_provider.dart';
 import 'set_status_sheet.dart';
 import 'profile_edit_page.dart';
+import 'profile_artwork_theme.dart';
 import 'profile_details.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import 'user_status_cache_provider.dart';
@@ -54,6 +57,7 @@ part 'user_profile_sheet/status_ticker.dart';
 Future<void> showUserProfileSheet(
   BuildContext context,
   String? pubkey, {
+  ({Rect rect, GlobalKey key, String? imageUrl})? avatarOrigin,
   ProfileLead? initialPerson,
   bool initiallyExpanded = false,
   ProviderListenable<IdentityNames>? names,
@@ -69,6 +73,11 @@ Future<void> showUserProfileSheet(
     TransitionRoute<dynamic>? closingRoute;
     final person = current;
     final expanded = person != null || initiallyExpanded;
+    // UIKit can reject presentation after the first frame. Keep even a
+    // completed lookup for the Flutter fallback, scoped to this person.
+    final key = (person == null ? pubkey : person.pubkey)?.toLowerCase();
+    Future<String?>? about;
+    final newMentions = _mentionChanges(key);
     channel = await showBuzzModalBottomSheet<Channel>(
       context: context,
       isScrollControlled: true,
@@ -80,9 +89,16 @@ Future<void> showUserProfileSheet(
       showCloseButton: false,
       showRailCloseButton: true,
       detentCorners: true,
+      nativeDuoProfile: true,
+      avatarOrigin: person == null ? avatarOrigin : null,
+      // ProfileSheetLayout insets the scroll content and paints to every edge.
+      padHorizontal: false,
+      padBottom: false,
       initiallyExpanded: expanded,
       builder: (sheetContext) => UserProfileSheet(
-        pubkey: person == null ? pubkey : person.pubkey,
+        pubkey: key,
+        loadProfile: (ref, pk) => about ??= _loadProfile(ref, pk),
+        newMentions: newMentions,
         rosterName: person?.name,
         initialAvatarUrl: person?.avatarUrl,
         sheetControls: true,
@@ -130,8 +146,37 @@ Future<void> showUserProfileSheet(
 Future<void> _openLead(BuildContext context, ProfileLead lead) =>
     showUserProfileSheet(context, lead.pubkey, initialPerson: lead);
 
+Future<String?> _loadProfile(WidgetRef ref, String pk) {
+  ref.read(userStatusCacheProvider.notifier).track([pk]);
+  unawaited(ref.read(userCacheProvider.notifier).refreshMissingProfiles([pk]));
+  return ref
+      .read(relaySessionProvider.notifier)
+      .fetchHistory(NostrFilters.profile(pk))
+      .then<String?>((events) {
+        if (events.isEmpty) return null;
+        return ProfileData.fromEvent(events.first).about ?? '';
+      })
+      .catchError((_) => null);
+}
+
+// Fallback repeats the same ordered keys. Any change can expose a new
+// profile for a retained mention, so retry every miss except the subject.
+List<String> Function(Set<String>) _mentionChanges(String? subject) {
+  var previous = <String>[];
+  return (current) {
+    final ordered = current.toList();
+    if (listEquals(previous, ordered)) return const [];
+    previous = ordered;
+    return ordered.where((key) => key != subject).toList();
+  };
+}
+
 class UserProfileSheet extends HookConsumerWidget {
   final String? pubkey;
+
+  /// Shared by native presentation and its fallback for one opening.
+  final Future<String?> Function(WidgetRef, String)? loadProfile;
+  final List<String> Function(Set<String>)? newMentions;
   final String? rosterName;
   final bool sheetControls, initiallyExpanded;
   final VoidCallback? onEditProfile;
@@ -178,6 +223,8 @@ class UserProfileSheet extends HookConsumerWidget {
     super.key,
     required this.pubkey,
     this.rosterName,
+    this.loadProfile,
+    this.newMentions,
     this.sheetControls = false,
     this.initiallyExpanded = false,
     this.onEditProfile,
@@ -199,6 +246,15 @@ class UserProfileSheet extends HookConsumerWidget {
     this.contextualActionsSpacing = Grid.xs,
   });
 
+  Color _offlineBadgeColor(BuildContext context) {
+    final theme = Theme.of(context);
+    final outline = theme.colorScheme.outline;
+    return theme.brightness == Brightness.dark &&
+            outline == theme.scaffoldBackgroundColor
+        ? context.buzz.statusOffline
+        : outline;
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final pk = pubkey?.toLowerCase();
@@ -207,8 +263,7 @@ class UserProfileSheet extends HookConsumerWidget {
     // Watch cached profile, presence, and user status.
     final profile = pk == null
         ? null
-        : ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
-              ref.read(userCacheProvider.notifier).get(pk);
+        : ref.watch(userCacheProvider.select((cache) => cache[pk]));
     // A name only a background lookup cached still gets its verified name.
     final users = ref.read(userCacheProvider.notifier);
     if (pk != null && users.needsSeenTracking(pk)) users.trackSeen([pk]);
@@ -220,35 +275,32 @@ class UserProfileSheet extends HookConsumerWidget {
 
     // Fetch about from the user's kind:0 profile event.
     final aboutFuture = useMemoized(
-      () => pk == null
-          ? null
-          : ref
-                .read(relaySessionProvider.notifier)
-                .fetchHistory(NostrFilters.profile(pk))
-                .then<String?>((events) {
-                  if (events.isEmpty) return null;
-                  return ProfileData.fromEvent(events.first).about ?? '';
-                })
-                .catchError((_) => null),
+      () => pk == null ? null : (loadProfile ?? _loadProfile)(ref, pk),
       [pk],
     );
+    final mentions = useMemoized(() => newMentions ?? _mentionChanges(pk), [
+      pk,
+      newMentions,
+    ]);
     final aboutSnapshot = useFuture(aboutFuture, preserveState: false);
     final about = aboutSnapshot.data ?? profile?.about ?? '';
 
-    // Ensure presence and status are tracked.
+    // Presence owns a release callback and must follow each mount.
     useEffect(() {
       if (pk == null) return null;
-      final release = ref.read(presenceCacheProvider.notifier).track([pk]);
-      ref.read(userStatusCacheProvider.notifier).track([pk]);
-      ref.read(userCacheProvider.notifier).preload([pk]);
-      return release;
+      return ref.read(presenceCacheProvider.notifier).track([pk]);
     }, [pk]);
     final photoOpen = useState(false);
     final hideHeaderPortrait = useState(false);
     final photoTransform = useTransformationController(keys: [photoOpen.value]);
     final swipeStart = useRef<Offset?>(null);
     final pointers = useMemoized(() => <int>{}, [photoOpen.value]);
-    final portraitKey = useMemoized(GlobalKey.new);
+    // The flight is fixed for this route. Detent changes belong to the layout.
+    final flight = context
+        .getInheritedWidgetOfExactType<NativeProfileSheet>()
+        ?.avatarFlight;
+    final localPortraitKey = useMemoized(GlobalKey.new);
+    final portraitKey = flight?.portraitKey ?? localPortraitKey;
 
     final isAgent = agentPresentation || profile?.isAgent == true;
     final copied = useState(false);
@@ -271,7 +323,7 @@ class UserProfileSheet extends HookConsumerWidget {
         ? null
         : opener != null
         ? ref.watch(opener)
-        : watchIdentityNames(ref, {pk});
+        : watchIdentityNames(ref, {pk}, preloaded: {pk});
     final displayName = pk == null
         ? rosterName ?? '?'
         : identityNames!.labelFor(pk);
@@ -346,6 +398,7 @@ class UserProfileSheet extends HookConsumerWidget {
       if (userStatus != null) userStatus.emoji,
       if (userStatus != null) userStatus.text,
     ].where((part) => part.trim().isNotEmpty).join(' ');
+    if (status.isEmpty) mentions(const {});
     final appTheme = Theme.of(context);
     final statusFill = appTheme.brightness == Brightness.light
         ? Colors.white
@@ -354,7 +407,7 @@ class UserProfileSheet extends HookConsumerWidget {
       required String label,
       required VoidCallback? onPressed,
     }) {
-      final sampled = !isAgent && appTheme.platform == TargetPlatform.iOS;
+      final sampled = !isAgent && usesProfileSampling(appTheme.platform);
       final chip = ProfileActionChip(
         label: label,
         onPressed: onPressed,
@@ -366,6 +419,17 @@ class UserProfileSheet extends HookConsumerWidget {
 
     final edgeToEdgeRoster =
         !isAgent && Theme.of(context).platform == TargetPlatform.iOS;
+    Widget portrait({required Widget child}) {
+      final hidden = hideHeaderPortrait.value && avatarUrl != null;
+      if (flight == null) return Opacity(opacity: hidden ? 0 : 1, child: child);
+      return ValueListenableBuilder<bool>(
+        valueListenable: flight,
+        builder: (_, flying, child) =>
+            Opacity(opacity: flying || hidden ? 0 : 1, child: child),
+        child: child,
+      );
+    }
+
     return ProfileSheetLayout(
       avatarUrl: avatarUrl,
       agent: isAgent,
@@ -379,6 +443,7 @@ class UserProfileSheet extends HookConsumerWidget {
           : Theme(
               data: appTheme,
               child: _ThoughtBubble(
+                newMentions: mentions,
                 text: status,
                 color: statusFill,
                 tags: userStatus!.renderTags,
@@ -395,8 +460,7 @@ class UserProfileSheet extends HookConsumerWidget {
               dimension: edgeToEdgeRoster
                   ? teamPortraitSize
                   : profilePortraitSize,
-              child: Opacity(
-                opacity: hideHeaderPortrait.value && avatarUrl != null ? 0 : 1,
+              child: portrait(
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
@@ -434,7 +498,7 @@ class UserProfileSheet extends HookConsumerWidget {
                                   ? context.appColors.success
                                   : presence == 'away'
                                   ? context.appColors.warning
-                                  : context.colors.outline,
+                                  : _offlineBadgeColor(context),
                             ),
                           ),
                         ),

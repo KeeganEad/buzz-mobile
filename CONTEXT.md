@@ -1,22 +1,90 @@
 # Buzz domain language
 
-Shared terminology for Buzz product behavior. This glossary currently covers the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send) and the [open-channel directory](#open-channel-directory); it is not a complete model of Buzz. [Push suppression](#push-suppression) terms are defined in block/buzz.
+Shared terminology for Buzz product behavior. This glossary starts with the everyday nouns for [communities](#communities) and [conversations](#conversations). Beyond those it covers the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send) and the [open-channel directory](#open-channel-directory); it is not a complete model of Buzz. [Push suppression](#push-suppression) terms are defined in block/buzz.
+
+## Communities
+
+### Community
+
+A group of people and [agents](#agent) with its own members and [conversations](#conversation), hosted by a [relay](#relay). A person can belong to several communities at once.
+
+_Avoid_: Workspace, server
+
+### Relay
+
+The server that hosts a [community](#community). It stores the community's messages, decides who may read and send them, and delivers them to each member's apps.
+
+_Avoid_: Server, backend
+
+### Builderlab
+
+A service that gives people accounts and hosts [communities](#community) for them. A person signs in to their Builderlab account to create or join its communities. A mobile build uses at most one Builderlab; see [ADR 0001](docs/adr/0001-internal-and-public-mobile-builds.md).
+
+### Installation
+
+One installed copy of the mobile app on one device. A person with the app on a phone and a tablet has two installations.
+
+_Avoid_: Device
+
+## Conversations
+
+### Conversation
+
+A place in a [community](#community) where its members exchange messages: a [channel](#channel), a [DM](#direct-message) or a [Solo chat](#solo-chat).
+
+### Direct message
+
+A [conversation](#conversation) among up to nine people, with no name of its own. Each member sees it named for the other people in it, or for its [agents](#agent) when no other person is in it, as in a DM with a [Bestie](#bestie). DM for short.
+
+### Solo chat
+
+A [conversation](#conversation) that a person starts in order to work with [agents](#agent). It is private until its owner gives others access, and its messages take no [thread](#thread) replies. Chat for short.
+
+### Thread
+
+A message posted at the top level of a [channel](#channel) or [DM](#direct-message), together with the replies under it.
+
+### Subthread
+
+A reply in a [thread](#thread), together with the replies under it. It exists as soon as the reply does, before anyone has replied to it.
+
+_Avoid_: Sub-thread, nested thread
+
+### Composer
+
+The part of a [conversation](#conversation) or [thread](#thread) where a person writes a message, adds attachments and [mentions](#mention), and sends it.
+
+_Avoid_: Message box, text box, input box
+
+### Draft
+
+What a person has put in a [composer](#composer) and not yet sent. Each conversation and each thread has its own draft, saved on the device so that it survives leaving the page and restarting the app.
+
+### Mention
+
+A reference to a person or [agent](#agent) that a message carries, which notifies them if they are in the [conversation](#conversation) or the mention adds them to it. A person writes one with `@`, and the app adds one itself to a [notification reply](#notification-reply).
+
+_Avoid_: Tag
+
+### Unread
+
+The state of a [conversation](#conversation) or [thread](#thread) that holds something the person has yet to read: a message that counts toward their unread state, or their own mark as unread. Not every message counts: a reply in someone else's thread that the person does not follow can leave the conversation read. A person's read state synchronizes across their devices.
 
 ## Notifications
 
 ### Mobile push notification
 
-A notification directed to a user's mobile installation through the platform's push service.
+A notification directed to a user's mobile [installation](#installation) through the platform's push service.
 
 ### Wake signal
 
-The fixed push a [push gateway](#push-gateway) sends to an installation, telling it to fetch new events from its relays. It carries nothing about any event.
+The fixed push a [push gateway](#push-gateway) sends to an [installation](#installation), telling it to fetch new events from its [relays](#relay). It carries nothing about any event.
 
 _Avoid_: Silent push, content push
 
 ### Push gateway
 
-The service that holds one mobile app's platform push credentials (an [internal build](#internal-build), the [public build](#public-build) or a fork's app) and sends [wake signals](#wake-signal) to that app's installations on every platform. See [ADR 0004](https://github.com/block/buzz/blob/main/docs/adr/0004-push-gateway-hides-device-platform.md).
+The service that holds one mobile app's platform push credentials (an [internal build](#internal-build), the [public build](#public-build) or a fork's app) and sends [wake signals](#wake-signal) to that app's [installations](#installation) on every platform. See [ADR 0004](https://github.com/block/buzz/blob/main/docs/adr/0004-push-gateway-hides-device-platform.md).
 
 _Avoid_: Push server, APNs gateway
 
@@ -26,7 +94,7 @@ The text a [mobile push notification](#mobile-push-notification) shows for a mes
 
 ### Notification reply
 
-A reply the user types into a [mobile push notification](#mobile-push-notification) for a message and sends without opening the app. It goes in a subthread under that message and mentions its sender. See [ADR 0004](docs/adr/0004-notification-reply.md).
+A reply the user types into a [mobile push notification](#mobile-push-notification) for a message and sends without opening the app. It goes in a [subthread](#subthread) under that message and [mentions](#mention) its sender. In a [Solo chat](#solo-chat) it goes at the top level. See [ADR 0004](docs/adr/0004-notification-reply.md).
 
 ### Push suppression
 
@@ -36,19 +104,19 @@ Defined in [block/buzz's glossary](https://github.com/block/buzz/blob/main/CONTE
 
 ### Internal build
 
-A mobile app an organization distributes only to its own members, for example through device management. It uses only that organization's Builderlab and reaches only that organization's community.
+A mobile app an organization distributes only to its own members, for example through device management. It uses only that organization's [Builderlab](#builderlab) and reaches only that organization's [community](#community).
 
 _Avoid_: Dogfood build, enterprise build, org build
 
 ### Public build
 
-The mobile app distributed through the App Store and TestFlight. It uses only the public Builderlab and cannot reach any organization's community.
+The mobile app distributed through the App Store and TestFlight. It uses only the public [Builderlab](#builderlab) and cannot reach any organization's [community](#community).
 
 _Avoid_: App Store build, external build
 
 ### Diagnostic reporting
 
-Sending crash, error and performance data from a mobile installation to a [reporting destination](#reporting-destination). It exists to diagnose faults: it is not a record of how people use the app (beyond the SDK's session records, which say when each session started, how long it lasted from start to end, how it ended and how many errors it had), and it never includes what they write, except a value some code interpolates into a programmer error's message, which the filter can't always recognize. See [ADR 0007](docs/adr/0007-diagnostic-reporting-follows-the-destination.md).
+Sending crash, error and performance data from a mobile [installation](#installation) to a [reporting destination](#reporting-destination). It exists to diagnose faults: it is not a record of how people use the app (beyond the SDK's session records, which say when each session started, how long it lasted from start to end, how it ended and how many errors it had), and it never includes what they write, except a value some code interpolates into a programmer error's message, which the filter can't always recognize. See [ADR 0007](docs/adr/0007-diagnostic-reporting-follows-the-destination.md).
 
 _Avoid_: Telemetry, analytics, tracking, observability
 
@@ -68,7 +136,7 @@ _Avoid_: Plugin, add-on, mini-app
 
 ### Share
 
-Bringing content such as a screenshot, screen recording, URL or text from another app into a Buzz conversation through the system share sheet. A share ends in that conversation's composer, where the person adds their own text and sends it. Copying a message from one Buzz conversation to another is a [Forward](#forward), not a share.
+Bringing content such as a screenshot, screen recording, URL or text from another app into a Buzz [conversation](#conversation) through the system share sheet. A share ends in that conversation's [composer](#composer), where the person adds their own text and sends it. Copying a message between Buzz conversations is a [Forward](#forward).
 
 _Avoid_: Post
 
@@ -88,28 +156,38 @@ _Avoid_: Forward picker, share sheet
 
 ### Share target
 
-A conversation offered among the share sheet's suggested destinations: an existing channel or DM, or a new Solo chat. Share targets are learned from top-level messages a person sends in a conversation; thread replies and incoming messages never count.
+A [conversation](#conversation) offered among the share sheet's suggested destinations: an existing [channel](#channel) or [DM](#direct-message), or a new [Solo chat](#solo-chat). Share targets are learned from top-level messages a person sends in a conversation; [thread](#thread) replies and incoming messages never count.
 
 _Avoid_: Recipient, contact, suggestion
 
 ## Agents and conversations
 
+### Agent
+
+A participant in a [community](#community) that is run by software, usually an AI model, instead of being a person. An agent's owner is the person it acts for.
+
+_Avoid_: Bot
+
 ### Bestie
 
-The one agent a person has chosen as their default in a community. A community has at most one Bestie per person.
+The one [agent](#agent) a person has chosen as their default in a [community](#community). A community has at most one Bestie per person.
 
 _Avoid_: Default agent, main agent, assistant
 
 ### Quick send
 
-Sending a message to Buzz from outside the app (Siri, Shortcuts, the Action button) without opening Buzz. A quick send to the [Bestie](#bestie) posts the message in the person's DM with the Bestie.
+Sending a message to Buzz from outside the app (Siri, Shortcuts, the Action button) without opening Buzz. A quick send to the [Bestie](#bestie) posts the message in the person's [DM](#direct-message) with the Bestie.
 
 _Avoid_: Siri message, dictation, background send
 
 ## Channels
 
+### Channel
+
+A named [conversation](#conversation) that members of a [community](#community) join. Members can join an open channel without being added to it. Only the people and [agents](#agent) added to a private channel can see it.
+
 ### Open-channel directory
 
-The open, listed channels of a community that a person can find and preview without being a member. Private channels, DMs and unlisted channels are never in it. A client's saved copy is the set it last saw, so a channel that has since turned private, unlisted or deleted can linger in it until the next full read.
+The open, listed [channels](#channel) of a [community](#community) that a person can find and preview without being a member. Private channels, [DMs](#direct-message) and unlisted channels are never in it. A client's saved copy is the set it last saw, so a channel that has since turned private, unlisted or deleted can linger in it until the next full read.
 
 _Avoid_: Channel list, public channels, discovery

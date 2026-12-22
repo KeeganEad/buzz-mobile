@@ -38,6 +38,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
   void noteConfirmedRemoval(String channelId) {
     _confirmedJoins.remove(channelId);
     _confirmedRemovals.add(channelId);
+    _discardedWhileMuted.remove(channelId);
   }
 
   void _forgetConfirmedMemberships() {

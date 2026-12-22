@@ -2,6 +2,37 @@
 // ignore_for_file: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
 part of 'channels_provider.dart';
 
+/// Whether the viewer follows a thread, for the Follow and Unfollow labels.
+extension ChannelThreadFollowState on ChannelsNotifier {
+  /// True for an explicit follow, or, without an explicit unfollow, a thread
+  /// the viewer started or replied in: the same threads whose replies count
+  /// as the viewer's (see [shouldNotifyForEvent]).
+  ///
+  /// In an unmuted DM every reply reaches Activity whatever the follow
+  /// state, and a Solo chat takes no thread replies, so only an explicit
+  /// follow counts there; otherwise Unfollow would be offered for a choice
+  /// that changes nothing.
+  bool followsThread(String rootId, {required String? channelId}) {
+    final follows = ref.read(threadFollowsProvider);
+    if (follows.unfollowedRootIds.contains(rootId)) return false;
+    final channel = channelId == null ? null : channelById(channelId);
+    if (channel != null &&
+        (channel.isSolo ||
+            (channel.isDm &&
+                !mutedChannelIdsOf(
+                  ref.read(channelMutesProvider),
+                ).contains(channel.id)))) {
+      return follows.followedRootIds.contains(rootId);
+    }
+    return isInViewerThread(
+      rootId,
+      participatedRootIds: _participatedRootIds,
+      followedRootIds: follows.followedRootIds,
+      authoredRootIds: _authoredRootIds,
+    );
+  }
+}
+
 /// Synced thread follow choices in unread admission and re-evaluation.
 extension _ChannelThreadFollows on ChannelsNotifier {
   Set<String> _followedRootIds() =>
@@ -53,8 +84,12 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       final changed = before.difference(after).union(after.difference(before))
         ..remove('');
       if (changed.isEmpty) return;
-      // Evidence is kept and judged where it is read, so a mute or unmute
-      // only marks those channels' unread state as changed.
+      // While muted, Home can skip posts newer than an exhausted cursor.
+      // Keep the cutoff but invalidate only that channel's recovered pages.
+      for (final id in changed.where(after.contains)) {
+        final old = _discardedWhileMuted[id];
+        if (old != null) _discardedWhileMuted[id] = _Discard(old.through);
+      }
       changed.forEach(_observedUnreadRevisions.touch);
       state = state.whenData((channels) => List<Channel>.of(channels));
     });
@@ -107,7 +142,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
 
   /// [observedUnreadEventsByChannel], filtered per channel only when read,
   /// behind the highlights memo.
-  ObservedUnreadSnapshot _observedSnapshot() {
+  ObservedUnreadSnapshot _observedSnapshot({bool includeRestored = false}) {
     final rules = _admissionRules();
     // Which chats are DMs, worked out once per snapshot and only when a
     // channel needs judging.
@@ -119,14 +154,25 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       ])
         if (channel.isDm) channel.id,
     }).contains(channelId);
+    final live = _observedUnreadEventsByChannel;
     return ObservedUnreadSnapshot(
-      _observedUnreadEventsByChannel,
+      includeRestored ? {..._restoredMarkers, ...live} : live,
       _observedUnreadRevisions.of,
-      admit: (channelId, events) =>
-          rules.myPk == null ||
-              (rules.unfollowed.isEmpty && !rules.muted.contains(channelId))
-          ? events
-          : _admittedObserved(channelId, events, rules, isDm: isDm(channelId)),
+      admit: (id, events) {
+        final markers = includeRestored ? _restoredMarkers[id] : null;
+        final viewer = rules.myPk;
+        final filter = rules.unfollowed.isNotEmpty || rules.muted.contains(id);
+        if (markers != null) {
+          // Keep the memo for actual messages independent of the display view.
+          final all = {...markers, ...?live[id]};
+          return viewer == null || !filter
+              ? all
+              : _judgeObserved(id, all, rules, viewer, isDm(id));
+        }
+        return viewer == null || !filter
+            ? events
+            : _admittedObserved(id, events, rules, isDm: isDm(id));
+      },
     );
   }
 
@@ -184,6 +230,19 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     final muted = rules.muted.contains(channelId);
     bool keeps(ObservedUnreadEvent observed) {
       final event = observed.activityEvent ?? observed.recapEvent;
+      if (observed.restored) {
+        if (observed.restoredBypassesMute!) return true;
+        if ((!isDm || muted) && rules.unfollowed.contains(observed.rootId)) {
+          return false;
+        }
+        return !muted ||
+            isInViewerThread(
+              observed.rootId,
+              participatedRootIds: _participatedRootIds,
+              followedRootIds: rules.followed,
+              authoredRootIds: _authoredRootIds,
+            );
+      }
       return event == null ||
           (!muted &&
               !rules.unfollowed.contains(event.threadReference.rootId)) ||
@@ -241,13 +300,32 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         in _observedUnreadEventsByChannel.entries) {
       if (events.values.any((observed) {
         final event = observed.activityEvent ?? observed.recapEvent;
+
         return event != null &&
             changedRoots.contains(event.threadReference.rootId);
       })) {
         _observedUnreadRevisions.touch(channelId);
       }
     }
+    // Decided: only an older follow without a channel can affect all windows.
+    for (final root in changedRoots) {
+      final id = next.channelByRoot[root] ?? previous?.channelByRoot[root];
+      if (id == null) {
+        _discardedWhileMuted.updateAll((_, old) => _Discard(old.through));
+        break;
+      }
+      final old = _discardedWhileMuted[id];
+      if (old != null) _discardedWhileMuted[id] = _Discard(old.through);
+    }
+    for (final entry in _restoredMarkers.entries) {
+      if (entry.value.values.any(
+        (marker) => changedRoots.contains(marker.rootId),
+      )) {
+        _observedUnreadRevisions.touch(entry.key);
+      }
+    }
     if (widened.isNotEmpty) {
+      _followRevision++;
       // Only the widened threads' channels catch up again; a root whose
       // channel is unknown could be in any of them.
       final widenedChannels = {

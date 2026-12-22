@@ -217,9 +217,14 @@ void main() {
         expect(home.read(token), isEmpty);
       }
 
-      Future<void> confirmSignOut() async {
+      Future<void> confirmSignOut({bool resize = false}) async {
         await tester.tap(find.byKey(const Key('settings-sign-out')));
         await tester.pumpAndSettle();
+        if (resize) {
+          tester.view.physicalSize = const Size(1000, 1600);
+          await tester.pumpAndSettle();
+          expect(find.text('Sign out?'), findsOneWidget);
+        }
         pushes.count = 0;
         await tester.tap(find.widgetWithText(FilledButton, 'Sign out'));
       }
@@ -228,9 +233,21 @@ void main() {
       Future<void> signOutFails() async {
         await confirmSignOut();
         await tester.pumpAndSettle();
+        if (accountStorage.pendingDelete != null) {
+          expect(accountStorage.deleting, isTrue);
+          tester.view.physicalSize = const Size(1000, 1600);
+          await tester.pumpAndSettle();
+          accountStorage.pendingDelete!.complete();
+          accountStorage.pendingDelete = null;
+          await tester.pumpAndSettle();
+        }
         expect(pushes.count, 0);
         expect(find.byType(SettingsPage), findsOneWidget);
         expect(find.textContaining('Failed to sign out'), findsOneWidget);
+        expect(
+          tester.getCenter(find.textContaining('Failed to sign out')).dx,
+          lessThan(500),
+        );
         expect(await storage.loadAll(), hasLength(2));
         expect(removed, isEmpty);
         ScaffoldMessenger.of(
@@ -242,7 +259,12 @@ void main() {
       if (hosted != null) {
         // The saved session can't be deleted, though it isn't restored yet.
         accountStorage.failing = true;
+        accountStorage.pendingDelete = Completer<void>();
         await signOutFails();
+        tester.view.physicalSize = const Size(390, 1600);
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
         hosted.unavailable = false;
         expect(await hosted.account.restore(), isNotNull);
         // Nor once it is.
@@ -272,7 +294,7 @@ void main() {
         if (!heldCheck.isCompleted) heldCheck.complete();
       });
 
-      await confirmSignOut();
+      await confirmSignOut(resize: true);
       // Saved messages are deleted on a real worker isolate before each
       // community's credentials.
       for (
@@ -361,6 +383,8 @@ Future<void> _pumpFor(WidgetTester tester) async {
 /// Keychain would.
 class _AccountStorage extends FlutterSecureStorage {
   bool failing = false;
+  Completer<void>? pendingDelete;
+  bool deleting = false;
 
   @override
   Future<void> delete({
@@ -371,8 +395,10 @@ class _AccountStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) {
+  }) async {
     if (failing && key.startsWith('buzz_hosted_session_')) {
+      deleting = true;
+      await pendingDelete?.future;
       throw PlatformException(code: 'keychain', message: 'unavailable');
     }
     return super.delete(key: key);

@@ -14,10 +14,12 @@ extension _OnboardingColors on BuildContext {
       ? const Color(0xFF233039)
       : Colors.white.withValues(alpha: 0.7);
 
-  OutlineInputBorder get _inputBorder => OutlineInputBorder(
-    borderRadius: BorderRadius.circular(Radii.md),
-    borderSide: BorderSide(color: _onboardingInk.withValues(alpha: 0.18)),
-  );
+  InputBorder get _inputBorder => expressiveAndroid
+      ? filledFieldShape
+      : OutlineInputBorder(
+          borderRadius: BorderRadius.circular(Radii.md),
+          borderSide: BorderSide(color: _onboardingInk.withValues(alpha: 0.18)),
+        );
 
   ButtonStyle get _onboardingButtonStyle => FilledButton.styleFrom(
     minimumSize: const Size(0, 52),

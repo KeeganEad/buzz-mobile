@@ -1134,8 +1134,10 @@ final class NavigationGlassGroupPlatformView: NSObject, FlutterPlatformView {
       }.withRenderingMode(.alwaysOriginal)
       let identity = UIAction(
         title: profile["name"] as? String ?? "Your profile",
-        image: menuAvatar, handler: openSettings
-      )
+        image: menuAvatar
+      ) { [weak self] _ in
+        self?.channel.invokeMethod("openPresence", arguments: nil)
+      }
       identity.subtitle = profile["presence"] as? String
       var actions: [UIMenuElement] = [
         UIMenu(options: .displayInline, children: [identity]),

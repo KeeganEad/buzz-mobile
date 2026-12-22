@@ -38,13 +38,19 @@ void _threadFollowCases() {
 
     Future<(ProviderContainer, _FakeRelaySession, _TestFollows)> start({
       String channelType = 'stream',
+      List<String> labels = const [],
       Set<String> muted = const {},
       _TestMutes? mutes,
     }) async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, 'me')],
         metadata: [
-          _meta(id: _channelA, name: 'general', channelType: channelType),
+          _meta(
+            id: _channelA,
+            name: 'general',
+            channelType: channelType,
+            labels: labels,
+          ),
         ],
       );
       final follows = _TestFollows();
@@ -64,6 +70,99 @@ void _threadFollowCases() {
             .read(channelsProvider.notifier)
             .observedUnreadEventsByChannel[_channelA] ??
         const {};
+
+    test('a thread the viewer replied in counts as followed until they '
+        'unfollow it', () async {
+      final (container, session, follows) = await start();
+      final notifier = container.read(channelsProvider.notifier);
+      expect(notifier.followsThread(root, channelId: _channelA), isFalse);
+
+      session.emit(
+        NostrEvent(
+          id: 'own-reply',
+          pubkey: 'me',
+          createdAt: base + 60,
+          kind: 9,
+          tags: [
+            ['h', _channelA],
+            ['e', root, '', 'root'],
+            ['e', root, '', 'reply'],
+          ],
+          content: 'mine',
+          sig: 'sig',
+        ),
+      );
+      await _settle();
+      expect(notifier.followsThread(root, channelId: _channelA), isTrue);
+
+      follows.choose(unfollowed: {root});
+      expect(notifier.followsThread(root, channelId: _channelA), isFalse);
+
+      follows.choose(followed: {'e' * 64});
+      expect(notifier.followsThread('e' * 64, channelId: _channelA), isTrue);
+    });
+
+    test('in an unmuted DM only an explicit follow counts, since every '
+        'reply reaches Activity there anyway', () async {
+      final mutes = _TestMutes();
+      final (container, session, follows) = await start(
+        channelType: 'dm',
+        mutes: mutes,
+      );
+      final notifier = container.read(channelsProvider.notifier);
+      session.emit(
+        NostrEvent(
+          id: 'own-reply',
+          pubkey: 'me',
+          createdAt: base + 60,
+          kind: 9,
+          tags: [
+            ['h', _channelA],
+            ['e', root, '', 'root'],
+            ['e', root, '', 'reply'],
+          ],
+          content: 'mine',
+          sig: 'sig',
+        ),
+      );
+      await _settle();
+      expect(notifier.followsThread(root, channelId: _channelA), isFalse);
+
+      mutes.mute(_channelA);
+      await _settle();
+      expect(notifier.followsThread(root, channelId: _channelA), isTrue);
+
+      mutes.unmute();
+      follows.choose(followed: {root});
+      expect(notifier.followsThread(root, channelId: _channelA), isTrue);
+    });
+
+    test('in a Solo chat only an explicit follow counts, since it takes '
+        'no thread replies', () async {
+      final (container, session, follows) = await start(
+        labels: const ['buzz.solo'],
+      );
+      final notifier = container.read(channelsProvider.notifier);
+      session.emit(
+        NostrEvent(
+          id: root,
+          pubkey: 'me',
+          createdAt: base + 60,
+          kind: 9,
+          tags: const [
+            ['h', _channelA],
+          ],
+          content: 'mine',
+          sig: 'sig',
+        ),
+      );
+      await _settle();
+      expect(notifier.channelById(_channelA)?.isSolo, isTrue);
+      expect(notifier.followsThread(root, channelId: _channelA), isFalse);
+
+      follows.choose(followed: {root});
+      expect(notifier.followsThread(root, channelId: _channelA), isTrue);
+    });
 
     test('an already-counted reply stops counting once its thread is '
         'unfollowed', () async {

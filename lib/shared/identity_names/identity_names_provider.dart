@@ -1,5 +1,6 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../settings/name_preference.dart';
 import '../mentions/agent_identity_provider.dart';
 import '../profile/user_cache_provider.dart';
 import '../relay/relay.dart';
@@ -9,12 +10,13 @@ import 'identity_names.dart';
 /// Client-wide naming facts. Views choose their own comparison context with
 /// [IdentityNameSources.scope]; never resolve against this whole cache.
 final identityNameSourcesProvider = Provider<IdentityNameSources>((ref) {
+  final full = ref.watch(showFullNamesProvider);
   return IdentityNameSources(
     profiles: ref.watch(userCacheProvider),
     verifiedNames: {
       for (final MapEntry(:key, :value)
           in ref.watch(verifiedProfilesProvider).entries)
-        key: value.displayName,
+        key: full ? value.fullName ?? value.displayName : value.displayName,
     },
     agentPubkeys: ref.watch(knownAgentPubkeysProvider),
     agentDisplayNames: ref.watch(agentDirectoryDisplayNamesProvider),
@@ -42,6 +44,7 @@ void loadIdentityNameOwners(Ref ref, IdentityNames names) {
 /// [candidates]). Pass [shown] when the context also holds identities that are
 /// only compared, such as a channel roster whose names another owner loads,
 /// so opening the view does not queue a profile read for every one of them.
+/// [preloaded] keys already have a loader for this opening, even on a miss.
 /// [sources] replaces the client-wide facts for views that adjust them.
 IdentityNames watchIdentityNames(
   WidgetRef ref,
@@ -49,6 +52,7 @@ IdentityNames watchIdentityNames(
   Set<String> agentPubkeys = const {},
   Map<String, String> fallbackNames = const {},
   Iterable<String>? shown,
+  Set<String> preloaded = const {},
   IdentityNameSources? sources,
 }) {
   final IdentityNameSources facts =
@@ -75,6 +79,7 @@ IdentityNames watchIdentityNames(
       if (!facts.profiles.containsKey(key) || cache.needsSeenTracking(key)) key,
     ...names.missingOwnerProfiles(loadFor),
   };
+  missing.removeAll(preloaded);
   if (missing.isNotEmpty) {
     Future.microtask(() {
       if (ref.context.mounted) {

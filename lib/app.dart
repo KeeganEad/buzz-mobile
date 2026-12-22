@@ -11,6 +11,7 @@ import 'hosted_app_gate.dart';
 import 'onboarding_app_entry.dart';
 import 'organization_app_entry.dart';
 import 'shared/share/signed_out_share_notice.dart';
+import 'shared/http/data_saver.dart';
 import 'shared/hosted/organization_environment.dart';
 import 'shared/widgets/ios_navigation_metrics.dart';
 import 'shared/widgets/orphaned_keyboard_guard.dart';
@@ -51,10 +52,10 @@ import 'features/profile/user_status_provider.dart';
 import 'features/profile/profile_edit_page.dart';
 import 'features/profile/profile_text_editor.dart';
 import 'features/settings/settings_page.dart';
-import 'features/settings/theme_picker_page.dart';
 import 'shared/auth/auth.dart';
 import 'shared/deeplink/pending_deep_link_provider.dart';
 import 'shared/emoji/emoji_burst.dart';
+import 'shared/push/verified_names_push_export.dart';
 import 'shared/relay/relay.dart';
 import 'shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
@@ -64,6 +65,7 @@ import 'shared/widgets/buzz_loading_indicator.dart';
 import 'shared/read_state/failed_clear_notice.dart';
 import 'shared/widgets/buzz_toast_host.dart';
 import 'shared/widgets/covered_route_keyboard_insets.dart';
+import 'shared/widgets/profile_workspace.dart';
 
 const _starterChannelNamespace = '3ce33bea-8f09-5f1b-9c85-8a7d2659e6b0';
 
@@ -449,6 +451,8 @@ class App extends HookConsumerWidget {
       // every route, including an open chat.
       ref.listen(observerRelayProvider, (_, _) {});
       ref.listen(appLifecycleProvider, (_, _) {});
+      // Answered before the timeline asks which image sizes to load.
+      ref.listen(dataSaverProvider, (_, _) {});
       ref.listen(userStatusCacheProvider, (_, _) {});
       // Presence heartbeats run only while something holds this provider.
       ref.listen(presenceProvider, (_, _) {});
@@ -458,6 +462,8 @@ class App extends HookConsumerWidget {
       ref.listen(inboxUnreadProvider, (_, _) {});
       // Preserve initial read seeding even while Solo is hidden.
       ref.listen(meUnreadChannelIdsProvider, (_, _) {});
+      // Lets the notification extension name a sender by verified name.
+      ref.listen(verifiedNamesPushExportProvider, (_, _) {});
     }
 
     // Start listening for buzz:// links immediately (even pre-auth) so a
@@ -525,8 +531,9 @@ class App extends HookConsumerWidget {
                     ? const QuickSendHost()
                     : null,
                 settingsPageBuilder: _buildSettingsPage,
+                presenceSettingsPageBuilder: (_) =>
+                    const _SettingsPageContent(openPresence: true),
                 communityInvitePageBuilder: (_) => const CommunityInvitePage(),
-                communityAppearancePageBuilder: (_) => const ThemePickerPage(),
               ),
             ),
           ),
@@ -588,7 +595,9 @@ class App extends HookConsumerWidget {
                         excluding: pairedCommunity != null,
                         child: AbsorbPointer(
                           absorbing: pairedCommunity != null,
-                          child: child ?? const SizedBox.shrink(),
+                          child: ProfileWorkspace(
+                            child: child ?? const SizedBox.shrink(),
+                          ),
                         ),
                       ),
                       // Cover the navigator while onboarding is removed and the
@@ -621,12 +630,13 @@ class App extends HookConsumerWidget {
 Widget _buildSettingsPage(BuildContext context) => const _SettingsPageContent();
 
 class _SettingsPageContent extends ConsumerWidget {
-  const _SettingsPageContent();
+  const _SettingsPageContent({this.openPresence = false});
+  final bool openPresence;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SettingsPage(
-      profileHeader: const SettingsProfileHeader(),
+      profileHeader: SettingsProfileHeader(openPresence: openPresence),
       profileEditPageBuilder: (_) =>
           const ProfileEditPage(startInPhotoEditor: true),
       onSetStatus: (context) => showSetStatusSheet(

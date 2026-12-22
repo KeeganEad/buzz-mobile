@@ -24,6 +24,12 @@ bool isNewerMetadataRevision(
         a.createdAt > b.createdAt ||
         (a.createdAt == b.createdAt && a.id.compareTo(b.id) < 0));
 
+/// Whether [event] is [channelId]'s channel metadata: a kind:39000 whose `d`
+/// is [channelId]. Only such an event may set or remove a channel's manager;
+/// every path that caches or applies one asks here first.
+bool isChannelMetadataFor(NostrEvent event, String channelId) =>
+    event.kind == 39000 && event.getTagValue('d') == channelId;
+
 /// Whether [MembershipAuthorityStore] keeps a channel of [channelType] with
 /// [labels]. DMs and Solo chats have no manager settings shows.
 bool keepsMembershipAuthority(String channelType, List<String> labels) =>
@@ -65,6 +71,7 @@ class MembershipAuthorityStore {
     ChannelData data, {
     bool joined = false,
   }) {
+    if (!isChannelMetadataFor(event, data.id)) return;
     final retain = joined || data.isUnlisted || data.visibility == 'private';
     if (!retain && !wantsMetadata(data.id)) return;
     if (!keepsMembershipAuthority(data.channelType, data.labels)) return;

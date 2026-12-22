@@ -3,14 +3,18 @@ import '../theme/theme.dart';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Theme;
 
 /// Presents a full-screen utility page with the same bottom-up motion as Search.
 class BottomUpPageRoute<T> extends PageRouteBuilder<T> {
   BottomUpPageRoute({
     required WidgetBuilder builder,
     required bool reducedMotion,
+    this.platformBackGestures = false,
   }) : super(
-         opaque: defaultTargetPlatform == TargetPlatform.iOS,
+         opaque:
+             platformBackGestures ||
+             defaultTargetPlatform == TargetPlatform.iOS,
          allowSnapshotting: false,
          transitionDuration: reducedMotion
              ? Duration.zero
@@ -47,6 +51,45 @@ class BottomUpPageRoute<T> extends PageRouteBuilder<T> {
                  child: child,
                ),
        );
+
+  /// Keeps the platform's interactive Back (the iOS edge swipe and Android's
+  /// predictive Back preview) on an opaque page. Opening, and closing by a
+  /// button or a plain Back press, still use the bottom-up slide.
+  final bool platformBackGestures;
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (!platformBackGestures) {
+      return super.buildTransitions(
+        context,
+        animation,
+        secondaryAnimation,
+        child,
+      );
+    }
+    // The platform transition stays mounted for its gesture handlers and only
+    // moves the page while a Back gesture drives the route. The tree keeps one
+    // shape in both modes, so the page keeps its state when a gesture starts.
+    final dragging = popGestureInProgress;
+    return Theme.of(context).pageTransitionsTheme.buildTransitions<T>(
+      this,
+      context,
+      dragging ? animation : kAlwaysCompleteAnimation,
+      secondaryAnimation,
+      super.buildTransitions(
+        context,
+        dragging ? kAlwaysCompleteAnimation : animation,
+        kAlwaysDismissedAnimation,
+        child,
+      ),
+    );
+  }
+
   static final _coveringSheets = Expando<ValueNotifier<int>>();
 
   /// Tracks sheet coverage through disposal, including the reverse transition.

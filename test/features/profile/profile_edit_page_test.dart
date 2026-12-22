@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -250,6 +251,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Profile').first);
+    await tester.pumpAndSettle();
     final photoRow = find.byKey(const ValueKey('edit-profile-photo'));
     await tester.ensureVisible(photoRow);
     await tester.tap(photoRow);
@@ -423,7 +426,7 @@ void main() {
     final field = tester.widget<TextField>(
       find.byKey(const ValueKey('profile-field-input')),
     );
-    expect(field.minLines, 4);
+    expect(field.minLines, expressiveAndroid ? 5 : 4);
     await tester.enterText(
       find.byKey(const ValueKey('profile-field-input')),
       'Making collaboration feel effortless.',
@@ -438,7 +441,7 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('uses an icon-free grouped card with inset dividers', (
+  testWidgets('uses an icon-free grouped card with platform separators', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -461,7 +464,7 @@ void main() {
         of: find.byKey(const ValueKey('profile-info-card')),
         matching: find.byType(Divider),
       ),
-      findsOneWidget,
+      expressiveAndroid ? findsNothing : findsOneWidget,
     );
   });
 

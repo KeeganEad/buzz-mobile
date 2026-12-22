@@ -1,8 +1,9 @@
 part of '../profile_sheet_layout.dart';
 
 class _ProfileNavigationHeader extends StatelessWidget {
-  const _ProfileNavigationHeader({required this.child});
+  const _ProfileNavigationHeader({required this.scroll, required this.child});
 
+  final ScrollController? scroll;
   final Widget child;
 
   @override
@@ -11,18 +12,36 @@ class _ProfileNavigationHeader extends StatelessWidget {
     final compact = context
         .dependOnInheritedWidgetOfExactType<_CompactProfileScope>();
     final expanded = native?.expanded ?? ((compact?.visibility ?? 0) <= 0);
+    const backdrop = NavigationBackdrop(
+      prefersSoftTopEdge: true,
+      child: SizedBox.expand(),
+    );
+    final controller = scroll;
     return Stack(
       children: [
         if (expanded)
-          const Positioned.fill(
+          Positioned.fill(
             child: IgnorePointer(
-              child: NavigationBackdrop(
-                prefersSoftTopEdge: true,
-                child: SizedBox.expand(),
-              ),
+              // The portrait shares the header at rest. Cover it only as
+              // the profile scrolls underneath the fixed controls.
+              child: controller == null
+                  ? backdrop
+                  : AnimatedBuilder(
+                      animation: controller,
+                      child: backdrop,
+                      builder: (context, child) => Opacity(
+                        opacity: controller.hasClients
+                            ? (controller.offset / _navigationHeight).clamp(
+                                0.0,
+                                1.0,
+                              )
+                            : 0,
+                        child: child,
+                      ),
+                    ),
             ),
           ),
-        child,
+        SafeArea(top: false, bottom: false, child: child),
       ],
     );
   }

@@ -1,3 +1,5 @@
+import 'package:buzz/shared/widgets/avatar_image.dart';
+import 'package:buzz/shared/theme/expressive.dart';
 import '../../../helpers/widget_helpers.dart';
 
 import 'package:buzz/features/channels/huddle_lifecycle_provider.dart';
@@ -550,6 +552,9 @@ void main() {
   testWidgets(
     'new chat opens a conversation with Bestie and workspace controls',
     (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 924);
+      addTearDown(tester.view.reset);
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final action = ValueNotifier<VoidCallback?>(null);
@@ -641,6 +646,33 @@ void main() {
         bar.nativeActions!.every((action) => !action.sharesBackground),
         isTrue,
       );
+      if (expressiveAndroid) {
+        final workspace = tester.getRect(
+          find.byKey(const ValueKey('me-workspace-button')),
+        );
+        final agent = tester.getRect(
+          find.byKey(const ValueKey('new-chat-agent')),
+        );
+        expect(agent.left - workspace.right, 8);
+        expect(agent.size, const Size.square(48));
+        expect(bar.bottomHeight, 8);
+        final button = tester.widget<IconButton>(
+          find.byKey(const ValueKey('new-chat-agent')),
+        );
+        final theme = IconButtonTheme.of(
+          tester.element(find.byKey(const ValueKey('new-chat-agent'))),
+        );
+        expect(theme.style!.backgroundColor!.resolve({}), Colors.white);
+        expect(theme.style!.side!.resolve({}), BorderSide.none);
+        expect(
+          (button.icon as AvatarImage).backgroundColor,
+          Colors.transparent,
+        );
+        expect(
+          tester.getRect(find.text('New chat').last).right,
+          lessThanOrEqualTo(workspace.left),
+        );
+      }
       await tester.tap(find.byTooltip('Choose workspace'));
       await tester.pumpAndSettle();
       expect(find.byType(BottomSheet), findsNothing);

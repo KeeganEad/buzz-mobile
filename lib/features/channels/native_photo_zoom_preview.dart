@@ -48,6 +48,7 @@ class NativePhotoZoomPreview {
     required int initialIndex,
     required Future<void> Function(int) onSelect,
     VoidCallback? onReply,
+    bool loadImagesOnZoom = false,
     NativePhotoActions? actions,
     Set<int> videoIndices = const {},
     Future<String?> Function(int)? loadVideo,
@@ -165,7 +166,12 @@ class NativePhotoZoomPreview {
                 : loads.load(index, provider, preview: true);
           case 'image':
             if (videoIndices.contains(index)) return null;
-            return loads.load(index, providers[index]);
+            // Otherwise native asks on every swipe, not just on a zoom.
+            return loads.load(
+              index,
+              providers[index],
+              retryFailed: loadImagesOnZoom,
+            );
           case 'select':
             loads.select(index);
             await onSelect(index).timeout(const Duration(seconds: 2));
@@ -189,6 +195,7 @@ class NativePhotoZoomPreview {
         'session': session,
         'labels': labels,
         'videoIndices': videoIndices.toList(),
+        'loadImagesOnZoom': loadImagesOnZoom,
         'initialIndex': initialIndex,
         'canReply': onReply != null,
         'canMore': actions != null,
@@ -349,9 +356,14 @@ class _PhotoWindow {
     int value,
     ImageProvider<Object> provider, {
     bool preview = false,
+    bool retryFailed = false,
   }) {
     if (disposed || (value - index).abs() > 2) return Future.value(null);
-    return (loads[(value, preview)] ??= _PhotoLoad(
+    final existing = loads[(value, preview)];
+    if (existing != null && !(retryFailed && existing.failed)) {
+      return existing.result;
+    }
+    return (loads[(value, preview)] = _PhotoLoad(
       provider,
       configuration,
       shouldForwardFrame: () => !disposed && value == index,
@@ -415,6 +427,7 @@ class _PhotoLoad {
   bool disposed = false;
   bool detached = false;
   bool receivedFrame = false;
+  bool failed = false;
 
   // One encoding and one latest frame per load, including while the platform
   // channel is busy. Never queue an animation's entire decoded frame history.
@@ -468,7 +481,10 @@ class _PhotoLoad {
     if (disposed) return;
     disposed = true;
     timer.cancel();
-    if (!first.isCompleted) first.complete(null);
+    if (!first.isCompleted) {
+      failed = true;
+      first.complete(null);
+    }
     nextFrame?.dispose();
     nextFrame = null;
     detach();

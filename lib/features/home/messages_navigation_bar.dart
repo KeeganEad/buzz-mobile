@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
+import '../../shared/widgets/ios_navigation_metrics.dart';
 import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
 import '../../shared/widgets/navigation_button_surface.dart';
 
@@ -29,6 +30,10 @@ const _capsuleOrder = [
 // Three 56-point items keep the selection fill snug around each icon.
 const _nativeTabWidth = 208.0;
 
+// UIKit's glass extends beyond the 56-point slot. Flutter composites modal
+// scrims within the platform view's bounds, so include both glass edges.
+const _nativeTabHeight = mobileTabBarHeight + 8;
+
 // A Material tab inside the capsule's inset: the bar height less its padding.
 const _tabWidth = 56.0;
 const _tabHeight = mobileTabBarHeight - Grid.half * 2;
@@ -41,7 +46,9 @@ class MessagesNavigationBar extends HookWidget {
   /// full touch target.
   static const minStretchedWidth = kMinInteractiveDimension * 3 + Grid.half * 2;
 
-  /// The height of the vertical tabs on the iOS Duo rail.
+  /// The vertical tab group and Compose share a width on the iOS Duo rail.
+  static const railWidth = 50.0;
+  static const androidRailHeight = _tabWidth * 3 + Grid.half * 2;
   static const railHeight = 170.0;
 
   const MessagesNavigationBar({
@@ -51,6 +58,7 @@ class MessagesNavigationBar extends HookWidget {
     this.axis = Axis.horizontal,
     this.activityUnread = false,
     this.stretch = false,
+    this.fillComposerWidth = false,
     this.activityDestination = MobileTab.home,
     this.showSearch = false,
   });
@@ -60,6 +68,7 @@ class MessagesNavigationBar extends HookWidget {
 
   /// Fills the available width, spreading the tabs across it.
   final bool stretch;
+  final bool fillComposerWidth;
 
   /// Marks the Activity tab while anything in it is unread.
   final bool activityUnread;
@@ -90,6 +99,8 @@ class MessagesNavigationBar extends HookWidget {
     void selectDestination(MobileTab tab) =>
         selectTab(tab == MobileTab.activity ? activityDestination : tab);
     final vertical = axis == Axis.vertical;
+    final expressive = expressiveToolbar;
+    final androidBar = defaultTargetPlatform == TargetPlatform.android;
     Widget tab(
       String label,
       Widget icon,
@@ -108,7 +119,7 @@ class MessagesNavigationBar extends HookWidget {
         MobileTab.messages => 'message-circle',
         _ => null,
       };
-      final glyph = IconTheme.merge(
+      final iconState = IconTheme.merge(
         data: IconThemeData(
           color: selected
               ? context.colors.onSurface
@@ -126,6 +137,14 @@ class MessagesNavigationBar extends HookWidget {
               )
             : icon,
       );
+      final glyph = androidBar && !reduced
+          ? AnimatedSwitcher(
+              duration: const Duration(milliseconds: 120),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeOutCubic,
+              child: KeyedSubtree(key: ValueKey(selected), child: iconState),
+            )
+          : iconState;
       final item = _PressSpring(
         enabled: !reduceMotionOf(context),
         child: Semantics(
@@ -145,25 +164,46 @@ class MessagesNavigationBar extends HookWidget {
             child: SizedBox(
               width: vertical ? _tabHeight : (stretch ? null : _tabWidth),
               height: vertical ? _tabWidth : _tabHeight,
-              child: Center(
-                child: badge
-                    ? Badge(
-                        smallSize: Grid.xxs * dotScale,
-                        backgroundColor: context.colors.primary,
-                        child: glyph,
-                      )
-                    : glyph,
-              ),
+              child: Center(child: glyph),
             ),
           ),
         ),
       );
-      return stretch ? Expanded(child: item) : item;
+      if (destination != MobileTab.activity) {
+        return stretch ? Expanded(child: item) : item;
+      }
+      // Keep the dot's center fixed, independent of the icon's press spring
+      // and cross-fade. Match the native inset from the icon's top right.
+      const offset = (buzzNavigationIconSize - Grid.xxs) / 2;
+      final inbox = Stack(
+        children: [
+          item,
+          if (badge)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Center(
+                  child: Transform.translate(
+                    offset: const Offset(offset, -offset),
+                    child: Transform.scale(
+                      scale: dotScale,
+                      child: Badge(
+                        key: const ValueKey('inbox-tab-dot'),
+                        smallSize: Grid.xxs,
+                        backgroundColor: context.colors.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+      return stretch ? Expanded(child: inbox) : inbox;
     }
 
     if (vertical && defaultTargetPlatform == TargetPlatform.iOS) {
       return SizedBox(
-        width: 50,
+        width: railWidth,
         height: railHeight,
         child: _IosHomeTabs(
           selected: visibleTab,
@@ -182,8 +222,10 @@ class MessagesNavigationBar extends HookWidget {
             final width = math.min(constraints.maxWidth, iosTabBarMaxWidth);
             return SizedBox(
               width: width,
-              height: 56,
+              height: mobileTabBarHeight,
               child: OverflowBox(
+                minHeight: _nativeTabHeight,
+                maxHeight: _nativeTabHeight,
                 alignment: Alignment.center,
                 // UIKit insets the glass capsule by 20 points on each side.
                 minWidth: width + 40,
@@ -202,8 +244,10 @@ class MessagesNavigationBar extends HookWidget {
       }
       return SizedBox(
         width: _navigationWidth,
-        height: 56,
+        height: mobileTabBarHeight,
         child: OverflowBox(
+          minHeight: _nativeTabHeight,
+          maxHeight: _nativeTabHeight,
           alignment: Alignment.center,
           minWidth: _nativeTabWidth,
           maxWidth: _nativeTabWidth,
@@ -220,13 +264,13 @@ class MessagesNavigationBar extends HookWidget {
     final index = _capsuleOrder.indexOf(
       visibleTab == MobileTab.search ? MobileTab.agents : visibleTab,
     );
-    return NavigationButtonSurface(
+    final bar = NavigationButtonSurface(
       capsule: true,
       floating: true,
       child: Material(
         type: MaterialType.transparency,
         child: Padding(
-          padding: const EdgeInsets.all(Grid.half),
+          padding: EdgeInsets.all(Grid.half),
           child: Stack(
             children: [
               Positioned.fill(
@@ -243,19 +287,31 @@ class MessagesNavigationBar extends HookWidget {
                   duration: reduceMotionOf(context)
                       ? Duration.zero
                       : BuzzMotion.selection,
-                  curve: BuzzMotion.selectionCurve,
+                  curve: androidBar
+                      ? Curves.easeInOut
+                      : BuzzMotion.selectionCurve,
                   child: FractionallySizedBox(
                     widthFactor: vertical ? 1 : 1 / _capsuleOrder.length,
                     heightFactor: vertical ? 1 / _capsuleOrder.length : 1,
-                    child: Center(
-                      child: SizedBox(
-                        // Keep the old pill width inside the full tab target.
-                        width: vertical ? double.infinity : Grid.xxl,
-                        height: double.infinity,
-                        child: DecoratedBox(
-                          decoration: ShapeDecoration(
-                            shape: const StadiumBorder(),
-                            color: context.buzz.affordanceFloatingSelected,
+                    child: Padding(
+                      padding: expressive
+                          ? const EdgeInsets.all(Grid.half)
+                          : EdgeInsets.zero,
+                      child: Center(
+                        child: SizedBox(
+                          width: expressive || vertical
+                              ? double.infinity
+                              : Grid.xxl,
+                          height: double.infinity,
+                          child: DecoratedBox(
+                            decoration: ShapeDecoration(
+                              shape: const StadiumBorder(),
+                              color: expressive
+                                  ? toolbarSelection(context)
+                                  : androidBar
+                                  ? context.colors.primaryContainer
+                                  : context.buzz.affordanceSubtle,
+                            ),
                           ),
                         ),
                       ),
@@ -296,6 +352,15 @@ class MessagesNavigationBar extends HookWidget {
           ),
         ),
       ),
+    );
+    if (!stretch || vertical || fillComposerWidth) return bar;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: expressive
+            ? Grid.xxl * _capsuleOrder.length + Grid.xxs * 2
+            : Grid.xxl * _capsuleOrder.length + Grid.half * 2,
+      ),
+      child: bar,
     );
   }
 }
@@ -339,6 +404,19 @@ class _IosHomeTabs extends HookWidget {
       final channel = bridge.value;
       if (channel == null) return null;
       channel.setMethodCallHandler((call) async {
+        if (call.method == 'portraitHeaderGeometry' && context.mounted) {
+          if (call.arguments case final List<Object?> args) {
+            IosNavigationMetrics.updatePortraitHeader(context, args);
+          }
+          return;
+        }
+        if (call.method == 'railGeometry' && context.mounted) {
+          IosNavigationMetrics.updateRail(
+            context,
+            call.arguments as Map<Object?, Object?>,
+          );
+          return;
+        }
         if (call.method == 'selected') {
           switch (call.arguments) {
             case 'messages':

@@ -90,7 +90,10 @@ class CommunitySwitcherPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final communitiesAsync = ref.watch(communityListProvider);
-    final known = ref.watch(knownCommunitiesProvider);
+    final savedOnly = OrganizationEnvironment.enabled && expressiveAndroid;
+    final known = savedOnly
+        ? const AsyncData(<AddCommunityDeepLink>[])
+        : ref.watch(knownCommunitiesProvider);
     final knownAsync = known.isReloading ? known.unwrapPrevious() : known;
     final activeId = ref.watch(activeCommunityProvider).value?.id;
     final isEditing = useState(false);
@@ -364,7 +367,7 @@ class CommunitySwitcherPage extends HookConsumerWidget {
       nativeTitle: '',
       automaticallyImplyLeading: false,
       nativeLeading: strip == null ? closeAction : null,
-      nativeActions: strip == null ? [editAction] : [],
+      nativeActions: strip == null && !savedOnly ? [editAction] : [],
       leading: strip != null
           ? null
           : IconButton(
@@ -373,11 +376,12 @@ class CommunitySwitcherPage extends HookConsumerWidget {
               icon: const Icon(BuzzIcons.x),
             ),
       actions: [
-        TextButton(
-          key: const Key('community-switcher-edit'),
-          onPressed: () => isEditing.value = !isEditing.value,
-          child: Text(isEditing.value ? 'Done' : 'Edit'),
-        ),
+        if (!savedOnly)
+          TextButton(
+            key: const Key('community-switcher-edit'),
+            onPressed: () => isEditing.value = !isEditing.value,
+            child: Text(isEditing.value ? 'Done' : 'Edit'),
+          ),
       ],
     );
     final body = SingleChildScrollView(
@@ -491,7 +495,7 @@ class CommunitySwitcherPage extends HookConsumerWidget {
                             ),
                           ),
                         ),
-                    CommunityGridAdd(onTap: addCommunity),
+                    if (!savedOnly) CommunityGridAdd(onTap: addCommunity),
                   ],
                 ),
               ),
@@ -517,7 +521,7 @@ class CommunitySwitcherPage extends HookConsumerWidget {
           (toolbarScope?.active ?? true) &&
           (ModalRoute.isCurrentOf(context) ?? true) &&
           flight.value == null,
-      actions: [closeAction, editAction],
+      actions: [closeAction, if (!savedOnly) editAction],
       child: PopScope(
         canPop: flight.value == null,
         child: IgnorePointer(

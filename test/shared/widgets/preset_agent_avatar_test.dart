@@ -25,6 +25,14 @@ const _posterB =
 const _clipB =
     'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z/hevc/gloopies/gloopies-2.mp4';
 
+/// Answers data saver queries with [on]'s current value, as the OS would.
+void _answerDataSaver(WidgetTester tester, bool Function() on) {
+  const channel = MethodChannel('buzz/data_saver');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (_) async => on());
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+}
+
 /// A real media cache in a temp directory, a client that serves every clip,
 /// and the native avatar views' requests, for iOS journeys.
 class _ClipHarness {
@@ -42,6 +50,7 @@ class _ClipHarness {
       () async => MediaDiskCache.open(directory),
     ))!;
     final harness = _ClipHarness._(tester, directory, disk);
+    _answerDataSaver(tester, () => harness.dataSaver);
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
       call,
@@ -81,6 +90,9 @@ class _ClipHarness {
 
   /// The state the native views report.
   var state = 'ready';
+
+  /// Whether the OS reports data saver on.
+  var dataSaver = false;
   final _channels = <MethodChannel>[];
   final clipRequests = <Uri>[];
 
@@ -211,6 +223,7 @@ void main() {
     final playback = <bool>[];
     var creates = 0;
     var initialState = 'loading';
+    _answerDataSaver(tester, () => false);
     messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
       call,
     ) async {
@@ -346,6 +359,8 @@ void main() {
     var frameReady = false;
     var frameFailed = false;
     var readinessCalls = 0;
+    var dataSaver = false;
+    _answerDataSaver(tester, () => dataSaver);
     final channels = <MethodChannel>[];
     messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
       call,
@@ -450,11 +465,29 @@ void main() {
     expect(find.byType(AndroidView), findsNothing);
     expect(find.byType(AvatarImageContent), findsOneWidget);
     expect(tester.takeException(), isNull);
+
+    // Under data saver the clip isn't loaded at all; the poster stays.
+    rejectPlayback = false;
+    dataSaver = true;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(surface());
+    await tester.pumpAndSettle();
+    expect(find.byType(AndroidView), findsNothing);
+    expect(find.byType(AvatarImageContent), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
   });
   testWidgets('iOS plays a saved clip from its file', (tester) async {
     final clips = await _ClipHarness.start(tester);
+
+    // Under data saver a clip that isn't saved doesn't stream.
+    clips.dataSaver = true;
+    await tester.pumpWidget(clips.avatar(_posterA));
+    await clips.rounds();
+    expect(clips.urls, isEmpty);
+    expect(find.byType(AvatarImageContent), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    clips.dataSaver = false;
 
     // A miss streams the clip. Once it plays, one download saves it.
     clips.state = 'loading';
@@ -469,8 +502,11 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await clips.rounds();
 
-    // The next open plays the saved file with no request.
+    // The next open plays the saved file with no request, even under data
+    // saver.
+    clips.dataSaver = true;
     await clips.open(_posterA);
+    clips.dataSaver = false;
     expect(
       clips.urls.last,
       startsWith(Uri.file(clips.directory.path).toString()),

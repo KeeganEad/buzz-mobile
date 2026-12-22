@@ -1,13 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show memberChannelsProvider;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -49,6 +53,79 @@ void main() {
       expect(session.membershipRequests, 0);
     },
   );
+
+  test('offline restart knows the threads this identity replied in', () async {
+    final root = 'a' * 64;
+    final otherRoot = 'b' * 64;
+    SharedPreferences.setMockInitialValues({
+      'buzz-thread-participation.v1:me': jsonEncode([root]),
+      'buzz-thread-participation.v1:other': jsonEncode([otherRoot]),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final storage = ChannelListSnapshotStorage(prefs);
+    await storage.write(
+      storage.capture('me', 'https://a.example'),
+      ChannelListSnapshot(
+        channels: [_channel('alpha').toJson()],
+        hiddenDmIds: {},
+      ),
+    );
+    final session = _SnapshotSession([], connected: false);
+    final container = _container(prefs, session);
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    expect(notifier.followsThread(root, channelId: 'alpha'), isTrue);
+    expect(notifier.followsThread(otherRoot, channelId: 'alpha'), isFalse);
+    expect(session.membershipRequests, 0);
+  });
+
+  test('switching identity drops the previous identity\'s threads before '
+      'connecting', () async {
+    final root = 'a' * 64;
+    SharedPreferences.setMockInitialValues({
+      'buzz-thread-participation.v1:me': jsonEncode([root]),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final storage = ChannelListSnapshotStorage(prefs);
+    for (final pubkey in ['me', 'other']) {
+      await storage.write(
+        storage.capture(pubkey, 'https://a.example'),
+        ChannelListSnapshot(
+          channels: [_channel('alpha').toJson()],
+          hiddenDmIds: {},
+        ),
+      );
+    }
+    final session = _SnapshotSession([], connected: false);
+    List<Override> overrides(String pubkey) => [
+      savedPrefsProvider.overrideWithValue(prefs),
+      relaySessionProvider.overrideWith(() => session),
+      myPubkeyProvider.overrideWithValue(pubkey),
+      relayConfigProvider.overrideWith(() => _Config('https://a.example')),
+    ];
+    final container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: overrides('me'),
+    );
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    expect(
+      container
+          .read(channelsProvider.notifier)
+          .followsThread(root, channelId: 'alpha'),
+      isTrue,
+    );
+
+    container.updateOverrides(overrides('other'));
+    await container.read(channelsProvider.future);
+    expect(
+      container
+          .read(channelsProvider.notifier)
+          .followsThread(root, channelId: 'alpha'),
+      isFalse,
+    );
+  });
 
   test('fresh read retries a failed initial list', () async {
     SharedPreferences.setMockInitialValues({});
@@ -241,6 +318,8 @@ void main() {
         });
         expect(offline.membershipRequests, 0);
 
+        container.listen(memberChannelsProvider, (_, _) {});
+        expect(container.read(memberChannelsProvider), isNull);
         offline.fail = true;
         offline.connect();
         clock.flushMicrotasks();
@@ -264,6 +343,7 @@ void main() {
         expect(container.read(channelsProvider).hasError, isFalse);
         expect(container.read(channelsProvider).requireValue, hasLength(2));
 
+        expect(container.read(memberChannelsProvider), isNull);
         offline.fail = false;
         offline.ids = ['bravo'];
         clock.elapse(const Duration(minutes: 7));
@@ -272,6 +352,7 @@ void main() {
           container.read(channelsProvider).requireValue.single.id,
           'bravo',
         );
+        expect(container.read(memberChannelsProvider), {'bravo': false});
         expect(offline.listeners, isNotEmpty);
         final latestReads = offline.latestReads;
         expect(latestReads, greaterThan(0));

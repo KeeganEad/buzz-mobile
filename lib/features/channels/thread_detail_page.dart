@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/android_foldable.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
 import 'message_author_visibility.dart';
@@ -28,6 +29,8 @@ import '../../shared/relay/relay.dart';
 import 'edit_authority.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/avatar_image.dart';
+import '../../shared/widgets/navigation_button_surface.dart';
+import '../../shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
@@ -38,6 +41,7 @@ import '../../shared/widgets/use_clock.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
 import 'channel.dart';
+import 'conversation_header.dart';
 import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
 import 'channel_link_navigation.dart';
@@ -52,7 +56,7 @@ import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
 import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
-import 'composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
 import 'date_formatters.dart';
 import 'dm_channel_labels.dart';
 import 'day_divider.dart';
@@ -990,6 +994,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       reservesComposer: reservesComposer,
       safeBottom: safeBottom,
       child: FrostedScaffold(
+        conversationSheet: true,
         yieldHeaderToLandscapeKeyboard: true,
         foreground: threadViewportVisible
             ? Stack(

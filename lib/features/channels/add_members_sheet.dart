@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -403,9 +404,9 @@ class AddChannelMembersSheet extends HookConsumerWidget {
                 enableSuggestions: false,
                 enabled: !isSubmitting.value,
                 onChanged: (value) => query.value = value,
-                decoration: const InputDecoration(
-                  hintText: 'Search for people or agents',
-                  prefixIcon: Icon(BuzzIcons.search),
+                decoration: editorField(
+                  'Search for people or agents',
+                  prefixIcon: const Icon(BuzzIcons.search),
                 ),
               ),
               if (selectedUsers.value.isNotEmpty) ...[
