@@ -279,6 +279,9 @@ class MediaImageViewerPage extends HookConsumerWidget {
     final zoomResetListener = useRef<VoidCallback?>(null);
     // Permission belongs to this visit. Remounts start on the preview.
     final previewReady = useRef<int?>(null);
+    final settledIndex = useState(safeInitialIndex);
+    final fitted = useState<int?>(null);
+    final zoomSources = useRef(<int, MediaVariant?>{});
     final warming = useRef<Completer<void>?>(null);
     final hasReader = useState(false);
     // Keep the zoom target fixed through changes to Data Saver.
@@ -354,10 +357,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
 
     void onPageChanged(int index) {
       if (index != currentIndex.value) {
-        cancelWarmup();
-        requested.value = null;
         previewReady.value = null;
-        failedUpgrades.value.clear();
         unawaited(HapticFeedback.selectionClick());
       }
       _precacheViewerImages(context, images, index);
@@ -373,13 +373,15 @@ class MediaImageViewerPage extends HookConsumerWidget {
 
     bool needsFullResolution(int index) =>
         index == currentIndex.value &&
+        index == settledIndex.value &&
         images[index].previewDecodeWidth != null &&
         requested.value != index &&
         !failedUpgrades.value.contains(index);
 
     void upgradeForZoom(int index) {
       if (!needsFullResolution(index)) return;
-      zoomVariant.value = (ref.read(dataSaverProvider) ?? true)
+      zoomVariant.value =
+          !hasReader.value && (ref.read(dataSaverProvider) ?? true)
           ? MediaVariant.large
           : null;
       requested.value = index;
@@ -389,11 +391,16 @@ class MediaImageViewerPage extends HookConsumerWidget {
     // the upgrade so a later pinch tries again, but not the one in progress,
     // which would only hit the cooldown on every frame.
     void dropFailedUpgrade(int index) {
-      if (currentIndex.value != index) return;
+      if (settledIndex.value != index) return;
       if (!failedUpgrades.value.add(index)) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
-        if (requested.value == index) requested.value = null;
+        if (settledIndex.value != index) return;
+        zoomSources.value.remove(index);
+        zoomVariant.value = null;
+        requested.value = null;
+        fitted.value = null;
+        cancelWarmup();
       });
     }
 
@@ -421,6 +428,14 @@ class MediaImageViewerPage extends HookConsumerWidget {
             ref,
             images[index].url,
           );
+          final cached = PaintingBinding.instance.imageCache.statusForKey(
+            photo,
+          );
+          if (cached.tracked) {
+            zoomVariant.value = null;
+            requested.value = index;
+            return;
+          }
           if (!photo.refreshingVariant) {
             hasReader.value = true;
             photo
@@ -428,7 +443,18 @@ class MediaImageViewerPage extends HookConsumerWidget {
                   cancel: cancel.future,
                   retainUntilCancelled: true,
                 )
-                .ignore();
+                .then<void>(
+                  (_) {
+                    if (!cancel.isCompleted && context.mounted) {
+                      fitted.value = index;
+                    }
+                  },
+                  onError: (Object _) {
+                    if (!cancel.isCompleted && context.mounted) {
+                      hasReader.value = false;
+                    }
+                  },
+                );
           }
         }),
       );
@@ -452,8 +478,35 @@ class MediaImageViewerPage extends HookConsumerWidget {
       };
     }, [route]);
 
-    // The preview itself can deliver the original. Wait for its first
-    // frame before warming the original. A pinch can still request it directly.
+    // The indicator changes at halfway. Keep the reader and displayed
+    // source until the pager actually stops, including a reversal.
+    void settlePage() {
+      pageSettled.value = true;
+      final index = currentIndex.value;
+      if (settledIndex.value != index) {
+        final previous = settledIndex.value;
+        if (requested.value == previous &&
+            !failedUpgrades.value.contains(previous) &&
+            _hasImageTransform(transformationControllers[previous].value)) {
+          zoomSources.value[previous] = zoomVariant.value;
+        } else {
+          zoomSources.value.remove(previous);
+        }
+        cancelWarmup();
+        zoomVariant.value = null;
+        requested.value = null;
+        fitted.value = null;
+        failedUpgrades.value.clear();
+        settledIndex.value = index;
+        if (_hasImageTransform(transformationControllers[index].value) &&
+            zoomSources.value.containsKey(index)) {
+          zoomVariant.value = zoomSources.value[index];
+          requested.value = index;
+        }
+      }
+      warmOriginal();
+    }
+
     void previewFinished(int index) {
       if (currentIndex.value != index || previewReady.value == index) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -675,8 +728,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                         // reader stays until the page changes or closes.
                         if (!hasReader.value) cancelWarmup();
                       } else if (notification is ScrollEndNotification) {
-                        pageSettled.value = true;
-                        warmOriginal();
+                        settlePage();
                       }
                       return false;
                     },
@@ -703,6 +755,32 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                 ),
                                 image.aspectRatio,
                               );
+                              final preview = image.previewDecodeWidth;
+                              final previewVariant = preview == null
+                                  ? null
+                                  : MediaVariant.covering(
+                                      preview *
+                                          MediaQuery.devicePixelRatioOf(
+                                            context,
+                                          ),
+                                      image.aspectRatio,
+                                      dataSaver:
+                                          ref.watch(dataSaverProvider) ?? false,
+                                    );
+                              final useOriginal = fitted.value == index;
+                              // A direct preview is already downloading the original.
+                              // Join before its bytes are released for decoding.
+                              final direct =
+                                  previewVariant == null ||
+                                  relayVariantUrl(
+                                        image.url,
+                                        ref.read(mediaGetAuthServiceProvider),
+                                        previewVariant,
+                                      ) ==
+                                      null;
+                              if (direct && preview != null) {
+                                previewFinished(index);
+                              }
                               Widget viewerImage(
                                 double? decodeWidth, {
                                 Key? key,
@@ -711,21 +789,15 @@ class MediaImageViewerPage extends HookConsumerWidget {
                               }) => MediaImage(
                                 key: key,
                                 url: image.url,
-                                decodeWidth: decodeWidth,
+                                decodeWidth: useOriginal && decodeWidth != null
+                                    ? viewerSize.width
+                                    : decodeWidth,
+                                originalOnly: useOriginal,
                                 frameBuilder: frameBuilder,
                                 // Matches the timeline's choice, so the hero's
                                 // decoded copy and its download are reused.
                                 variant: decodeWidth != null
-                                    ? MediaVariant.covering(
-                                        decodeWidth *
-                                            MediaQuery.devicePixelRatioOf(
-                                              context,
-                                            ),
-                                        image.aspectRatio,
-                                        dataSaver:
-                                            ref.watch(dataSaverProvider) ??
-                                            false,
-                                      )
+                                    ? (useOriginal ? null : previewVariant)
                                     : zoomVariant.value,
                                 boundDecodeToLayout: false,
                                 fit: BoxFit.contain,
@@ -737,11 +809,10 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                     message: 'Failed to load image',
                                     icon: BuzzIcons.imageOff,
                                   );
-                              final preview = image.previewDecodeWidth;
-                              // Until a pinch asks for full resolution, show
-                              // the timeline's copy so the hero reuses it. The
-                              // original may not be saved, so if it fails to
-                              // load, that copy stays until the next pinch.
+
+                              // Start on the timeline copy, then fit the selected
+                              // original to the screen. Pinch uses the same
+                              // bytes without the decode bound.
                               final upgraded =
                                   preview != null && requested.value == index;
                               return GestureDetector(
@@ -820,7 +891,17 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                                       errorBuilder: failure,
                                                     );
                                                   }
-                                                : failure,
+                                                : (context, error, stack) {
+                                                    if (!useOriginal &&
+                                                        preview != null) {
+                                                      previewFinished(index);
+                                                    }
+                                                    return failure(
+                                                      context,
+                                                      error,
+                                                      stack,
+                                                    );
+                                                  },
                                           ),
                                         ),
                                       ),
@@ -928,7 +1009,7 @@ class MediaImageViewerPage extends HookConsumerWidget {
                   ),
                 ),
               ),
-            if (hasReader.value || requested.value == currentIndex.value)
+            if (hasReader.value || requested.value == settledIndex.value)
               Positioned(
                 top: inRail ? 0 : MediaQuery.paddingOf(context).top,
                 left: 0,
@@ -938,9 +1019,9 @@ class MediaImageViewerPage extends HookConsumerWidget {
                   child: _FullResolutionLoadingBar(
                     key: ValueKey(
                       'message-media-image-viewer-original-progress:'
-                      '${currentIndex.value}:${requested.value}',
+                      '${settledIndex.value}:${zoomVariant.value}',
                     ),
-                    url: images[currentIndex.value].url,
+                    url: images[settledIndex.value].url,
                     variant: requested.value == null ? null : zoomVariant.value,
                   ),
                 ),

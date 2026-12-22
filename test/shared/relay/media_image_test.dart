@@ -1374,9 +1374,87 @@ void main() {
       },
     );
 
+    testWidgets('a chat photo retries after disposal during a disk miss', (
+      tester,
+    ) async {
+      final cache = _HeldMiss();
+      var downloads = 0;
+      final client = http_testing.MockClient((_) async {
+        downloads++;
+        return http.Response.bytes(_pngBytes, 200);
+      });
+      final row = ProviderScope(
+        overrides: [
+          mediaGetAuthServiceProvider.overrideWithValue(_auth()),
+          mediaHttpClientProvider.overrideWithValue(client),
+          mediaDiskCacheProvider.overrideWithValue(cache),
+        ],
+        child: const MaterialApp(
+          home: MediaImage(
+            url: 'https://example.org/row.png',
+            decodeWidth: 240,
+          ),
+        ),
+      );
+      await tester.pumpWidget(row);
+      await tester.pump();
+      expect(cache.lookup.isCompleted, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      cache.release.complete();
+      await tester.pump();
+      expect(downloads, 0);
+
+      for (var visit = 1; visit <= 2; visit++) {
+        await tester.pumpWidget(row);
+        final painted = find.byWidgetPredicate(
+          (w) => w is RawImage && w.image != null,
+        );
+        for (var i = 0; i < 100 && painted.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(painted, findsOneWidget);
+        expect(downloads, visit);
+        await tester.pumpWidget(const SizedBox.shrink());
+        PaintingBinding.instance.imageCache.clear();
+      }
+    });
+
+    test('a viewer can retry after leaving during a disk lookup', () async {
+      final cache = _HeldMiss();
+      var downloads = 0;
+      final photo = MediaImageProvider(
+        url: _mediaUrl,
+        auth: _auth(),
+        client: http_testing.MockClient((_) async {
+          downloads++;
+          return http.Response.bytes(_pngBytes, 200);
+        }),
+        diskCache: cache,
+        fullResolution: true,
+      );
+      final left = Completer<void>();
+      final first = photo.loadEncodedBytes(cancel: left.future);
+      await cache.lookup.future;
+      left.complete();
+      await pumpEventQueue();
+      cache.release.complete();
+      await expectLater(first, throwsA(isA<FetchCancelledException>()));
+      expect(downloads, 0);
+      expect(
+        await photo.loadEncodedBytes(cancel: Completer<void>().future),
+        _pngBytes,
+      );
+      expect(downloads, 1);
+    });
+
     test('abandoning a load nobody else waits for aborts it', () async {
+      final started = Completer<void>();
       final aborted = Completer<void>();
       final client = _StreamingClient((request) async {
+        started.complete();
         (request as http.AbortableRequest).abortTrigger!.then((_) {
           if (!aborted.isCompleted) aborted.complete();
         });
@@ -1391,6 +1469,7 @@ void main() {
       final stream = provider.resolve(ImageConfiguration.empty);
       final listener = ImageStreamListener((_, _) {});
       stream.addListener(listener);
+      await started.future.timeout(const Duration(seconds: 2));
       stream.removeListener(listener);
       abandonPendingImage(stream, provider, ImageConfiguration.empty);
       await aborted.future.timeout(const Duration(seconds: 2));
@@ -1805,4 +1884,16 @@ class _DeferringPhysics extends ScrollPhysics {
     ScrollMetrics metrics,
     BuildContext context,
   ) => true;
+}
+
+class _HeldMiss extends _MemoryDiskCache {
+  final lookup = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<MediaDiskCacheHit?> read(String url) async {
+    if (!lookup.isCompleted) lookup.complete();
+    await release.future;
+    return null;
+  }
 }

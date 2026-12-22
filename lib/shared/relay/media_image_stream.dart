@@ -303,6 +303,7 @@ class _SharedFetch {
   late final Future<Uint8List> bytes;
   var _waiting = 0;
   var _done = false;
+  bool stale = false;
 
   /// Completes when every load waiting for this download was abandoned.
   Future<void> get aborted => _abort.future;

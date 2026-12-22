@@ -462,8 +462,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
   /// The original's bytes: from a variant download the relay served them
   /// at, or else downloaded, and saved once they decode.
   Future<Uint8List> _downloadOriginal(_SharedFetch fetch) async {
-    // One download of the original serves this load and a full-resolution
-    // load of it, such as a pinch, whichever started first.
+    // A cancelled disk miss must not put its abandoned fetch back in the map.
+    if (fetch.isAborted) throw FetchCancelledException(Uri.parse(url));
     final key = _originalFetchKey;
     final other = _inFlight[key];
     if (other != null && other != fetch) return _join(other, fetch);
@@ -584,6 +584,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     fetch.source = source;
     // Refresh only after the decode, so a refresh can never land before the
     // removal of bytes that failed it.
+    fetch.stale = hit.isStale;
     if (hit.isStale) fetch.onDecoded = () => _scheduleRefresh(cache, source);
     fetch.onFailed = () => unawaited(cache.remove(source));
     return hit.bytes;
@@ -678,11 +679,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     return fetch..join();
   }
 
-  /// Validated bytes for native surfaces and viewer preloads. Shares the
-  /// disk lookup and download with image loads, evicting corrupt disk hits.
-  /// Completing [cancel] releases this reader and stops an unshared transfer.
-  /// With [retainUntilCancelled], keep the validated bytes joinable for a
-  /// later pinch even when the disk cache is unavailable or still writing.
+  /// A pinch can join retained bytes until [cancel] releases this reader.
   Future<Uint8List> loadEncodedBytes({
     required Future<void> cancel,
     bool retainUntilCancelled = false,
@@ -713,7 +710,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
         rethrow;
       }
       fetch.settle(decoded: true);
-      retained = retainUntilCancelled;
+      retained = retainUntilCancelled && !fetch.stale;
       return bytes;
     } finally {
       if (!retained) leave();
@@ -962,6 +959,9 @@ class MediaImage extends ConsumerWidget {
   final FilterQuality filterQuality;
   final double? decodeWidth;
   final bool boundDecodeToLayout;
+
+  /// Use the original provider even when resizing its decode to the viewer.
+  final bool originalOnly;
   final ValueChanged<Uint8List>? onBytesLoaded;
 
   /// Called with the bytes of whichever source this shows (the original or a
@@ -995,6 +995,7 @@ class MediaImage extends ConsumerWidget {
     this.filterQuality = FilterQuality.medium,
     this.decodeWidth,
     this.boundDecodeToLayout = true,
+    this.originalOnly = false,
     this.onBytesLoaded,
     this.onShownBytesLoaded,
     this.preferThumbnail = false,
@@ -1040,7 +1041,8 @@ class MediaImage extends ConsumerWidget {
       onBytesLoaded: onLoaded,
       isThumbnailFallback: isThumbnailFallback,
       variant: isThumbnailFallback ? null : variant,
-      fullResolution: decodeWidth == null && !boundDecodeToLayout,
+      fullResolution:
+          originalOnly || decodeWidth == null && !boundDecodeToLayout,
     );
 
     if (decodeWidth != null) {
