@@ -25,6 +25,8 @@ class _MessageGalleryPrecache extends HookWidget {
           focusedIndex - 1,
           focusedIndex - 2,
         ];
+        // Decided: The gallery preloads fresher or sharper copies even when a
+        // preview is saved so swipes feel fast. Some photos may never be viewed.
         prefetch.update(context, [
           for (final i in indices)
             if (i >= 0 && i < providers.length && providers[i] != null)
