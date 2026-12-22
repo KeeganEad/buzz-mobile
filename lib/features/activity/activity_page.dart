@@ -204,6 +204,7 @@ class ActivityPage extends HookConsumerWidget {
         ? ref.watch(meGroupsProvider).asData?.value.channels ?? const <String>[]
         : const <String>[];
     final manual = <_ManualTarget>[];
+    final recapRead = <String>{};
     bool isDone(InboxItem item) =>
         !attentionRows.contains(item) &&
         !item.groupItems.any(
@@ -216,6 +217,7 @@ class ActivityPage extends HookConsumerWidget {
               rawMarkerOf: (contextId) => readState.contexts[contextId],
               localUnreadOverrides: localState.unreadBaselines,
               localDoneSet: localState.doneIds,
+              recapRead: recapRead,
             ));
 
     // Rows mark channel bot members as agents, so the sender filter does too.
@@ -309,6 +311,8 @@ class ActivityPage extends HookConsumerWidget {
         legacy: legacy,
         manual: manual,
         savedOnly: savedOnly,
+        recapRead: recapRead,
+        reads: readState,
         previews: previews,
         unavailable: unavailable,
       );
@@ -339,7 +343,8 @@ class ActivityPage extends HookConsumerWidget {
                   e.id == row.id ||
                   (!marks.containsKey(msgContextKey(e.id)) &&
                       !localState.unreadBaselines.containsKey(e.id) &&
-                      isInboxEventRead(e, markerOf: markerOf)),
+                      (recapRead.contains(e.id) ||
+                          isInboxEventRead(e, markerOf: markerOf))),
             )) {
           previewRows[row] = row.item;
         }
@@ -497,20 +502,14 @@ class ActivityPage extends HookConsumerWidget {
       }
     }
 
-    // The catch-up scope covering a row: its thread, or its whole channel
-    // for a DM or top-level row.
-    String? scopeOf(InboxItem item) {
-      final threadRootId = item.conversationId.startsWith('dm:')
-          ? null
-          : item.threadRootId;
-      return threadRootId != null
-          ? threadContextKey(threadRootId)
-          : item.item.channelId;
-    }
-
     // A swipe captures the displayed IDs. Check the current window again
     // on release so a late, older event cannot be read by accident.
-    String? readFrontier(InboxItem item, String id, Map<String, int> marks) {
+    String? readFrontier(
+      InboxItem item,
+      String id,
+      Map<String, int> marks, {
+      required bool feedDm,
+    }) {
       final directory = ref.read(channelsProvider.notifier);
       final feed = ref.read(activityProvider);
       if (!directory.hasCompleteUnreadWindow(id) ||
@@ -518,8 +517,10 @@ class ActivityPage extends HookConsumerWidget {
           feed.asData?.value.complete != true) {
         return null;
       }
-      final current = ref.read(attentionGroups!);
-      if (current == null) return null;
+      final current = attentionGroups == null
+          ? null
+          : ref.read(attentionGroups!);
+      if (current == null && !feedDm) return null;
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
           at <= item.latestActivityAt && !marks.containsKey(key);
@@ -531,7 +532,7 @@ class ActivityPage extends HookConsumerWidget {
         )) {
           return null;
         }
-        for (final g in current) {
+        for (final g in current ?? const <AttentionGroup>[]) {
           if (g.events.first.channelId == id &&
               g.soloMarks.entries.any((m) => missing(m.key, m.value))) {
             return null;
@@ -544,6 +545,7 @@ class ActivityPage extends HookConsumerWidget {
       }
       final root = item.threadRootId;
       final threadOnly =
+          !feedDm &&
           root != null &&
           item.groupItems.every(
             (e) =>
@@ -555,7 +557,7 @@ class ActivityPage extends HookConsumerWidget {
           e.channelId == id &&
           missing(e.id, e.createdAt) &&
           (!threadOnly || threadReferenceOf(e.tags).rootId == root);
-      if (current.any((g) => g.events.any(hidden))) return null;
+      if (current?.any((g) => g.events.any(hidden)) == true) return null;
       final reads = ref.read(readStateProvider);
       final frontier = threadOnly ? threadContextKey(root) : id;
       if (notifier.coversUndisplayedMark(id, frontier, marks)) return null;
@@ -603,37 +605,30 @@ class ActivityPage extends HookConsumerWidget {
       }
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
-      // Saved text can stay visible after the reminder clears. Only the
-      // original Home events determine whether a single frontier is safe.
+      // Only feed events can advance a group timestamp.
       final home = originalRows[item];
+      InboxItem? dm;
       if (item.groupItems.any((e) => previewIds.contains(e.id))) {
-        final ids = groupedInboxItemIds(item);
-        final current = ref.read(readStateProvider);
-        final messages = {
-          for (final event in item.groupItems)
-            if ((home == null || previewIds.contains(event.id)) &&
-                (!savedOnly.contains(event.id) ||
-                    !isInboxEventRead(
-                      event,
-                      markerOf: current.effectiveTimestamp,
-                    )))
-              event.id: event.createdAt,
-        };
-        inbox.clearUnread(ids);
-        notifier.clearCovered(displayed: ids);
-        if (messages.isNotEmpty) notifier.markMessagesRead(messages);
-        if (home == null) return;
+        dm = _readPreviewEvents(
+          ref,
+          item,
+          savedOnly: savedOnly,
+          recapRead: recapRead,
+          previewIds: previewIds,
+          joinedHome: home != null,
+          isDm: isDm,
+        );
+        if (home == null && dm == null) return;
       }
-      // Partial rows retain precise per-message marks.
-      if (attentionRows.contains(item)) {
-        final source = home ?? item;
+      if (attentionRows.contains(item) || dm != null) {
+        final source = home ?? dm ?? item;
         final marks =
             soloMarks[source] ??
             {for (final event in source.groupItems) event.id: event.createdAt};
         inbox.clearUnread(marks.keys);
         final id = source.item.channelId;
         if (id != null) {
-          final frontier = readFrontier(source, id, marks);
+          final frontier = readFrontier(source, id, marks, feedDm: dm != null);
           if (frontier != null) {
             notifier.clearCovered(displayed: marks.keys);
             notifier.markContextRead(frontier, source.latestActivityAt);
@@ -732,7 +727,7 @@ class ActivityPage extends HookConsumerWidget {
               full,
               markerOf: (contextId) => readState.contexts[contextId],
             ),
-            scope: scopeOf(item),
+            scope: _scopeOf(item),
           );
     }
 
@@ -753,7 +748,8 @@ class ActivityPage extends HookConsumerWidget {
       final target = item.deepLinkTarget(
         (event) =>
             !readState.isForcedUnread(msgContextKey(event.id)) &&
-            isInboxEventRead(event, markerOf: markerOf),
+            (recapRead.contains(event.id) ||
+                isInboxEventRead(event, markerOf: markerOf)),
       );
       final routingTags = target.tags;
       final thread = threadReferenceOf(routingTags);

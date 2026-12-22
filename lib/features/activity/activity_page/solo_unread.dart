@@ -20,6 +20,8 @@ void _collectManualPreviews(
   required Map<String, FeedItem> previews,
   required Set<String> unavailable,
   required Set<String> savedOnly,
+  required Set<String> recapRead,
+  required ReadStateState reads,
 }) {
   final saved = ref.watch(markedMessagesProvider);
   final invalid = ref.watch(soloPreviewInvalidationsProvider.notifier);
@@ -74,7 +76,21 @@ void _collectManualPreviews(
     covered.add(id);
     if (!matchesSender(event)) continue;
     relevant.add(id);
-    if (!feedById.containsKey(id)) savedOnly.add(id);
+    if (!feedById.containsKey(id)) {
+      savedOnly.add(id);
+      // Check original tags before an unavailable preview drops mention tags.
+      final viewer = reads.pubkey;
+      if (viewer != null &&
+          (reads.effectiveTimestamp(activityContextKey(channel.id)) ?? 0) >=
+              event.createdAt &&
+          readByChannelCatchUp(
+            isDm: channel.isDm,
+            isReply: isThreadReply(event.tags) || isBroadcastReply(event.tags),
+            highPriority: tagsAddress(event.tags, viewer),
+          )) {
+        recapRead.add(id);
+      }
+    }
     if (stale(id)) {
       if (forced) {
         unavailable.add(id);
@@ -263,4 +279,57 @@ void _joinHomeReminders(
       }
     }
   }
+}
+
+/// Return the original DM events for the normal coverage check. A reminder
+/// outside the feed must never raise the timestamp of that group.
+InboxItem? _readPreviewEvents(
+  WidgetRef ref,
+  InboxItem item, {
+  required Set<String> savedOnly,
+  required Set<String> recapRead,
+  required Set<String> previewIds,
+  required bool joinedHome,
+  required bool Function(String) isDm,
+}) {
+  final current = ref.read(readStateProvider);
+  final local = ref.read(inboxLocalStateProvider).unreadBaselines;
+  final ids = groupedInboxItemIds(item);
+  final dm = !joinedHome && item.conversationId.startsWith('dm:');
+  final feed = <FeedItem>[];
+  final messages = <String, int>{};
+
+  for (final event in item.groupItems) {
+    if (joinedHome && !previewIds.contains(event.id)) continue;
+    final saved = savedOnly.contains(event.id);
+    final explicit =
+        !saved &&
+        (current.isForcedUnread(msgContextKey(event.id)) ||
+            local.containsKey(event.id));
+    final needsRead =
+        explicit ||
+        (!recapRead.contains(event.id) &&
+            !isInboxEventRead(event, markerOf: current.effectiveTimestamp));
+    if (dm && !saved) {
+      if (needsRead) feed.add(event);
+    } else if (needsRead) {
+      messages[event.id] = event.createdAt;
+    }
+  }
+  ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
+  final notifier = ref.read(readStateProvider.notifier);
+  notifier.clearCovered(displayed: ids);
+  if (messages.isNotEmpty) notifier.markMessagesRead(messages);
+  return feed.isEmpty ? null : buildInboxItems(feed, isDmChannel: isDm).single;
+}
+
+// The catch-up scope covering a row: its thread, or its whole channel
+// for a DM or top-level row.
+String? _scopeOf(InboxItem item) {
+  final threadRootId = item.conversationId.startsWith('dm:')
+      ? null
+      : item.threadRootId;
+  return threadRootId != null
+      ? threadContextKey(threadRootId)
+      : item.item.channelId;
 }

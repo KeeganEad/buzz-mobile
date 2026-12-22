@@ -63,6 +63,7 @@ bool isInboxItemDone(
   int? Function(String contextId)? rawMarkerOf,
   required Map<String, int> localUnreadOverrides,
   required Set<String> localDoneSet,
+  Set<String> recapRead = const {},
 }) {
   final ids = groupedInboxItemIds(item);
   final baselines = [for (final id in ids) ?localUnreadOverrides[id]];
@@ -73,9 +74,11 @@ bool isInboxItemDone(
   }
 
   if (item.item.channelId == null) return localDoneSet.contains(item.id);
-  return _groupedEvents(
-    item,
-  ).every((event) => isInboxEventRead(event, markerOf: markerOf));
+  return _groupedEvents(item).every(
+    (event) =>
+        recapRead.contains(event.id) ||
+        isInboxEventRead(event, markerOf: markerOf),
+  );
 }
 
 Iterable<FeedItem> _groupedEvents(InboxItem item) => {
