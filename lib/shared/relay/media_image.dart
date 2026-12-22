@@ -296,18 +296,14 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
             final refresh = fetched?.refreshStale;
             final upgrade = fetched?.upgrade;
             fetched = null;
-            if (decoded && upgrade != null) {
-              completer._onVisible = (deferred) {
-                if (!deferred && refresh != null) {
-                  refresh();
-                } else {
-                  completer.upgrade(
-                    () => upgrade(recheck: deferred),
-                    decode,
-                    key.scale,
-                  );
-                }
-              };
+            if (decoded) {
+              completer._onVisible = upgrade == null
+                  ? refresh
+                  : (deferred) => completer.upgrade(
+                      () => upgrade(recheck: deferred),
+                      decode,
+                      key.scale,
+                    );
             }
             // Report only bytes that decoded, so observers such as the picker's
             // bytes cache never keep an error body.
@@ -540,13 +536,11 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     // removal of bytes that failed it.
     if (hit.isStale) {
       // Several decode sizes can share this disk read but appear at different times.
-      fetch.upgrade = ({required recheck}) =>
-          _scheduleRefresh(cache, source, recheck: recheck);
       var started = false;
-      fetch.refreshStale = () {
+      fetch.refreshStale = (deferred) {
         if (started) return;
         started = true;
-        unawaited(_scheduleRefresh(cache, source));
+        unawaited(_scheduleRefresh(cache, source, recheck: deferred));
       };
     }
     fetch.onFailed = () => unawaited(cache.remove(source));
@@ -690,7 +684,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     fetch.settle(decoded: true);
     final refresh = fetch.refreshStale;
     if (refresh != null) {
-      refresh();
+      refresh(false);
     } else {
       unawaited(fetch.upgrade?.call(recheck: false));
     }

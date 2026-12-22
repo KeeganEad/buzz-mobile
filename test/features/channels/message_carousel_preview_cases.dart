@@ -17,6 +17,7 @@ class _PreviewCache extends MediaDiskCache {
     if (!saved.isCompleted) saved.complete();
   }
 
+  final reused = Completer<void>();
   final reading = Completer<void>();
   final release = Completer<void>();
   final png = base64Decode(
@@ -26,7 +27,10 @@ class _PreviewCache extends MediaDiskCache {
   @override
   Future<MediaDiskCacheHit?> read(String url) async {
     final written = writes[url];
-    if (written != null) return (bytes: written, isStale: false);
+    if (written != null) {
+      if (!reused.isCompleted) reused.complete();
+      return (bytes: written, isStale: false);
+    }
     if (relay && (url == fifth || url.endsWith('.large.webp'))) return null;
     if (url == fifth || url.endsWith('.medium.webp')) {
       if (!reading.isCompleted) reading.complete();
@@ -107,15 +111,23 @@ void carouselPreviewTests() {
           expect(restored.completer, same(hidden.completer));
           restored.addListener(visible);
           expect(widths, [2]);
-          await _waitForPreview(
-            tester,
-            () => widths.length > 1 || requests.length > 1,
-          );
+          if (relay) {
+            await _waitForPreview(tester, () => widths.length > 1);
+            restored.removeListener(visible);
+          } else {
+            // The current external preview stays until the next disk load.
+            await _waitForPreview(tester, () => disk.reused.isCompleted);
+            restored.removeListener(visible);
+            await provider.evict();
+            final next = provider.resolve(ImageConfiguration.empty);
+            next.addListener(visible);
+            await _waitForPreview(tester, () => widths.length > 1);
+            next.removeListener(visible);
+          }
           final large = url.replaceFirst('.png', '.large.webp');
           expect(requests, [target == 'large' ? large : url]);
           expect(disk.writes.keys, [webp ? large : url]);
           expect(widths, [2, 1]);
-          restored.removeListener(visible);
           await disk.dispose();
         },
       );

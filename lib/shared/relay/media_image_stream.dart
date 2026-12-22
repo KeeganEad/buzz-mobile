@@ -241,8 +241,8 @@ class _SharedFetch {
   /// one of its variants.
   late String source;
 
-  /// Refresh a stale disk hit only once someone displays it.
-  VoidCallback? refreshStale;
+  /// Save fresh external bytes once for the next load of this image.
+  void Function(bool deferred)? refreshStale;
 
   /// Save downloaded bytes on the first successful decode, even for precache.
   VoidCallback? onDecoded;
