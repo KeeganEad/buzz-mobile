@@ -137,6 +137,7 @@ import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
 
 part 'channels_page/body.dart';
+part 'channels_page/read_state_sync_notice.dart';
 part 'channels_page/unreads_group_read.dart';
 part 'channels_page/quick_filters.dart';
 part 'channels_page/home_buckets.dart';
