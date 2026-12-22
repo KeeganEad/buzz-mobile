@@ -1333,7 +1333,7 @@ void main() {
         rootId: 'root',
         messageId: 'first',
       );
-      const later = ReadIntent.markThrough('room', 'last', rootId: 'root');
+      const later = ReadToBottom('room', 'last', rootId: 'root');
       final writer = reopen();
       const other = ReadIntent.markUnread('room', messageId: 'second');
       writer.recordMarks([unread, other, later]);
@@ -1359,7 +1359,9 @@ void main() {
       final restored = reopen();
       const precise = ReadIntent.markRead('room', 'second');
       const caughtUp = ReadAfterRewind('room', 'last', rootId: 'root');
-      retry.recordMarks([precise]);
+      // An older Activity row cannot establish coverage of 'second'.
+      const older = ReadIntent.markThrough('room', 'earlier');
+      retry.recordMarks([precise, older]);
       await retry.flush();
       restored.recordAutomaticMarks([
         const ReadAfterRewind('room', 'other', rootId: 'other'),
@@ -1372,6 +1374,7 @@ void main() {
       await restored.checkpointBatch(mute, [IntentOutcome.applied]);
       expect((await restored.savedBatch()).map((m) => m.toWire()), [
         precise.toWire(),
+        older.toWire(),
         const ReadIntent.markThrough('room', 'last').toWire(),
       ]);
     },

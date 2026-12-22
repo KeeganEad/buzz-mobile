@@ -299,7 +299,7 @@ MapEntry<String, int>? _catchUpMark({
     if (target != null) {
       direct.add(
         advances || forced
-            ? ReadIntent.markThrough(channelId, target.id, rootId: threadRootId)
+            ? ReadToBottom(channelId, target.id, rootId: threadRootId)
             : ReadAfterRewind(channelId, target.id, rootId: threadRootId),
       );
     }
