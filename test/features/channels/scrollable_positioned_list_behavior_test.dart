@@ -5,6 +5,43 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 void main() {
   group('ScrollablePositionedList vendored behavior', () {
     testWidgets(
+      'an offset jump and a normal jump report the displayed row position',
+      (tester) async {
+        final controller = ItemScrollController();
+        final positions = ItemPositionsListener.create();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ScrollablePositionedList.builder(
+              itemCount: 100,
+              itemScrollController: controller,
+              itemPositionsListener: positions,
+              itemBuilder: (_, index) =>
+                  SizedBox(height: 60, child: Text('row $index')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final offset in [40.0, 40.0, 0.0]) {
+          if (offset == 0) {
+            controller.jumpTo(index: 50, alignment: 0.5);
+          } else {
+            controller.jumpTo(index: 50, alignment: 0.5, pixelOffset: offset);
+          }
+          await tester.pumpAndSettle();
+          final expected = 300 - offset;
+          expect(
+            tester.getTopLeft(find.text('row 50')).dy,
+            closeTo(expected, 0.5),
+          );
+          final row = positions.itemPositions.value.singleWhere(
+            (p) => p.index == 50,
+          );
+          expect(row.itemLeadingEdge * 600, closeTo(expected, 0.5));
+        }
+      },
+    );
+
+    testWidgets(
       'stable item keys preserve elements and update reported indices when '
       'prepending items to a reversed list',
       (tester) async {

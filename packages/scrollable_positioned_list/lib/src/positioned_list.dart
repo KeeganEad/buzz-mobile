@@ -36,6 +36,7 @@ class PositionedList extends StatefulWidget {
     this.itemPositionsNotifier,
     this.positionedIndex = 0,
     this.alignment = 0,
+    this.revealFromAnchor = false,
     this.scrollDirection = Axis.vertical,
     this.reverse = false,
     this.shrinkWrap = false,
@@ -81,6 +82,7 @@ class PositionedList extends StatefulWidget {
   ///
   /// See [ItemScrollController.jumpTo] for an explanation of alignment.
   final double alignment;
+  final bool revealFromAnchor;
 
   /// The axis along which the scroll view scrolls.
   ///
@@ -174,6 +176,7 @@ class _PositionedListState extends State<PositionedList> {
         elementNotifier: registeredElements,
         child: UnboundedCustomScrollView(
           anchor: widget.alignment,
+          revealFromAnchor: widget.revealFromAnchor,
           center: _centerKey,
           controller: scrollController,
           scrollDirection: widget.scrollDirection,
@@ -343,7 +346,7 @@ class _PositionedListState extends State<PositionedList> {
           final RenderBox box = element.renderObject as RenderBox;
           viewport ??= RenderAbstractViewport.of(box) as RenderViewportBase?;
           var anchor = 0.0;
-          if (viewport is RenderViewport) {
+          if (viewport is RenderViewport && !widget.revealFromAnchor) {
             anchor = viewport.anchor;
           }
 

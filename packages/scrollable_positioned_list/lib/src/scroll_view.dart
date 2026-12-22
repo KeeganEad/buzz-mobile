@@ -13,6 +13,7 @@ import 'viewport.dart';
 /// to be within 0 and 1. See [CustomScrollView] for more information.
 class UnboundedCustomScrollView extends CustomScrollView {
   final bool _shrinkWrap;
+  final bool revealFromAnchor;
 
   const UnboundedCustomScrollView({
     Key? key,
@@ -22,6 +23,7 @@ class UnboundedCustomScrollView extends CustomScrollView {
     bool? primary,
     ScrollPhysics? physics,
     bool shrinkWrap = false,
+    this.revealFromAnchor = false,
     Key? center,
     double anchor = 0.0,
     double? cacheExtent,
@@ -72,6 +74,7 @@ class UnboundedCustomScrollView extends CustomScrollView {
       );
     }
     return UnboundedViewport(
+      revealFromAnchor: revealFromAnchor,
       axisDirection: axisDirection,
       offset: offset,
       slivers: slivers,

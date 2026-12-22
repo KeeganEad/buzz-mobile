@@ -917,6 +917,10 @@ class _MessageList extends HookConsumerWidget {
               return false;
             }
             if (notification is! ScrollNotification) return false;
+            // Accessibility reveals move the list without a drag.
+            if (notification is ScrollUpdateNotification) {
+              initialMessageAnchor.value = null;
+            }
             dateScrollActivity.onNotification(notification);
             timelineViewportHeight.value =
                 notification.metrics.viewportDimension;

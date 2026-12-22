@@ -15,6 +15,7 @@ import 'package:flutter/widgets.dart';
 class UnboundedViewport extends Viewport {
   UnboundedViewport({
     Key? key,
+    this.revealFromAnchor = false,
     AxisDirection axisDirection = AxisDirection.down,
     AxisDirection? crossAxisDirection,
     double anchor = 0.0,
@@ -35,6 +36,14 @@ class UnboundedViewport extends Viewport {
   // [Viewport] enforces constraints on [Viewport.anchor], so we need our own
   // version.
   final double _anchor;
+  final bool revealFromAnchor;
+
+  @override
+  void updateRenderObject(
+      BuildContext context, covariant UnboundedRenderViewport renderObject) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.revealFromAnchor = revealFromAnchor;
+  }
 
   @override
   double get anchor => _anchor;
@@ -42,6 +51,7 @@ class UnboundedViewport extends Viewport {
   @override
   RenderViewport createRenderObject(BuildContext context) {
     return UnboundedRenderViewport(
+      revealFromAnchor: revealFromAnchor,
       axisDirection: axisDirection,
       crossAxisDirection: crossAxisDirection ??
           Viewport.getDefaultCrossAxisDirection(context, axisDirection),
@@ -63,6 +73,7 @@ class UnboundedViewport extends Viewport {
 class UnboundedRenderViewport extends RenderViewport {
   /// Creates a viewport for [RenderSliver] objects.
   UnboundedRenderViewport({
+    this.revealFromAnchor = false,
     AxisDirection axisDirection = AxisDirection.down,
     required AxisDirection crossAxisDirection,
     required ViewportOffset offset,
@@ -82,6 +93,17 @@ class UnboundedRenderViewport extends RenderViewport {
   static const int _maxLayoutCycles = 10;
 
   double _anchor;
+  bool revealFromAnchor;
+
+  // Flutter measures reveals from the center sliver. Offset jumps keep
+  // that sliver at a nonzero anchor, so include it here for showOnScreen
+  // as well as the item positions reported by PositionedList.
+  @override
+  double scrollOffsetOf(RenderSliver child, double scrollOffsetWithinChild) {
+    final offset = super.scrollOffsetOf(child, scrollOffsetWithinChild);
+    if (!revealFromAnchor) return offset;
+    return offset + anchor * (axis == Axis.vertical ? size.height : size.width);
+  }
 
   // Out-of-band data computed during layout.
   late double _minScrollExtent;

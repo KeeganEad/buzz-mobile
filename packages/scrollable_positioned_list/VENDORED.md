@@ -13,6 +13,12 @@ BSD-3-Clause license in `LICENSE`).
      the leading and trailing `SliverList` delegates so prepended items keep
      existing row elements mounted when their indices shift.
 
+2. **Jump offset**. `ItemScrollController.jumpTo` accepts an optional
+   `pixelOffset` relative to the aligned item. Repeating the same jump
+   clamps a nonzero offset to the current scroll range. For these jumps the
+   regular viewport includes the anchor in accessibility reveals, so
+   item position reporting skips its own copy of that adjustment.
+
 Upstream's default 2-viewport cache extent and `_startScroll` fade behavior are
 kept unchanged. Smaller cache extents and clamped fade legs were intentionally
 not retained here: clamping both fade legs can produce zero-travel no-op jumps

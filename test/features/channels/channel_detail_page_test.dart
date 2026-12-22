@@ -13396,6 +13396,96 @@ void main() {
       expect(_landingDecoration(tester, target).color?.a ?? 0, 0);
     });
 
+    Future<void> openHistory(
+      WidgetTester tester,
+      int index, {
+      bool varied = false,
+    }) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 140; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: i.isEven ? 'alice' : 'bob',
+                content: List.filled(
+                  varied ? 1 + i % 4 : 1,
+                  'Message $i',
+                ).join('\n'),
+                createdAt: 1000 + i,
+              ),
+          ],
+          initialMessageId: 'msg$index',
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Finder historyRow(int i) => find.byKey(
+      ValueKey('channel-message-group-msg$i'),
+      skipOffstage: false,
+    );
+
+    for (final index in [70, 138, 139]) {
+      testWidgets(
+        'repeat link to msg$index lands immediately, including after a drag',
+        (tester) async {
+          await openHistory(tester, index);
+          final route = ProviderScope.containerOf(
+            tester.element(find.byType(ChannelDetailPage)),
+            listen: false,
+          ).read(openChannelRoutesProvider).latest(_channelId)!;
+          final initial = tester.getRect(historyRow(index)).top;
+          expect(
+            initial,
+            greaterThanOrEqualTo(
+              tester.getRect(find.byType(FrostedAppBar).first).bottom,
+            ),
+          );
+          for (final drag in [false, true]) {
+            if (drag) {
+              await tester.drag(
+                find.byKey(const ValueKey('channel-message-list')),
+                const Offset(0, 180),
+              );
+              await tester.pumpAndSettle();
+            }
+            route.messageTarget.value = ChannelMessageTarget('msg$index', null);
+            await tester.pump();
+            await tester.pump();
+            expect(
+              tester.getRect(historyRow(index)).top,
+              closeTo(initial, 0.5),
+            );
+            await tester.pumpAndSettle();
+            expect(
+              tester.getRect(historyRow(index)).top,
+              closeTo(initial, 0.5),
+            );
+          }
+        },
+      );
+    }
+
+    for (final direction in [-1, 1]) {
+      testWidgets('reveal steps move past the link in direction $direction', (
+        tester,
+      ) async {
+        await openHistory(tester, 70, varied: true);
+        for (var step = 1; step <= 16; step++) {
+          final row = historyRow(70 + step * direction);
+          tester.renderObject(row).showOnScreen();
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(row);
+          expect(rect.top, greaterThanOrEqualTo(-0.5), reason: 'step $step');
+          expect(rect.bottom, lessThanOrEqualTo(844.5), reason: 'step $step');
+        }
+      });
+    }
+
     testWidgets('a link back to a tinted message fades its tint in again', (
       tester,
     ) async {

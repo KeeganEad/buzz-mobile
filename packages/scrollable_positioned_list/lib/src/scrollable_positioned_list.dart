@@ -227,8 +227,13 @@ class ItemScrollController {
   /// * 0 aligns the left edge of the item with the left edge of the view
   /// * 1 aligns the left edge of the item with the right edge of the view.
   /// * 0.5 aligns the left edge of the item with the center of the view.
-  void jumpTo({required int index, double alignment = 0}) {
-    _scrollableListState!._jumpTo(index: index, alignment: alignment);
+  ///
+  /// [pixelOffset] adds scroll pixels relative to [alignment]. Positive
+  /// values move the item up in a vertical list, down in a reversed one.
+  void jumpTo(
+      {required int index, double alignment = 0, double pixelOffset = 0}) {
+    _scrollableListState!
+        ._jumpTo(index: index, alignment: alignment, pixelOffset: pixelOffset);
   }
 
   /// Animate the list over [duration] using the given [curve] such that the
@@ -443,6 +448,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
                       reverse: widget.reverse,
                       cacheExtent: cacheExtent,
                       alignment: primary.alignment,
+                      revealFromAnchor: primary.revealFromAnchor,
                       physics: widget.physics,
                       shrinkWrap: widget.shrinkWrap,
                       addSemanticIndexes: widget.addSemanticIndexes,
@@ -501,13 +507,28 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
         widget.minCacheExtent ?? 0,
       );
 
-  void _jumpTo({required int index, required double alignment}) {
+  void _jumpTo(
+      {required int index,
+      required double alignment,
+      required double pixelOffset}) {
     _stopScroll(canceled: true);
     if (index > widget.itemCount - 1) {
       index = widget.itemCount - 1;
     }
     setState(() {
-      primary.scrollController.jumpTo(0);
+      // Only a repeated jump can use the existing scroll range. A new
+      // anchor changes the range in the next layout.
+      primary.revealFromAnchor = pixelOffset != 0;
+      final controller = primary.scrollController;
+      if (pixelOffset != 0 &&
+          primary.target == index &&
+          primary.alignment == alignment &&
+          controller.position.hasContentDimensions) {
+        final position = controller.position;
+        pixelOffset = pixelOffset.clamp(
+            position.minScrollExtent, position.maxScrollExtent);
+      }
+      controller.jumpTo(pixelOffset);
       primary.target = index;
       primary.alignment = alignment;
     });
@@ -600,6 +621,7 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
         // TODO: _startScroll can be re-entrant, which invalidates this assert.
         // assert(!_isTransitioning);
         secondary.target = index;
+        secondary.revealFromAnchor = false;
         secondary.alignment = alignment;
         _isTransitioning = true;
       });
@@ -682,6 +704,8 @@ class _ListDisplayDetails {
   ///
   /// See [ItemScrollController.jumpTo] for an explanation of alignment.
   double alignment = 0;
+
+  bool revealFromAnchor = false;
 
   final Key key;
 }

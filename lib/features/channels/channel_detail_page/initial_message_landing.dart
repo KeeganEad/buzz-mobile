@@ -48,9 +48,10 @@ _Landing _useInitialMessageLanding(
   // A landscape keyboard can hide the header, leaving only the status bar.
   final statusBar = MediaQuery.viewPaddingOf(context).top;
   double top() => headerYielded ? statusBar : headerHeight();
+  double landingOffset() => top() + _landingTopMargin;
   final landed = useState<Object?>(null);
   final offset = useRef<double? Function()>(() => null)
-    ..value = () => anchor.value == null ? null : top() + _landingTopMargin;
+    ..value = () => anchor.value == null ? null : landingOffset();
   final physics = useMemoized(() => _LandingPhysics(offset));
   useEffect(() {
     final placed = anchor.value;
@@ -68,10 +69,16 @@ _Landing _useInitialMessageLanding(
         return;
       }
       didJump.value = true;
-      anchor.value = index;
       // In the reversed list, alignment 1 puts the older row's bottom at
       // the viewport top. Scroll pixels then measure the target's top directly.
-      controller.jumpTo(index: index + 1, alignment: 1);
+      // The jump synchronously sends scroll updates. Arm the resize
+      // correction only after those updates have been delivered.
+      controller.jumpTo(
+        index: index + 1,
+        alignment: 1,
+        pixelOffset: landingOffset(),
+      );
+      anchor.value = index;
       onPlaced();
       landed.value = target;
     });
