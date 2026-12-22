@@ -35,9 +35,11 @@ double? _linkedReplyPlacement({
   if (!followsKeyboard) return null;
   final rowHeight = (row.itemTrailingEdge - row.itemLeadingEdge) * oldHeight;
   final composerTop = newHeight - bottomInset;
-  // Like the settle placement below, leave a row that cannot fit between the
-  // header and the composer.
-  if (rowHeight > composerTop - top) return null;
+  // A tall reply cannot clear the composer. Cancel the movement caused
+  // by the viewport anchor so the first line stays below the header.
+  if (rowHeight > composerTop - top) {
+    return oldPosition.pixels - anchor * (oldHeight - newHeight);
+  }
   final placedTop = math.max(
     top,
     math.min(rowTop, composerTop - Grid.xs - rowHeight),
@@ -120,43 +122,32 @@ void _useInitialTargetReady(
       return null;
     }
     final positions = itemPositionsListener.itemPositions;
-    var cancelled = false;
-    var completionScheduled = false;
     void markReady() {
-      if (cancelled || !context.mounted) return;
+      positions.removeListener(markReady);
+      if (!context.mounted) return;
       initialTargetReadyForHighlight.value = true;
       initialViewportReady.value = true;
     }
 
-    void afterPlaced() {
-      positions.removeListener(afterPlaced);
-      markReady();
-    }
-
-    void markReadyAfterTargetLayout() {
-      if (completionScheduled ||
-          !positions.value.any((position) => position.index == targetIndex)) {
+    // The list reports positions after layout. The cached value can still
+    // describe the frame before the jump when the reply was already visible.
+    void onLayout() {
+      if (!positions.value.any((position) => position.index == targetIndex)) {
         return;
       }
-      completionScheduled = true;
-      positions.removeListener(markReadyAfterTargetLayout);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (cancelled || !context.mounted) return;
-        if (!userScrolled.value && place(targetIndex)) {
-          positions.addListener(afterPlaced);
-        } else {
-          markReady();
-        }
-      });
+      positions.removeListener(onLayout);
+      if (!userScrolled.value && place(targetIndex)) {
+        positions.addListener(markReady);
+      } else {
+        markReady();
+      }
     }
 
-    positions.addListener(markReadyAfterTargetLayout);
-    markReadyAfterTargetLayout();
+    positions.addListener(onLayout);
     return () {
-      cancelled = true;
       positions
-        ..removeListener(markReadyAfterTargetLayout)
-        ..removeListener(afterPlaced);
+        ..removeListener(onLayout)
+        ..removeListener(markReady);
     };
   }, [targetIndex, initialTargetReadyForHighlight.value]);
 }

@@ -266,10 +266,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         FrostedScaffold.yieldsHeaderToKeyboard(screenSize, geometry.keyboard)
         ? statusBarHeight
         : headerHeight;
-    final keepLinkedReplyVisible =
-        focusComposer &&
-        initialMessageId != null &&
-        defaultTargetPlatform == TargetPlatform.android;
+    final keepLinkedReplyVisible = focusComposer && initialMessageId != null;
     // Keep the route snapshot usable during loading. While the hydrated list
     // settles, the message-list view keeps the original message visible and
     // reveals the positioned list in one frame, for empty and populated threads.

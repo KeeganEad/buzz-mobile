@@ -24409,7 +24409,15 @@ void main() {
       );
       expect(transitionDecoration.color?.a ?? 0, 0);
 
-      await tester.pump(threadRoute.transitionDuration);
+      // Advance the route frame by frame so the list can report the
+      // provisional and final positions while the transition runs.
+      for (
+        var elapsed = Duration.zero;
+        elapsed < threadRoute.transitionDuration;
+        elapsed += const Duration(milliseconds: 16)
+      ) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
       expect(threadRoute.animation!.status, AnimationStatus.completed);
       await tester.pump();
       await tester.pump();
@@ -26110,6 +26118,10 @@ void main() {
     Future<_FakeMessagesNotifier> openLandscapeLinkedReply(
       WidgetTester tester, {
       double statusBar = 0,
+      int count = 20,
+      bool settle = true,
+      bool focusComposer = true,
+      bool alternateAuthors = false,
       Size size = const Size(844, 390),
       String linked = 'reply-10',
       String linkedTail = '',
@@ -26135,10 +26147,10 @@ void main() {
           readStateNotifier: readState,
           threadReplies: {
             threadIdThreadDashRoot: [
-              for (var i = 0; i < 20; i++)
+              for (var i = 0; i < count; i++)
                 _textMsg(
                   id: 'reply-$i',
-                  pubkey: 'bob',
+                  pubkey: i.isEven && alternateAuthors ? 'alice' : 'bob',
                   content: 'Reply $i${'reply-$i' == linked ? linkedTail : ''}',
                   createdAt: 1100 + i,
                   extraTags: const [
@@ -26165,7 +26177,7 @@ void main() {
             isMember: true,
             isArchived: false,
             initialMessageId: linked,
-            focusComposer: true,
+            focusComposer: focusComposer,
           ),
         ),
       );
@@ -26176,9 +26188,63 @@ void main() {
         tester.view.viewInsets = FakeViewPadding(bottom: imeOnFocus);
         await tester.pump(const Duration(milliseconds: 150));
       }
-      await tester.pumpAndSettle();
+      if (settle) await tester.pumpAndSettle();
       return messagesNotifier;
     }
+
+    testWidgets('short thread lands on last reply without a slide', (
+      tester,
+    ) async {
+      await openLandscapeLinkedReply(
+        tester,
+        size: const Size(412, 915),
+        linked: 'reply-7',
+        count: 8,
+        settle: false,
+        focusComposer: false,
+        alternateAuthors: true,
+      );
+      final row = find.text('Reply 7');
+      final visible = <double>[];
+      for (var frame = 0; frame < 60; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (row.evaluate().isEmpty) continue;
+        final opacity = find.ancestor(of: row, matching: find.byType(Opacity));
+        if (tester.widgetList<Opacity>(opacity).any((o) => o.opacity == 0)) {
+          continue;
+        }
+        visible.add(
+          tester.getTopLeft(row).dy -
+              tester.getTopLeft(find.byType(ThreadDetailPage)).dy,
+        );
+      }
+      expect(visible, isNotEmpty);
+      expect(visible, everyElement(closeTo(visible.last, 0.5)));
+    });
+
+    testWidgets(
+      'tall reply keeps its author below the header on keyboard open',
+      (tester) async {
+        await openLandscapeLinkedReply(
+          tester,
+          size: const Size(412, 915),
+          alternateAuthors: true,
+          linkedTail: '\nline' * 50,
+        );
+        tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+        await tester.pumpAndSettle();
+        final header = tester.getBottomLeft(find.byType(FrostedAppBar).last).dy;
+        final author = find.descendant(
+          of: find.byKey(const ValueKey('thread-message-group-reply-10')),
+          matching: find.text('Alice'),
+        );
+        expect(tester.getTopLeft(author).dy, greaterThanOrEqualTo(header));
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+    );
 
     testWidgets(
       'Android landscape keeps the linked reply in place when an earlier '
