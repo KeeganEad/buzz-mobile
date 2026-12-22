@@ -7,6 +7,7 @@ class _ChannelDetailsHero extends StatelessWidget {
     required this.nameKey,
     required this.displayName,
     this.avatar,
+    this.onChannelTap,
   });
 
   final Channel channel;
@@ -14,6 +15,11 @@ class _ChannelDetailsHero extends StatelessWidget {
   final GlobalKey nameKey;
   final String displayName;
   final Widget? avatar;
+
+  /// Opens a channel link in the description. Without it, as in the native
+  /// iOS sheet's separate engine, the description stays plain text so its
+  /// link destinations stay readable.
+  final void Function(String channelId)? onChannelTap;
 
   @override
   Widget build(BuildContext context) {
@@ -58,16 +64,29 @@ class _ChannelDetailsHero extends StatelessWidget {
           ),
           if (description.isNotEmpty) ...[
             const SizedBox(height: Grid.half),
-            Text(
-              description,
-              key: const ValueKey('channel-details-description'),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: context.textTheme.bodyMedium?.copyWith(
-                color: context.colors.onSurfaceVariant,
+            if (onChannelTap == null)
+              Text(
+                description,
+                key: const ValueKey('channel-details-description'),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: context.textTheme.bodyMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              )
+            else
+              MessagePreview(
+                key: const ValueKey('channel-details-description'),
+                content: description,
+                maxLines: 3,
+                textAlign: TextAlign.center,
+                openLinks: true,
+                onChannelTap: onChannelTap,
+                baseStyle: context.textTheme.bodyMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
               ),
-            ),
           ],
         ],
       ),
@@ -175,5 +194,38 @@ class _ChannelDetailsChevron extends StatelessWidget {
     BuzzIcons.chevronRight,
     size: 18,
     color: context.colors.onSurfaceVariant,
+  );
+}
+
+/// NIP-MA: names the key that decides this channel's member changes and opens
+/// its profile. The native sheet keys its action by [pubkey], so a tap made
+/// before a handoff can never open the next manager.
+class _MembershipAuthorityRow extends StatelessWidget {
+  const _MembershipAuthorityRow({
+    super.key,
+    required this.pubkey,
+    required this.label,
+    required this.onMemberTap,
+  });
+
+  final String pubkey;
+  final String? label;
+  final FutureOr<void> Function(BuildContext context, String pubkey)
+  onMemberTap;
+
+  String get title => 'Members managed by $label';
+  static const subtitle =
+      'Joining, leaving and member changes are requests it decides.';
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    // Opens the authority's profile, so it reads as a button.
+    button: true,
+    child: AppListRow(
+      icon: BuzzIcons.shieldCheck,
+      title: title,
+      subtitle: subtitle,
+      onTap: () => onMemberTap(context, pubkey),
+    ),
   );
 }

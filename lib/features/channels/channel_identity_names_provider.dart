@@ -110,7 +110,7 @@ class _LabelMap extends UnmodifiableMapView<String, String> {
 /// gives way to its key's current name. Free when none needs a lookup.
 void requestLinkedProfiles(WidgetRef ref, Iterable<String> linkedPubkeys) {
   final cache = ref.read(userCacheProvider.notifier);
-  if (!linkedPubkeys.any(cache.needsLinkedLookup)) return;
+  if (!linkedPubkeys.any(cache.needsLinkedRequest)) return;
   final keys = linkedPubkeys.toList();
   Future.microtask(() {
     if (ref.context.mounted) {

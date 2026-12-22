@@ -149,6 +149,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await tester.tap(find.text('Notifications').first);
+        await tester.pumpAndSettle();
 
         // Notification settings exist on Android, and the app stays usable
         // either way.

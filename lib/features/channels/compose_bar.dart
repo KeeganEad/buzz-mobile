@@ -1,5 +1,5 @@
 import 'message_mention_pill.dart';
-import 'composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
 import 'composer_transcription.dart';
 
 import 'package:buzz/shared/widgets/buzz_toast.dart';
@@ -30,6 +30,8 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:uuid/uuid.dart';
+import '../../shared/widgets/confirmation_dialog.dart';
+import '../../shared/drafts/draft_attachments.dart';
 
 import '../../shared/agents/owned_agent_directory.dart';
 import '../../shared/identity_names/identity_name_policy.dart';
@@ -47,6 +49,7 @@ import '../../shared/theme/theme.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
+import '../../shared/widgets/frosted_scroll_under_scope.dart';
 import '../../shared/widgets/anchored_popover_menu.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/concentric_sheet_surface.dart';
@@ -91,6 +94,8 @@ part 'compose_bar/agent_mention_prefill.dart';
 part 'compose_bar/markdown_editing_controller.dart';
 part 'compose_bar/composer_chips.dart';
 part 'compose_bar/draft_lifecycle.dart';
+part 'compose_bar/draft_attachments.dart';
+part 'compose_bar/failed_sends.dart';
 part 'compose_bar/suggestions.dart';
 part 'compose_bar/mention_chooser.dart';
 part 'compose_bar/attachments.dart';
@@ -116,6 +121,8 @@ part 'compose_bar/message_edit_sheet.dart';
 
 /// Callback used by channels and threads to submit composer content.
 /// Commits the resolved text and tags before the composer clears its draft.
+/// A [failed] send is saved as "Not sent", waiting for the person to retry,
+/// copy or discard it.
 typedef ComposeBarOnQueueText =
     Future<void> Function(
       String id,
@@ -124,6 +131,8 @@ typedef ComposeBarOnQueueText =
       List<String> recipients,
       List<List<String>> tags, {
       NostrEvent? possiblySent,
+      bool failed,
+      List<String>? dmPartners,
     });
 
 typedef ComposeBarOnSend =

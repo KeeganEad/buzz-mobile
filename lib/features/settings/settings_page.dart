@@ -1,6 +1,14 @@
+import '../../shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
+import '../../shared/widgets/buzz_switch.dart';
+import '../../shared/extensions/extension_registry.dart';
+import '../../shared/extensions/extension_visibility.dart';
+import '../../shared/settings/name_preference.dart';
+import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/settings/follow_up_behavior.dart';
 import '../../shared/widgets/buzz_setting_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
+import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
@@ -23,6 +31,8 @@ import '../../shared/clipboard_utils.dart';
 import '../../shared/diagnostics/diagnostic_reporter.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/hosted/hosted_environment.dart';
+import '../../shared/hosted/organization_environment.dart';
+import 'theme_picker_page.dart';
 import '../../shared/hosted/sign_out.dart';
 import '../../shared/push/push_bridge.dart';
 import '../../shared/push/push_relay_capability_provider.dart';
@@ -40,12 +50,14 @@ import '../../shared/widgets/bottom_up_page_route.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/immediate_page_route.dart';
 
+part 'settings_page/chat_settings.dart';
 part 'settings_page/profile_section.dart';
 part 'settings_page/status_section.dart';
 part 'settings_page/connection_section.dart';
 part 'settings_page/notifications_section.dart';
 part 'settings_page/builderlab_account_section.dart';
 part 'settings_page/diagnostics_section.dart';
+part 'settings_page/extensions_section.dart';
 
 Widget _emptyProfileEditPage(BuildContext context) => const SizedBox.shrink();
 
@@ -89,42 +101,96 @@ class SettingsPage extends HookConsumerWidget {
         defaultTargetPlatform == TargetPlatform.iOS &&
         strip != null &&
         !portrait;
-    final topSectionHeight = avatarFirst
-        ? (usesConversationPanes(context, strip: strip) ? 0.0 : Grid.sm)
-        : frostedAppBarHeight(
-            context,
-            bottomHeight: Grid.xxs,
-            useNativeNavigation: !portrait,
-            alignWithStatusRegion: portrait,
-          );
+    // The profile header already supplies Grid.sm above the avatar.
+    // On Duo reserve the native bar plus eight points in total.
+    final topSectionHeight =
+        frostedAppBarHeight(
+          context,
+          bottomHeight: Grid.xxs,
+          useNativeNavigation: !portrait,
+          alignWithStatusRegion: portrait,
+        ) -
+        (avatarFirst ? Grid.sm : 0);
 
     final wide = usesConversationPanes(context, strip: strip);
 
-    final sections = <(String, Widget)>[
-      ('Status', _StatusSection(onSetStatus: onSetStatus)),
+    // Keep the list and its pending sign-out dialog attached across folds.
+    final listMessenger = useMemoized(
+      () => GlobalKey<ScaffoldMessengerState>(),
+    );
+    // A save can fail between the tap to reopen Notifications and its first
+    // frame. Keep the notice above both panes for its entire lifetime.
+    void showNotificationError() {
+      if (!context.mounted) return;
+      showBuzzToast(
+        context,
+        'Couldn’t turn on notifications. Try again.',
+        kind: ToastKind.error,
+      );
+    }
+
+    final controller = useMemoized(ConversationPaneController.new);
+    useEffect(() => controller.dispose, [controller]);
+    useListenable(controller);
+    final extensions = _extensionsVisible(ref);
+    final diagnostics = ref.watch(diagnosticReporterProvider).reporting;
+    final hasKey = ref.watch(relayConfigProvider).nsec?.isNotEmpty ?? false;
+    final mainSections = <(String, IconData, Widget)>[
       (
         'Profile',
+        BuzzIcons.userCircle,
         _ProfileSection(
           profileEditPageBuilder: profileEditPageBuilder,
           onEditDisplayName: onEditDisplayName,
           onEditProfileDescription: onEditProfileDescription,
         ),
       ),
-      ('Follow-up behavior', const _FollowUpSetting()),
-      if (_notificationsVisible(ref))
-        ('Notifications', const _NotificationsSection()),
-      (
-        'Connection',
-        _ConnectionSection(
-          identityRecoveryPageBuilder: identityRecoveryPageBuilder,
+      ('Appearance', BuzzIcons.sunMoon, const ThemePickerPage()),
+      if (_useNotificationsVisible(
+        ref,
+        selected: controller.selectedId == 'Notifications',
+      ))
+        (
+          'Notifications',
+          BuzzIcons.bell,
+          _NotificationsSection(onSaveFailed: showNotificationError),
         ),
-      ),
-      if (HostedEnvironment.enabled)
-        ('Account', const _BuilderlabAccountSection()),
+      ('Chats', BuzzIcons.messageCircle, const _ChatSettings()),
+      if (hasKey || HostedEnvironment.enabled)
+        (
+          'Identity',
+          BuzzIcons.fingerprint,
+          Column(
+            children: [
+              if (HostedEnvironment.enabled) const _BuilderlabAccountSection(),
+              _ConnectionSection(
+                identityRecoveryPageBuilder: identityRecoveryPageBuilder,
+              ),
+            ],
+          ),
+        ),
     ];
+    final developerSections = <(String, IconData, Widget)>[
+      if (extensions || diagnostics)
+        (
+          'Developer',
+          BuzzIcons.code,
+          Column(
+            children: [
+              if (extensions) const _ExtensionsSection(label: 'Extensions'),
+              if (diagnostics) const _DiagnosticsSection(),
+            ],
+          ),
+        ),
+    ];
+    final groups = [
+      mainSections,
+      if (developerSections.isNotEmpty) developerSections,
+    ];
+    final sections = groups.expand((group) => group);
     Widget detail(String name, Widget section) => Builder(
       builder: (detailContext) => FrostedScaffold(
-        useUtilitySurfaceTheme: true,
+        useUtilitySurfaceTheme: !expressiveToolbar,
         appBar: FrostedAppBar(
           nativeTitle: name,
           title: Text(name),
@@ -144,20 +210,28 @@ class SettingsPage extends HookConsumerWidget {
         ),
       ),
     );
-    final controller = useMemoized(ConversationPaneController.new);
-    useEffect(() => controller.dispose, [controller]);
     useEffect(
       () {
-        if (wide &&
-            (controller.selectedId == null ||
-                (controller.selectedId == 'Notifications' &&
-                    !sections.any(
-                      (section) => section.$1 == 'Notifications',
-                    )))) {
+        final valid = sections.any(
+          (section) => section.$1 == controller.selectedId,
+        );
+        if (!valid && !wide && controller.selectedId != null) {
+          // Finish the compact route after the navigator's build, e.g. when
+          // opting out removes Notifications on a device without a gateway.
+          final selection = controller.selectionKey;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted &&
+                controller.selectionKey == selection &&
+                controller.selectedId != null) {
+              controller.detailNavigator?.maybePop();
+            }
+          });
+        }
+        if (!valid && wide) {
           final section = sections.first;
           controller.open(
             section.$1,
-            (_) => detail(section.$1, section.$2),
+            (_) => detail(section.$1, section.$3),
             animate: false,
           );
         }
@@ -169,28 +243,30 @@ class SettingsPage extends HookConsumerWidget {
         sections.map((section) => section.$1).join(','),
       ],
     );
-    useListenable(controller);
+
     // Keep feedback local even while Home is mounted during the transition.
     return Theme(
-      data: utilitySurfaceThemeData(Theme.of(context)),
-      child: AdaptiveConversationDestination(
-        preferredListWidth: avatarFirst ? 375 : null,
-        emptyLabel: 'Select a setting',
-        listToolbarSlots: 1,
-        controller: controller,
-        persistentSelection: sections.any(
-          (section) => section.$1 == controller.selectedId,
-        ),
-        child: Builder(
-          builder: (paneContext) => ScaffoldMessenger(
+      data: expressiveToolbar
+          ? Theme.of(context)
+          : utilitySurfaceThemeData(Theme.of(context)),
+      child: ScaffoldMessenger(
+        child: AdaptiveConversationDestination(
+          preferredListWidth: avatarFirst ? 375 : null,
+          emptyLabel: 'Select a setting',
+          listToolbarSlots: 1,
+          controller: controller,
+          persistentSelection: sections.any(
+            (section) => section.$1 == controller.selectedId,
+          ),
+          child: ScaffoldMessenger(
+            key: listMessenger,
             child: FrostedScaffold(
-              useUtilitySurfaceTheme: true,
+              useUtilitySurfaceTheme: !expressiveToolbar,
               appBar: FrostedAppBar(
                 useNativeNavigation: !portrait,
                 alignWithStatusRegion: portrait,
-                centerTitle: portrait,
-                title: portrait ? const Text('Settings') : null,
-                nativeTitle: avatarFirst ? '' : 'Settings',
+                centerTitle: true,
+                nativeTitle: '',
                 railOnly: avatarFirst,
                 nativeLeading: IosNavigationAction(
                   label: 'Close settings',
@@ -233,40 +309,28 @@ class SettingsPage extends HookConsumerWidget {
                 ),
                 children: [
                   profileHeader,
-                  if (wide)
+                  _StatusSection(onSetStatus: onSetStatus),
+                  for (final group in groups)
                     AppListCard(
-                      dividerIndent: Grid.xs,
                       verticalPadding: Grid.twelve,
                       children: [
-                        for (final section in sections)
+                        for (final (name, icon, page) in group)
                           AppListRow(
-                            title: section.$1,
+                            icon: icon,
+                            title: name,
                             trailing: const _RowChevron(),
-                            onTap: () => controller.open(
-                              section.$1,
-                              (_) => detail(section.$1, section.$2),
-                              animate: false,
-                            ),
+                            onTap: () {
+                              controller.open(
+                                name,
+                                (_) => page is ThemePickerPage
+                                    ? page
+                                    : detail(name, page),
+                                animate: !wide,
+                              );
+                            },
                           ),
                       ],
-                    )
-                  else ...[
-                    _StatusSection(onSetStatus: onSetStatus),
-                    _ProfileSection(
-                      profileEditPageBuilder: profileEditPageBuilder,
-                      onEditDisplayName: onEditDisplayName,
-                      onEditProfileDescription: onEditProfileDescription,
                     ),
-                    const _FollowUpSetting(),
-                    const _NotificationsSection(),
-                    _ConnectionSection(
-                      identityRecoveryPageBuilder: identityRecoveryPageBuilder,
-                    ),
-                  ],
-                  if (!wide && HostedEnvironment.enabled)
-                    const _BuilderlabAccountSection(),
-                  if (ref.watch(diagnosticReporterProvider).reporting)
-                    const _DiagnosticsSection(),
                   // Rarely needed, so it sits last.
                   AppListCard(
                     verticalPadding: Grid.twelve,
@@ -360,33 +424,6 @@ class _RowChevron extends StatelessWidget {
       BuzzIcons.chevronRight,
       size: 18,
       color: context.colors.onSurfaceVariant,
-    );
-  }
-}
-
-class _FollowUpSetting extends ConsumerWidget {
-  const _FollowUpSetting();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final queued = ref.watch(followUpBehavior);
-    return AppListCard(
-      verticalPadding: Grid.twelve,
-      children: [
-        BuzzSettingMenu<bool>(
-          controlKey: const ValueKey('follow-up-behavior'),
-          grouped: true,
-          enabled: true,
-          label: 'Follow-up behavior',
-          value: queued,
-          valueLabel: queued ? 'Queue' : 'Send immediately',
-          options: const [
-            BuzzSettingMenuOption(label: 'Send immediately', value: false),
-            BuzzSettingMenuOption(label: 'Queue', value: true),
-          ],
-          onSelected: ref.read(followUpBehavior.notifier).setQueued,
-        ),
-      ],
     );
   }
 }

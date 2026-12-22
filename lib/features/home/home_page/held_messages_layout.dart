@@ -45,6 +45,7 @@ class _HeldMessagesLayout extends StatelessWidget {
                   // Back.
                   active: pane.active && active,
                   showsAdjacentConversation: pane.showsAdjacentConversation,
+                  besideConversation: pane.besideConversation,
                   contentInsets: heldInsets,
                   leadingSlots: pane.leadingSlots,
                   child: child,

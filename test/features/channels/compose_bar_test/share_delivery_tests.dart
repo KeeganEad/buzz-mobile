@@ -6,6 +6,9 @@ void shareDeliveryTests() {
   ) async {
     final shares = Directory.systemTemp.createTempSync('pending-shares-');
     addTearDown(() => shares.deleteSync(recursive: true));
+    final root = Directory.systemTemp.createTempSync('share-drafts-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final files = _ControlledDraftFiles(() async => root);
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
@@ -56,6 +59,7 @@ void shareDeliveryTests() {
     final sam = 'a' * 64;
     await tester.pumpWidget(
       _buildComposeBar(
+        overrides: [draftFilesProvider.overrideWithValue(files)],
         uploadService: _testUploadService(nostr.Keys.generate().nsec),
         searchPeople: (_) async => const [],
         // A picked mention followed by the real waits in `deliver` reaches
@@ -139,9 +143,49 @@ void shareDeliveryTests() {
     // The composer owns copies, so the app group's are removed.
     expect(shares.listSync(), isEmpty);
 
+    final store = ProviderScope.containerOf(
+      tester.element(find.byType(ComposeBar)),
+    ).read(composeDraftsProvider.notifier);
+    final a = store.draftFor('channel-1')!.attachments.single;
+    expect(a.leaf, isNotNull);
+    final stale = tester
+        .widget<IconButton>(
+          find.byWidgetPredicate(
+            (w) => w is IconButton && w.tooltip == 'Remove attachment',
+          ),
+        )
+        .onPressed!;
     await deliver(share('22222222-2222-4222-8222-222222222222', ['Fresh'], []));
+    // An external restore starts while the dialog is still open. A stale
+    // remove tap and a delayed open cannot overwrite the selected draft.
+    files.opening = Completer<void>();
+    final other = DraftAttachment(
+      kind: DraftAttachmentKind.image,
+      name: 'other.png',
+      leaf: '${'a' * 32}.png',
+    );
+    store.save(
+      key: 'channel-1',
+      channelId: 'channel-1',
+      text: composer.text,
+      attachments: [a, other],
+    );
+    await tester.pump();
+    stale();
+    await tester.pump();
+    expect(store.draftFor('channel-1')!.attachments, [a, other]);
     await tester.tap(find.text('Replace'));
     await tester.pumpAndSettle();
+    files.opening!.complete();
+    await tester.pumpAndSettle();
+    await _pumpUntilUpload(
+      tester,
+      () => !root
+          .listSync(recursive: true)
+          .whereType<File>()
+          .any((f) => f.path.endsWith(a.leaf!)),
+    );
+    expect(store.draftFor('channel-1')!.attachments, isEmpty);
     expect(draftText(), 'Fresh');
     expect(find.byTooltip('Remove attachment'), findsNothing);
 

@@ -16,7 +16,9 @@ enum NativeTabler {
   }()
 
   static func image(_ symbol: String, size: CGFloat = 20) -> UIImage? {
-    if symbol == "agent" { return agentImage(size: size) }
+    if symbol == "agent" || symbol == "agent.fill" {
+      return agentImage(size: size, filled: symbol == "agent.fill")
+    }
     guard let code = glyphs[symbol], let scalar = UnicodeScalar(code),
       let name = fontName, let font = UIFont(name: name, size: size) else {
       assertionFailure("Missing Tabler icon: \(symbol)")
@@ -31,7 +33,7 @@ enum NativeTabler {
   }
 
   /// Matches Flutter's AgentNavigationIcon and the desktop agent mark.
-  private static func agentImage(size: CGFloat) -> UIImage {
+  private static func agentImage(size: CGFloat, filled: Bool) -> UIImage {
     UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { renderer in
       renderer.cgContext.scaleBy(x: size / 24, y: size / 24)
       UIColor.black.setStroke()
@@ -39,6 +41,7 @@ enum NativeTabler {
       let head = UIBezierPath(roundedRect: CGRect(x: 4.75, y: 7, width: 14.5, height: 13.25), cornerRadius: 4.5)
       head.lineWidth = 2
       head.stroke()
+      if filled { head.fill() }
       let lines = UIBezierPath()
       lines.lineWidth = 2
       lines.lineCapStyle = .round
@@ -51,6 +54,7 @@ enum NativeTabler {
         lines.addLine(to: end)
       }
       lines.stroke()
+      if filled { renderer.cgContext.setBlendMode(.clear) }
       for x in [9.0, 15.0] {
         UIBezierPath(ovalIn: CGRect(x: x - 1.4, y: 11.85, width: 2.8, height: 2.8)).fill()
       }
@@ -94,6 +98,7 @@ enum NativeTabler {
     "tray": 0xeac4, // inbox
     "sparkles": 0xf6d7, // sparkles
     "clock": 0xea70, // clock
+    "history": 0xebea, // history
     "leaf": 0xed4f, // leaf
     "cup.and.saucer": 0xef0e, // coffee
     "volleyball": 0xec2b, // ball-volleyball
@@ -118,7 +123,7 @@ enum NativeTabler {
     "workspace": 0xecd7, // cube-3d-sphere
     "folder.badge.plus": 0xeaab, // folder-plus
     "headphones": 0xeabd, // headphones
-    "line.3.horizontal.decrease": 0xeaa5, // filter
+    "line.3.horizontal.decrease": 0x1014b, // filter-2
     "square.and.pencil": 0xea98, // edit
     "pencil": 0xea98, // edit
     "doc.on.doc": 0xea7a, // copy
@@ -130,6 +135,8 @@ enum NativeTabler {
     "link": 0xeade, // link
     "checkmark": 0xea5e, // check
     "checkmark.circle": 0xea67, // circle-check
+    "at": 0xea2b,
+    "bot": 0xf00b,
     "bell": 0xea35, // bell
     "bell.slash": 0xece9, // bell-off
     "number": 0xeabc, // hash — matches BuzzIcons.hash

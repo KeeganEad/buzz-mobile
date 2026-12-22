@@ -9,6 +9,8 @@ class ComposerSendOrigin {
   static final _zoneKey = Object();
 
   static final _draftKey = Object();
+  static final _mediaKey = Object();
+  static String? get mediaFingerprint => Zone.current[_mediaKey] as String?;
   static ({String text, List<Map<String, dynamic>> bindings, String wireText})?
   get draft =>
       Zone.current[_draftKey]
@@ -21,10 +23,12 @@ class ComposerSendOrigin {
     String text,
     List<Map<String, dynamic>> bindings,
     String wireText,
-    Future<void> Function() send,
-  ) => runZoned(
+    Future<void> Function() send, {
+    String? mediaFingerprint,
+  }) => runZoned(
     send,
     zoneValues: {
+      _mediaKey: mediaFingerprint,
       _draftKey: (text: text, bindings: bindings, wireText: wireText),
     },
   );
@@ -33,12 +37,23 @@ class ComposerSendOrigin {
 
   static final _connectionFallbackKey = Object();
 
+  static final _dmPartnersKey = Object();
+
+  /// Tells the composer which DM partners this send was addressed with, as the
+  /// sender resolved them, so a refused message can be saved with the same
+  /// ones instead of looking them up again.
+  static void didResolveDmPartners(Set<String> partners) =>
+      (Zone.current[_dmPartnersKey] as void Function(Set<String>)?)?.call(
+        partners,
+      );
+
   /// Clears the submitted draft when its optimistic row enters the timeline.
   /// The optional fallback saves text when that send loses its connection.
   static Future<void> uponLocalInsertion(
     VoidCallback inserted,
     Future<void> Function() send, {
     Future<void> Function(NostrEvent?)? connectionFallback,
+    void Function(Set<String>)? onDmPartners,
   }) async {
     try {
       await runZoned(
@@ -46,6 +61,7 @@ class ComposerSendOrigin {
         zoneValues: {
           _insertionKey: inserted,
           _connectionFallbackKey: connectionFallback,
+          _dmPartnersKey: onDmPartners,
         },
       );
     } on _ComposerSendQueued {

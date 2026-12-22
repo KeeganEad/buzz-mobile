@@ -12,7 +12,8 @@ extension _ReadStateSync on ReadStateManager {
   /// the clock moved backwards since.
   ReadStateCursor? get _deltaCursor {
     final at = _completeReadAt;
-    if (at == null) return null;
+    // A delta can omit a record that failed to decode on the last read.
+    if (_unreadable || at == null) return null;
     final age = _now() - at;
     return age >= 0 && age < readStateCompleteReadInterval.inSeconds
         ? _readCursor
@@ -48,8 +49,8 @@ extension _ReadStateSync on ReadStateManager {
       final events = fetched.events;
       final decrypt = await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
-      final newest = _settleSnapshot(read, succeeded: true);
-      _mergeEvents(events, decrypt: decrypt);
+      final newest = _settleSnapshot(read);
+      _mergeSnapshot(read, events, decrypt);
       if (newest) {
         if (fetched.delta) {
           _foldIntoCapacitySnapshot(events);
@@ -90,7 +91,7 @@ extension _ReadStateSync on ReadStateManager {
       // transport may read in full on its own (no delta offered, or after a
       // 400), so its report counts as well. A failed delta keeps the cursor.
       if (after == null || completeQuery) _readCursor = null;
-      if (_settleSnapshot(read, succeeded: false)) {
+      if (_settleSnapshot(read, error: error)) {
         syncError = error;
         _snapshotError = error;
       }
@@ -103,10 +104,13 @@ extension _ReadStateSync on ReadStateManager {
 
   /// Records snapshot read [read]'s outcome unless a newer read already
   /// settled. Returns whether it was recorded.
-  bool _settleSnapshot(int read, {required bool succeeded}) {
+  bool _settleSnapshot(int read, {Object? error}) {
     if (read < _newestSettledSnapshot) return false;
+    final wasCurrent = snapshotRead;
     _newestSettledSnapshot = read;
-    _lastSnapshotSucceeded = succeeded;
+    _lastSnapshotSucceeded = error == null;
+    // A queued flush may start its next read before publication notifies.
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
     return true;
   }
 }

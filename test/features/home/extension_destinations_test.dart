@@ -1,26 +1,21 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:buzz/features/agents/agents_page.dart';
-import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_page.dart';
-import 'package:buzz/features/channels/channels_provider.dart';
-import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
-import 'package:buzz/features/activity/inbox_unread_provider.dart';
+import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:buzz/shared/extensions/app_extension_host.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
-import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
 import 'package:buzz/shared/extensions/extension_destination_page.dart';
 import 'package:buzz/shared/extensions/extension_registry.dart';
-import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -31,6 +26,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
 import '../../helpers/widget_helpers.dart';
+import 'extension_home_support.dart';
 
 const _counterId = 'extension-destination-example.counter-counter';
 const _tally = 'example.counter';
@@ -48,7 +44,7 @@ void main() {
 
     // With no extensions, the tab bar is exactly the tabs and New beside
     // them.
-    await tester.pumpWidget(await _home(const []));
+    await tester.pumpWidget(await extensionHome(const []));
     await tester.pumpAndSettle();
     expect(find.byType(ExtensionDestinationButton), findsNothing);
     expect(find.bySemanticsIdentifier(RegExp('^extension-')), findsNothing);
@@ -56,11 +52,11 @@ void main() {
     expect(
       tester.getTopLeft(newButton).dx -
           tester.getTopRight(find.byType(MessagesNavigationBar)).dx,
-      Grid.xs,
+      expressiveToolbar ? Grid.xxs : Grid.xs,
     );
     await tester.pumpWidget(const SizedBox.shrink());
 
-    await tester.pumpWidget(await _home(const [_CounterExtension()]));
+    await tester.pumpWidget(await extensionHome(const [_CounterExtension()]));
     await tester.pumpAndSettle();
     final entry = find.bySemanticsIdentifier(_counterId);
     expect(entry, findsOneWidget);
@@ -69,7 +65,10 @@ void main() {
     final tabs = tester.getRect(find.byType(MessagesNavigationBar));
     final button = tester.getRect(find.byType(ExtensionDestinationButton));
     expect(button.left - tabs.right, Grid.xs);
-    expect(tester.getTopLeft(newButton).dx - button.right, Grid.xs);
+    expect(
+      tester.getTopLeft(newButton).dx - button.right,
+      expressiveToolbar ? Grid.xxs : Grid.xs,
+    );
 
     // Signed out of every community, the host refuses to read for anyone.
     // The page's header already clears the status bar, so the extension's
@@ -132,7 +131,7 @@ void main() {
     // Only the destinations that leave every tab a full touch target get a
     // button: here the first. The tabs keep the room they have beside one
     // destination, and every destination opens from the community menu.
-    await tester.pumpWidget(await _home(const [_ManyExtension()]));
+    await tester.pumpWidget(await extensionHome(const [_ManyExtension()]));
     await tester.pumpAndSettle();
     expect(find.byType(ExtensionDestinationButton), findsOneWidget);
     expect(
@@ -151,15 +150,25 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.padding = const FakeViewPadding(top: 24, bottom: 24);
     addTearDown(tester.view.reset);
-    for (final width in [360.0, 375.0, 390.0, 412.0]) {
+    for (final width in [
+      335.0,
+      336.0,
+      360.0,
+      367.0,
+      368.0,
+      375.0,
+      376.0,
+      390.0,
+      412.0,
+    ]) {
       tester.view.physicalSize = Size(width, 800);
-      await tester.pumpWidget(await _home(const [_CounterExtension()]));
+      await tester.pumpWidget(await extensionHome(const [_CounterExtension()]));
       await tester.pumpAndSettle();
-      // Beside a button, the tabs of a bar narrower than about 384 points
-      // would shrink below a touch target, so Counter has none there.
+      // Android aligns the group to the composer with 36 dp side insets.
+      final minimumWidth = expressiveToolbar ? 368 : 336;
       expect(
         find.byType(ExtensionDestinationButton),
-        width < 384 ? findsNothing : findsOneWidget,
+        width < minimumWidth ? findsNothing : findsOneWidget,
         reason: '$width',
       );
       _expectFullTabs(tester);
@@ -191,21 +200,20 @@ void main() {
     tester.view.physicalSize = const Size(820, 1180);
     tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 20);
     tester.view.padding = tester.view.viewPadding;
-    await tester.pumpWidget(await _home(const [_ManyExtension()]));
+    await tester.pumpWidget(await extensionHome(const [_ManyExtension()]));
     await tester.pumpAndSettle();
     expect(find.byType(ExtensionDestinationButton), findsNothing);
     await _openFromCommunityMenu(tester, 'Destination 5');
     await tester.pumpWidget(const SizedBox.shrink());
 
     // On an open Duo, a chat's three toolbar actions start below the rail's
-    // buttons. In a 669-point window, an extension button would push them
-    // under the tabs, so the rail has none and Home's community menu lists
-    // both destinations. A taller window has room for both buttons.
+    // buttons. The three-tab rail fits one extension at 669 points and
+    // both at 800 points. Both remain in the community menu.
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     tester.view.padding = tester.view.viewPadding;
-    for (final (height, buttons) in [(669.0, 0), (800.0, 2)]) {
+    for (final (height, buttons) in [(669.0, 1), (800.0, 2)]) {
       tester.view.physicalSize = Size(951, height);
-      await tester.pumpWidget(await _home(const [_ManyExtension(2)]));
+      await tester.pumpWidget(await extensionHome(const [_ManyExtension(2)]));
       await tester.pumpAndSettle();
       expect(
         find.byType(ExtensionDestinationButton),
@@ -493,8 +501,9 @@ void main() {
     expect(reopenedFrom, greaterThanOrEqualTo(now - relayReplaySkewSeconds));
     expect(
       reopenedFrom,
+      // The host's clock, which the test's pumps move on.
       lessThanOrEqualTo(
-        DateTime.now().millisecondsSinceEpoch ~/ 1000 - relayReplaySkewSeconds,
+        clock.now().millisecondsSinceEpoch ~/ 1000 - relayReplaySkewSeconds,
       ),
     );
     expect(reopened, _resumedFrom(reopenedFrom));
@@ -737,7 +746,7 @@ Future<void> _pumpCounterHost(WidgetTester tester, FakeRelay relay) async {
       overrides: [
         ...relay.overrides,
         savedPrefsProvider.overrideWithValue(prefs),
-        appLifecycleProvider.overrideWith(_Resumed.new),
+        appLifecycleProvider.overrideWith(ResumedLifecycle.new),
         buzzExtensionsProvider.overrideWithValue(const [_CounterExtension()]),
       ],
       child: Consumer(
@@ -795,17 +804,9 @@ bool _tallies(List<Map<String, dynamic>> filters) => filters.any(_tally$);
 /// iOS draws the menu natively, so this runs the menu's own action.
 Future<void> _openFromCommunityMenu(WidgetTester tester, String label) async {
   expect(tester.takeException(), isNull);
-  final actions = [
-    for (final menu in tester.widgetList<IosMessageCreateButton>(
-      find.byType(IosMessageCreateButton),
-    ))
-      if (menu.accessibilityLabel == 'Community menu') ...menu.actions,
-    for (final menu in tester.widgetList<AndroidExpandingMenuButton>(
-      find.byType(AndroidExpandingMenuButton),
-    ))
-      if (menu.label == 'Community menu') ...menu.actions,
-  ];
-  final action = actions.firstWhere((action) => action.label == label);
+  final action = communityMenuActions(
+    tester,
+  ).firstWhere((action) => action.label == label);
   expect(action.symbol, 'puzzlepiece');
   action.onPressed!();
   await tester.pumpAndSettle();
@@ -819,7 +820,7 @@ Future<void> _openFromCommunityMenu(WidgetTester tester, String label) async {
 /// Expects each Material tab in the bar to keep a full touch target.
 void _expectFullTabs(WidgetTester tester) {
   final bar = find.byType(MessagesNavigationBar).first;
-  for (final label in ['Home', 'Activity', 'Messages', 'Agents']) {
+  for (final label in ['Activity', 'Messages', 'Search']) {
     final tab = find.descendant(
       of: bar,
       matching: find.bySemanticsLabel(label),
@@ -830,29 +831,6 @@ void _expectFullTabs(WidgetTester tester) {
       reason: label,
     );
   }
-}
-
-Future<Widget> _home(List<BuzzExtension> extensions) async {
-  SharedPreferences.setMockInitialValues({});
-  final prefs = await SharedPreferences.getInstance();
-  return ProviderScope(
-    overrides: [
-      savedPrefsProvider.overrideWithValue(prefs),
-      buzzExtensionsProvider.overrideWithValue(extensions),
-      inboxHasUnreadProvider.overrideWithValue(false),
-      defaultAgentProvider.overrideWith((ref) => Stream.value(null)),
-      channelsProvider.overrideWith(_Channels.new),
-      appLifecycleProvider.overrideWith(_Resumed.new),
-    ],
-    child: MaterialApp(
-      theme: AppTheme.light(),
-      home: HomePage(
-        onAgents: showAgents,
-        openBestieConversation: (_, _, _) async {},
-        settingsPageBuilder: (_) => const SizedBox.shrink(),
-      ),
-    ),
-  );
 }
 
 /// A fictional extension: a shared tally anyone in the community can add to.
@@ -1030,26 +1008,4 @@ class _CounterPage extends HookWidget {
       ],
     );
   }
-}
-
-class _Channels extends ChannelsNotifier {
-  @override
-  Future<List<Channel>> build() async => [
-    Channel(
-      id: 'channel',
-      name: 'General',
-      description: '',
-      createdBy: 'owner',
-      createdAt: DateTime(2026),
-      memberCount: 1,
-      visibility: 'open',
-      channelType: 'stream',
-      isMember: true,
-    ),
-  ];
-}
-
-class _Resumed extends AppLifecycleNotifier {
-  @override
-  AppLifecycleState build() => AppLifecycleState.resumed;
 }

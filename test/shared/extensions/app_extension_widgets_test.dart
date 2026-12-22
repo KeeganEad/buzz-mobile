@@ -122,6 +122,24 @@ void main() {
     );
   });
 
+  testWidgets('a lent name only a background read cached is preloaded, so '
+      'its verified name is tracked', (tester) async {
+    final cache = _SeenProfiles();
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          userCacheProvider.overrideWith(() => cache),
+          identityNameSourcesProvider.overrideWithValue(
+            IdentityNameSources(profiles: _profiles),
+          ),
+        ],
+        child: const AppExtensionWidgets().displayName(_member),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(cache.preloaded, contains(_member));
+  });
+
   test('a repeated destination is reported and left out', () {
     final reported = <FlutterErrorDetails>[];
     final previous = FlutterError.onError;
@@ -160,6 +178,12 @@ void main() {
         );
     final subscription = host.subscriptions.single;
     expect(subscription.filters.single.kinds, [1]);
+    expect(subscription.verified, isFalse);
+    host.subscribe(const [
+      ExtensionFilter(kinds: [1]),
+    ], verified: true);
+    expect(host.subscriptions.last.verified, isTrue);
+    host.subscriptions.last.close();
     subscription
       ..add(_event('stored'))
       ..storedEventsDelivered()
@@ -220,6 +244,20 @@ class _Profiles extends UserCacheNotifier {
 
   @override
   Future<bool> preload(List<String> pubkeys) async => true;
+}
+
+/// Profiles only a background read cached: preloads are recorded.
+class _SeenProfiles extends _Profiles {
+  final preloaded = <String>{};
+
+  @override
+  bool needsSeenTracking(String pubkey) => !preloaded.contains(pubkey);
+
+  @override
+  Future<bool> preload(List<String> pubkeys) async {
+    preloaded.addAll(pubkeys);
+    return true;
+  }
 }
 
 /// An extension that lists the same destination twice.

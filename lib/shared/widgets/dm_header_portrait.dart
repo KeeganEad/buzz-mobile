@@ -25,6 +25,9 @@ class DmHeaderPortrait extends StatelessWidget {
   final bool standalone;
   final bool animate;
 
+  /// Align inset character artwork with the navigation controls.
+  static const standaloneArtworkOffset = Offset(0, -6);
+
   static bool playsAnimation(String? url, bool isAgent) =>
       isAgent && usesInsetAgentArtwork(url);
 
@@ -83,10 +86,8 @@ class DmHeaderPortrait extends StatelessWidget {
         ),
       );
     }
-    // Transparent characters have inset artwork; align their visible silhouette
-    // with the navigation controls while keeping the title and cluster fixed.
     return Transform.translate(
-      offset: Offset(0, standalone ? -6 : 0),
+      offset: standalone ? standaloneArtworkOffset : Offset.zero,
       child: artwork,
     );
   }

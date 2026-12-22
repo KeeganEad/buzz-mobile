@@ -6,6 +6,7 @@ class BuzzPushCommunitySnapshot {
   final String name;
   final String relayUrl;
   final String? pubkey;
+  final String? eligibilityInstallationId;
   final List<BuzzPushSubscription> subscriptions;
 
   BuzzPushCommunitySnapshot({
@@ -13,6 +14,7 @@ class BuzzPushCommunitySnapshot {
     required this.name,
     required this.relayUrl,
     this.pubkey,
+    this.eligibilityInstallationId,
     required Iterable<BuzzPushSubscription> subscriptions,
   }) : subscriptions = List.unmodifiable(subscriptions);
 
@@ -21,6 +23,8 @@ class BuzzPushCommunitySnapshot {
     'name': name,
     'relayUrl': relayUrl,
     if (pubkey != null) 'pubkey': pubkey,
+    if (eligibilityInstallationId != null)
+      'eligibilityInstallationId': eligibilityInstallationId,
     'policies': [
       for (final subscription in subscriptions)
         {
@@ -41,6 +45,7 @@ class BuzzPushCommunitySnapshot {
       name: json['name'] as String,
       relayUrl: json['relayUrl'] as String,
       pubkey: json['pubkey'] as String?,
+      eligibilityInstallationId: json['eligibilityInstallationId'] as String?,
       subscriptions: [
         for (final raw in json['policies'] as List<dynamic>)
           BuzzPushSubscription.fromJson({

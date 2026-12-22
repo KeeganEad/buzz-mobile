@@ -2,6 +2,7 @@ part of '../message_actions.dart';
 
 class _QuickReactionRow extends ConsumerWidget {
   final TimelineMessage message;
+  final String channelId;
   final List<TimelineReaction> reactions;
   final ValueChanged<String>? onToggleReaction;
 
@@ -23,6 +24,7 @@ class _QuickReactionRow extends ConsumerWidget {
 
   const _QuickReactionRow({
     required this.message,
+    required this.channelId,
     required this.reactions,
     this.onToggleReaction,
     required this.sheetContext,
@@ -51,7 +53,13 @@ class _QuickReactionRow extends ConsumerWidget {
         if (onToggleReaction != null) {
           onToggleReaction!(value);
         } else {
-          toggleReaction(pickerContext, pageContainer, message, value);
+          toggleReaction(
+            pickerContext,
+            pageContainer,
+            channelId,
+            message,
+            value,
+          );
         }
         return;
       }
@@ -69,7 +77,12 @@ class _QuickReactionRow extends ConsumerWidget {
           pickerContext,
           pageContainer
               .read(channelActionsProvider)
-              .addReaction(message.id, value, targetAuthor: message.pubkey),
+              .addReaction(
+                message.id,
+                value,
+                channelId: channelId,
+                targetAuthor: message.pubkey,
+              ),
           adding: true,
         );
       }

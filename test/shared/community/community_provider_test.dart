@@ -12,6 +12,7 @@ import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/channels/open_channel_directory_storage.dart';
 import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -38,9 +39,11 @@ import 'package:nostr/nostr.dart' as nostr;
 import '../../helpers/android_push_fakes.dart';
 import 'community_storage_test.dart';
 
-void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+part 'community_push_cases.dart';
+
+void main() => _CommunityTests().register();
+
+class _CommunityTests {
   late FakeSecureStorage fakeSecure;
   late CommunityStorage communityStorage;
   late ProviderContainer container;
@@ -51,25 +54,6 @@ void main() {
   late int revocationTriggers;
   late CommunityPushLeaseRevocationTrigger revocationTrigger;
   late CommunityPushLeaseDeactivator deactivator;
-
-  setUp(() {
-    fakeSecure = FakeSecureStorage();
-    communityStorage = CommunityStorage(secure: fakeSecure);
-    snapshots = [];
-    deactivatedCommunityIds = [];
-    deactivationGenerations = [];
-    journaledCommunityIds = [];
-    revocationTriggers = 0;
-    revocationTrigger = () async {
-      revocationTriggers += 1;
-    };
-    deactivator = (community, {generation, deadline}) async {
-      deactivatedCommunityIds.add(community.id);
-      deactivationGenerations.add(generation);
-    };
-  });
-
-  tearDown(() => container.dispose());
 
   ProviderContainer createContainer({
     List<Override> overrides = const [],
@@ -99,7 +83,175 @@ void main() {
     );
   }
 
-  group('CommunityListNotifier', () {
+  void register() {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+    setUp(() {
+      fakeSecure = FakeSecureStorage();
+      communityStorage = CommunityStorage(secure: fakeSecure);
+      snapshots = [];
+      deactivatedCommunityIds = [];
+      deactivationGenerations = [];
+      journaledCommunityIds = [];
+      revocationTriggers = 0;
+      revocationTrigger = () async {
+        revocationTriggers += 1;
+      };
+      deactivator = (community, {generation, deadline}) async {
+        deactivatedCommunityIds.add(community.id);
+        deactivationGenerations.add(generation);
+      };
+    });
+
+    tearDown(() => container.dispose());
+
+    group('CommunityListNotifier', registerListCases);
+
+    test('switching and removing name the new member at once', () async {
+      final reporter = _MemberRecorder();
+      final one = nostr.Keys.generate();
+      final two = nostr.Keys.generate();
+      final ws1 = Community.create(
+        name: 'One',
+        relayUrl: 'https://one.example.com',
+        nsec: one.nsec,
+      );
+      final ws2 = Community.create(
+        name: 'Two',
+        relayUrl: 'https://two.example.com',
+        nsec: two.nsec,
+      );
+      await communityStorage.save(ws1);
+      await communityStorage.save(ws2);
+      container = createContainer(
+        overrides: [diagnosticReporterProvider.overrideWithValue(reporter)],
+      );
+      await container.read(communityListProvider.future);
+      final notifier = container.read(communityListProvider.notifier);
+
+      await notifier.switchCommunity(ws1.id);
+      expect(reporter.member, one.public);
+      await notifier.switchCommunity(ws2.id);
+      expect(reporter.member, two.public);
+      await notifier.removeCommunity(ws2.id);
+      expect(reporter.member, one.public);
+      await notifier.removeCommunity(ws1.id);
+      expect(reporter.member, isNull);
+    });
+
+    test('switching names the member from storage, not a stale list', () async {
+      final reporter = _MemberRecorder();
+      container = createContainer(
+        overrides: [diagnosticReporterProvider.overrideWithValue(reporter)],
+      );
+      await container.read(communityListProvider.future);
+      final keys = nostr.Keys.generate();
+      final saved = Community.create(
+        name: 'Saved',
+        relayUrl: 'https://saved.example.com',
+        nsec: keys.nsec,
+      );
+      // Saved, but not yet in the provider's list, as while it reloads after
+      // sign-in.
+      await communityStorage.save(saved);
+
+      await container
+          .read(communityListProvider.notifier)
+          .switchCommunity(saved.id);
+
+      expect(reporter.member, keys.public);
+    });
+
+    test('a switch whose read fails changes nothing and can retry', () async {
+      final storage = _FailingLoadStorage(fakeSecure);
+      communityStorage = storage;
+      final a = Community.create(
+        name: 'A',
+        relayUrl: 'https://a.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      );
+      final b = Community.create(
+        name: 'B',
+        relayUrl: 'https://b.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      );
+      await communityStorage.save(a);
+      await communityStorage.save(b);
+      container = createContainer();
+      final notifier = container.read(communityListProvider.notifier);
+      await container.read(communityListProvider.future);
+      await notifier.switchCommunity(a.id);
+
+      storage.failNextLoad = true;
+      await expectLater(notifier.switchCommunity(b.id), throwsStateError);
+      expect(await storage.loadActiveId(), a.id);
+
+      await notifier.switchCommunity(b.id);
+      expect(await storage.loadActiveId(), b.id);
+      expect((await container.read(activeCommunityProvider.future))?.id, b.id);
+    });
+
+    group('activeCommunityProvider', () {
+      test('returns null when no communities', () async {
+        container = createContainer();
+        final active = await container.read(activeCommunityProvider.future);
+        expect(active, isNull);
+      });
+
+      test('returns community matching active ID', () async {
+        final ws = Community.create(
+          name: 'Test',
+          relayUrl: 'https://test.example.com',
+        );
+        await communityStorage.save(ws);
+        container = createContainer();
+        await container.read(communityListProvider.future);
+        final notifier = container.read(communityListProvider.notifier);
+        await notifier.switchCommunity(ws.id);
+
+        final active = await container.read(activeCommunityProvider.future);
+        expect(active, isNotNull);
+        expect(active!.id, ws.id);
+        expect(active.name, 'Test');
+      });
+
+      test('falls back without persisting when active ID is missing', () async {
+        final community = Community.create(
+          name: 'Fallback',
+          relayUrl: 'https://test.example.com',
+        );
+        await communityStorage.save(community);
+        container = createContainer();
+
+        final active = await container.read(activeCommunityProvider.future);
+        expect(active?.id, community.id);
+        expect(await communityStorage.loadActiveId(), isNull);
+      });
+
+      test('falls back to first community if active ID is invalid', () async {
+        final ws = Community.create(
+          name: 'Fallback',
+          relayUrl: 'https://test.example.com',
+        );
+        await communityStorage.save(ws);
+        container = createContainer();
+        await container.read(communityListProvider.future);
+
+        // Set an invalid active ID.
+        await communityStorage.saveActiveId('nonexistent-id');
+
+        // Re-read — should fall back.
+        container.invalidate(activeCommunityProvider);
+        final active = await container.read(activeCommunityProvider.future);
+        expect(active, isNotNull);
+        expect(active!.id, ws.id);
+        expect(await communityStorage.loadActiveId(), 'nonexistent-id');
+      });
+    });
+  }
+
+  void registerListCases() {
     test('loads empty list initially', () async {
       container = createContainer();
       final communities = await container.read(communityListProvider.future);
@@ -140,620 +292,7 @@ void main() {
       expect(snapshots, hasLength(1));
     });
 
-    test(
-      'push notifications default on and opt-out survives restart',
-      () async {
-        final community = Community.create(
-          name: 'Test',
-          relayUrl: 'https://test.example.com',
-        );
-        await communityStorage.save(community);
-        container = createContainer();
-        await container.read(communityListProvider.future);
-        expect(
-          (await container.read(
-            communityListProvider.future,
-          )).single.pushNotificationsEnabled,
-          isTrue,
-        );
-
-        await container
-            .read(communityListProvider.notifier)
-            .setPushNotificationsEnabled(community.id, false);
-        container.dispose();
-        container = createContainer();
-
-        expect(
-          (await container.read(
-            communityListProvider.future,
-          )).single.pushNotificationsEnabled,
-          isFalse,
-        );
-      },
-    );
-
-    test(
-      'lease retry reserves beyond a locally unaccepted generation',
-      () async {
-        final subscription = BuzzPushSubscription(
-          filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-          notificationClass: 'default',
-        );
-        final subscriptionState = BuzzPushLeaseSubscriptionState.desired(
-          desired: [subscription],
-        ).withAccepted(subscriptions: [subscription], generation: 4);
-        final community =
-            Community.create(
-              name: 'Test',
-              relayUrl: 'https://test.example.com',
-            ).copyWith(
-              pushNotificationsEnabled: true,
-              pushSubscriptionState: subscriptionState,
-            );
-        await communityStorage.save(community);
-        container = createContainer();
-        await container.read(communityListProvider.future);
-        final notifier = container.read(communityListProvider.notifier);
-
-        expect(await notifier.reservePushLeaseGeneration(community.id), 5);
-        expect(await notifier.reservePushLeaseGeneration(community.id), 6);
-        final stored = (await communityStorage.loadAll()).single;
-        expect(stored.pushSubscriptionState.acceptedGeneration, 4);
-        expect(stored.pushSubscriptionState.generationCursor, 6);
-      },
-    );
-
-    test('older lease success cannot regress accepted generation', () async {
-      final subscription = BuzzPushSubscription(
-        filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-        notificationClass: 'default',
-      );
-      final community =
-          Community.create(
-            name: 'Test',
-            relayUrl: 'https://test.example.com',
-          ).copyWith(
-            pushNotificationsEnabled: true,
-            pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-              desired: [subscription],
-            ).withAccepted(subscriptions: [subscription], generation: 6),
-          );
-      await communityStorage.save(community);
-      container = createContainer();
-      await container.read(communityListProvider.future);
-      final notifier = container.read(communityListProvider.notifier);
-
-      expect(
-        await notifier.markPushLeaseAccepted(
-          community.id,
-          subscriptions: const [],
-          generation: 5,
-        ),
-        isFalse,
-      );
-
-      final stored = (await communityStorage.loadAll()).single;
-      expect(stored.pushSubscriptionState.acceptedGeneration, 6);
-      expect(
-        stored.pushSubscriptionState.accepted!.single.toJson(),
-        subscription.toJson(),
-      );
-    });
-
-    test('lease success cannot accept stale desired subscriptions', () async {
-      final original = BuzzPushSubscription(
-        filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-        notificationClass: 'default',
-      );
-      final replacement = BuzzPushSubscription(
-        filter: BuzzPushFilter(kinds: const [9], pTags: ['b' * 64]),
-        notificationClass: 'default',
-      );
-      final community =
-          Community.create(
-            name: 'Test',
-            relayUrl: 'https://test.example.com',
-          ).copyWith(
-            pushNotificationsEnabled: true,
-            pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-              desired: [original],
-            ),
-          );
-      await communityStorage.save(community);
-      container = createContainer();
-      await container.read(communityListProvider.future);
-      final notifier = container.read(communityListProvider.notifier);
-
-      final generation = await notifier.reservePushLeaseGeneration(
-        community.id,
-      );
-      await notifier.updateDesiredPushSubscriptions(community.id, [
-        replacement,
-      ]);
-
-      expect(
-        await notifier.markPushLeaseAccepted(
-          community.id,
-          subscriptions: [original],
-          generation: generation,
-        ),
-        isFalse,
-      );
-
-      final stored = (await communityStorage.loadAll()).single;
-      expect(stored.pushSubscriptionState.accepted, isNull);
-      expect(
-        stored.pushSubscriptionState.desired.single.toJson(),
-        replacement.toJson(),
-      );
-    });
-
-    test('opt-out tombstones an in-flight first publication', () async {
-      final subscription = BuzzPushSubscription(
-        filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-        notificationClass: 'default',
-      );
-      final community =
-          Community.create(
-            name: 'Test',
-            relayUrl: 'https://test.example.com',
-          ).copyWith(
-            pushNotificationsEnabled: true,
-            pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-              desired: [subscription],
-            ),
-          );
-      await communityStorage.save(community);
-      container = createContainer();
-      await container.read(communityListProvider.future);
-      final notifier = container.read(communityListProvider.notifier);
-
-      expect(await notifier.reservePushLeaseGeneration(community.id), 1);
-      await notifier.setPushNotificationsEnabled(community.id, false);
-      await notifier.markPushLeaseAccepted(
-        community.id,
-        subscriptions: [subscription],
-        generation: 1,
-      );
-
-      final stored = (await communityStorage.loadAll()).single;
-      expect(stored.pushNotificationsEnabled, isFalse);
-      expect(stored.pushSubscriptionState.acceptedGeneration, 2);
-      expect(stored.pushSubscriptionState.generationCursor, 2);
-      expect(stored.pushSubscriptionState.pendingTombstoneGeneration, isNull);
-      expect(deactivationGenerations, [2]);
-    });
-
-    test('opt-out persists first and publishes a higher tombstone', () async {
-      final subscription = BuzzPushSubscription(
-        filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-        notificationClass: 'default',
-      );
-      final community =
-          Community.create(
-            name: 'Test',
-            relayUrl: 'https://test.example.com',
-          ).copyWith(
-            pushNotificationsEnabled: true,
-            pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-              desired: [subscription],
-            ).withAccepted(subscriptions: [subscription], generation: 7),
-          );
-      await communityStorage.save(community);
-      container = createContainer();
-      await container.read(communityListProvider.future);
-      final notifier = container.read(communityListProvider.notifier);
-
-      await notifier.setPushNotificationsEnabled(community.id, false);
-
-      final stored = (await communityStorage.loadAll()).single;
-      expect(stored.pushNotificationsEnabled, isFalse);
-      expect(stored.pushSubscriptionState.generationCursor, 8);
-      expect(stored.pushSubscriptionState.acceptedGeneration, 8);
-      expect(stored.pushSubscriptionState.pendingTombstoneGeneration, isNull);
-      expect(deactivatedCommunityIds, [community.id]);
-      expect(deactivationGenerations, [8]);
-
-      container.dispose();
-      container = createContainer();
-      expect(
-        (await container.read(
-          communityListProvider.future,
-        )).single.pushNotificationsEnabled,
-        isFalse,
-      );
-    });
-
-    test('turning Android push back on restarts its shown-message record '
-        'before the switch is saved', () async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      final directory = Directory.systemTemp.createTempSync('shown-');
-      addTearDown(() => directory.deleteSync(recursive: true));
-      final store = DirectoryShownMessageStore(directory);
-      final community = Community.create(
-        name: 'Test',
-        relayUrl: 'https://test.example.com',
-      ).copyWith(pushNotificationsEnabled: true);
-      await communityStorage.save(community);
-      // Enrolled long ago, on a whole second as the record keeps it, and no
-      // message shown since.
-      final enrolled = DateTime.fromMillisecondsSinceEpoch(
-        DateTime.now().millisecondsSinceEpoch ~/ 1000 * 1000 - 3 * 86400000,
-        isUtc: true,
-      );
-      await store.recordBaseline(community.id, enrolled);
-      final savedWhenOpened = <bool>[];
-      container = createContainer(
-        overrides: [
-          shownMessageStoreOpenerProvider.overrideWithValue(() async {
-            savedWhenOpened.add(
-              (await communityStorage.loadAll())
-                  .single
-                  .pushNotificationsEnabled,
-            );
-            return store;
-          }),
-        ],
-      );
-      await container.read(communityListProvider.future);
-      final notifier = container.read(communityListProvider.notifier);
-
-      await notifier.setPushNotificationsEnabled(community.id, false);
-      expect((await store.newestShown(community.id))?.at, enrolled);
-      final turnedOn = DateTime.now().toUtc().subtract(
-        const Duration(seconds: 1),
-      );
-      await notifier.setPushNotificationsEnabled(community.id, true);
-
-      expect(savedWhenOpened, [false]);
-      final newest = (await store.newestShown(community.id))!;
-      expect(newest.at.isBefore(turnedOn), isFalse);
-      expect(newest.baseline, isTrue);
-      expect(
-        (await communityStorage.loadAll()).single.pushNotificationsEnabled,
-        isTrue,
-      );
-    });
-
-    test(
-      'a refused opt-out restores push, and Retry after restart uses a newer generation',
-      () async {
-        var failTombstone = true;
-        deactivator = (community, {generation, deadline}) async {
-          deactivatedCommunityIds.add(community.id);
-          deactivationGenerations.add(generation);
-          if (failTombstone) {
-            throw StateError('injected tombstone failure');
-          }
-        };
-        final subscription = BuzzPushSubscription(
-          filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-          notificationClass: 'default',
-        );
-        final community =
-            Community.create(
-              name: 'Test',
-              relayUrl: 'https://test.example.com',
-            ).copyWith(
-              pushNotificationsEnabled: true,
-              pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-                desired: [subscription],
-              ).withAccepted(subscriptions: [subscription], generation: 7),
-            );
-        await communityStorage.save(community);
-        container = createContainer();
-        await container.read(communityListProvider.future);
-
-        await container
-            .read(communityListProvider.notifier)
-            .setPushNotificationsEnabled(community.id, false);
-
-        // The relay never stored it, so the confirmed lease is restored and
-        // the spent generation stays burned.
-        var stored = (await communityStorage.loadAll()).single;
-        expect(stored.pushNotificationsEnabled, isTrue);
-        expect(stored.pushSubscriptionState.acceptedGeneration, 7);
-        expect(stored.pushSubscriptionState.generationCursor, 8);
-        expect(stored.pushSubscriptionState.pendingTombstoneGeneration, isNull);
-        expect(deactivationGenerations, [8]);
-
-        container.dispose();
-        failTombstone = false;
-        container = createContainer();
-        await container.read(communityListProvider.future);
-        await container
-            .read(communityListProvider.notifier)
-            .retryPushOptOut(community.id);
-
-        stored = (await communityStorage.loadAll()).single;
-        expect(stored.pushNotificationsEnabled, isFalse);
-        expect(stored.pushSubscriptionState.acceptedGeneration, 9);
-        expect(stored.pushSubscriptionState.generationCursor, 9);
-        expect(stored.pushSubscriptionState.pendingTombstoneGeneration, isNull);
-        expect(deactivationGenerations, [8, 9]);
-      },
-    );
-
-    test(
-      'a refused opt-out with no confirmed lease stays off and guarded',
-      () async {
-        Object failure = StateError('injected refusal');
-        deactivator = (community, {generation, deadline}) async {
-          deactivationGenerations.add(generation);
-          throw failure;
-        };
-        final subscription = BuzzPushSubscription(
-          filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-          notificationClass: 'default',
-        );
-        // Turned back on after an earlier opt-out, but the relay never
-        // confirmed the new lease: the confirmed setting is off.
-        final community =
-            Community.create(
-              name: 'Test',
-              relayUrl: 'https://test.example.com',
-            ).copyWith(
-              pushNotificationsEnabled: true,
-              pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-                desired: [subscription],
-                generationCursor: 8,
-              ),
-            );
-        await communityStorage.save(community);
-        final leaseRead = Completer<BuzzPushLeaseState?>();
-        container = createContainer(
-          overrides: [
-            communityPushLeaseReaderProvider.overrideWithValue(
-              (_) => leaseRead.future,
-            ),
-          ],
-        );
-        await container.read(communityListProvider.future);
-
-        await container
-            .read(communityListProvider.notifier)
-            .setPushNotificationsEnabled(community.id, false);
-
-        final stored = (await communityStorage.loadAll()).single;
-        expect(stored.pushNotificationsEnabled, isFalse);
-        expect(stored.pushSubscriptionState.pendingTombstoneGeneration, 9);
-        expect(deactivationGenerations, [9]);
-        expect(
-          container.read(pushOptOutStatusProvider)[community.id],
-          PushOptOutStatus.failed,
-        );
-
-        // A lease read starts, then a Retry publishes generation 10 and its
-        // answer is lost. The read predates that tombstone, so its answer
-        // (still active) can't settle it: push stays off and guarded.
-        final notifier = container.read(communityListProvider.notifier);
-        final reconcile = notifier.reconcilePushOptOut(community.id);
-        failure = SignedEventUnacknowledged(TimeoutException('no OK'));
-        await notifier.retryPushOptOut(community.id);
-        leaseRead.complete((active: true, generation: 8));
-        await reconcile;
-        final retried = (await communityStorage.loadAll()).single;
-        expect(retried.pushNotificationsEnabled, isFalse);
-        expect(retried.pushSubscriptionState.pendingTombstoneGeneration, 10);
-        expect(deactivationGenerations, [9, 10]);
-        expect(
-          container.read(pushOptOutStatusProvider)[community.id],
-          PushOptOutStatus.failed,
-        );
-      },
-    );
-
-    test(
-      'a Retry that fails before sending keeps an opt-out whose OK was lost',
-      () async {
-        Object failure = SignedEventUnacknowledged(TimeoutException('no OK'));
-        deactivator = (community, {generation, deadline}) async {
-          deactivationGenerations.add(generation);
-          throw failure;
-        };
-        final subscription = BuzzPushSubscription(
-          filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-          notificationClass: 'default',
-        );
-        final community =
-            Community.create(
-              name: 'Test',
-              relayUrl: 'https://test.example.com',
-            ).copyWith(
-              pushNotificationsEnabled: true,
-              pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-                desired: [subscription],
-              ).withAccepted(subscriptions: [subscription], generation: 7),
-            );
-        await communityStorage.save(community);
-        container = createContainer();
-        await container.read(communityListProvider.future);
-        final notifier = container.read(communityListProvider.notifier);
-
-        // The relay may hold generation 8: its OK never came back.
-        await notifier.setPushNotificationsEnabled(community.id, false);
-        expect(
-          (await communityStorage.loadAll())
-              .single
-              .pushSubscriptionState
-              .pendingTombstoneGeneration,
-          8,
-        );
-
-        // Still offline, the Retry fails before sending anything. Push must
-        // stay off: turning it back on would let the next sync publish an
-        // active lease over the opt-out the relay may already hold.
-        failure = StateError('offline');
-        await notifier.retryPushOptOut(community.id);
-
-        final stored = (await communityStorage.loadAll()).single;
-        expect(stored.pushNotificationsEnabled, isFalse);
-        expect(stored.pushSubscriptionState.pendingTombstoneGeneration, 9);
-        expect(deactivationGenerations, [8, 9]);
-        expect(
-          container.read(pushOptOutStatusProvider)[community.id],
-          PushOptOutStatus.failed,
-        );
-      },
-    );
-
-    test(
-      'a failed save after the relay accepts an opt-out keeps it pending',
-      () async {
-        final storage = _FailingSaveStorage(fakeSecure);
-        communityStorage = storage;
-        deactivator = (community, {generation, deadline}) async {
-          deactivationGenerations.add(generation);
-          // The relay answered OK; recording that locally is what fails.
-          storage.failNextSave = true;
-        };
-        final subscription = BuzzPushSubscription(
-          filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-          notificationClass: 'default',
-        );
-        final community =
-            Community.create(
-              name: 'Test',
-              relayUrl: 'https://test.example.com',
-            ).copyWith(
-              pushNotificationsEnabled: true,
-              pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-                desired: [subscription],
-              ).withAccepted(subscriptions: [subscription], generation: 7),
-            );
-        await communityStorage.save(community);
-        container = createContainer();
-        await container.read(communityListProvider.future);
-
-        await container
-            .read(communityListProvider.notifier)
-            .setPushNotificationsEnabled(community.id, false);
-
-        final stored = (await communityStorage.loadAll()).single;
-        expect(stored.pushNotificationsEnabled, isFalse);
-        expect(stored.pushSubscriptionState.pendingTombstoneGeneration, 8);
-        expect(stored.pushSubscriptionState.acceptedGeneration, 7);
-        expect(deactivationGenerations, [8]);
-        expect(
-          container.read(pushOptOutStatusProvider)[community.id],
-          PushOptOutStatus.failed,
-        );
-      },
-    );
-
-    test(
-      'opt-out after a gateway change still tombstones with the saved lease id',
-      () async {
-        // The test binding answers every HttpClient request with a 400, but
-        // this test runs a real local relay.
-        final overrides = HttpOverrides.current;
-        HttpOverrides.global = null;
-        addTearDown(() => HttpOverrides.global = overrides);
-        debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        addTearDown(() => server.close(force: true));
-        final origin = 'ws://127.0.0.1:${server.port}';
-        final tombstones = <Map<String, dynamic>>[];
-        server.listen((request) async {
-          if (WebSocketTransformer.isUpgradeRequest(request)) {
-            final socket = await WebSocketTransformer.upgrade(request);
-            socket.add(jsonEncode(['AUTH', 'challenge']));
-            socket.listen((message) {
-              final frame = jsonDecode(message as String) as List<dynamic>;
-              final event = frame[1] as Map<String, dynamic>;
-              if (frame.first == 'EVENT') tombstones.add(event);
-              socket.add(jsonEncode(['OK', event['id'], true, '']));
-            });
-            return;
-          }
-          request.response
-            ..headers.contentType = ContentType('application', 'nostr+json')
-            ..write(jsonEncode(_descriptorJson(origin)))
-            ..close();
-        });
-
-        // The phone enrolled with one gateway, then the app was built for
-        // another: that gateway's state reads empty, so no grant names the
-        // relay, but the community remembers its lease's installation id.
-        final store = _MemoryStore();
-        final keystore = FakeAndroidKeystore();
-        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        final oldAuthority = AndroidPushAuthority(
-          keystore: keystore,
-          gateway: fakeGatewayClient(FakePushGateway(nowSeconds: () => now)),
-          store: store,
-          sleep: (_) async {},
-        );
-        await oldAuthority.enroll(
-          relayOrigin: origin,
-          relayPubkey: '2' * 64,
-          endpoint: 'token-1',
-          stillWanted: () => true,
-          desiredRelays: () => {origin},
-        );
-        debugAndroidPushAuthority = AndroidPushAuthority(
-          keystore: keystore,
-          gateway: fakeGatewayClient(
-            FakePushGateway(nowSeconds: () => now),
-            baseUrl: 'https://other-push.example',
-          ),
-          store: store,
-          sleep: (_) async {},
-        );
-        addTearDown(() => debugAndroidPushAuthority = null);
-        expect(await readBuzzPushEndpointGrants(), isEmpty);
-
-        final keys = nostr.Keys.generate();
-        final subscription = BuzzPushSubscription(
-          filter: BuzzPushFilter(kinds: const [9], pTags: ['a' * 64]),
-          notificationClass: 'default',
-        );
-        final community =
-            Community.create(
-              name: 'Test',
-              relayUrl: 'http://127.0.0.1:${server.port}',
-              nsec: keys.nsec,
-            ).copyWith(
-              pushNotificationsEnabled: true,
-              pushLeaseInstallationId: 'd' * 32,
-              pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-                desired: [subscription],
-              ).withAccepted(subscriptions: [subscription], generation: 7),
-            );
-        // The real deactivator, unlike the injected one createContainer uses.
-        await communityStorage.save(community);
-        container = ProviderContainer(
-          overrides: [
-            communityStorageProvider.overrideWithValue(communityStorage),
-            communitySnapshotWriterProvider.overrideWithValue(
-              (communities) async {},
-            ),
-            communityPushLeaseRevocationEnqueuerProvider.overrideWithValue(
-              (community) async => true,
-            ),
-            communityPushLeaseRevocationTriggerProvider.overrideWithValue(
-              () async {},
-            ),
-          ],
-        );
-        await container.read(communityListProvider.future);
-        final notifier = container.read(communityListProvider.notifier);
-
-        await notifier.setPushNotificationsEnabled(community.id, false);
-
-        final stored = (await communityStorage.loadAll()).single;
-        expect(stored.pushSubscriptionState.pendingTombstoneGeneration, isNull);
-        final tombstone = tombstones.single;
-        expect(
-          (tombstone['tags'] as List).any(
-            (tag) => (tag as List).contains('d' * 32),
-          ),
-          isTrue,
-        );
-      },
-    );
+    registerPushCases();
 
     test('removeCommunity removes from list', () async {
       final ws = Community.create(
@@ -920,6 +459,31 @@ void main() {
         await cache.write(oldToken, snapshot);
         await cache.write(restoredToken, snapshot);
         await prefs.setString('unrelated', 'keep');
+        // Saved relay unreads, under the provider's https form of the relay.
+        final oldActivity = activityStorageKey(
+          oldKeys.public,
+          RelayConfig(baseUrl: community.relayUrl).baseUrl,
+        );
+        final orphanActivity = activityStorageKey(
+          'restored',
+          'https://orphan.example',
+        );
+        Future<File> seedActivity(String key) async {
+          final file = activityStorageFile(mediaRoot, key);
+          await file.parent.create(recursive: true);
+          await file.writeAsString('{}');
+          return file;
+        }
+
+        Future<bool> eventuallyFileExists(File file) async {
+          for (var i = 0; i < 100 && await file.exists(); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return file.exists();
+        }
+
+        final oldActivityFile = await seedActivity(oldActivity);
+        final orphanActivityFile = await seedActivity(orphanActivity);
         final oldMedia = await seedMedia(
           MediaDiskCache.directoryFor(mediaRoot, community.id, oldKeys.public),
         );
@@ -940,6 +504,8 @@ void main() {
         expect(cache.read(oldKeys.public, community.relayUrl), isNotNull);
         expect(cache.read('restored', 'https://orphan.example'), isNull);
         expect(await cache.write(restoredToken, snapshot), isFalse);
+        expect(await eventuallyFileExists(orphanActivityFile), isFalse);
+        expect(await oldActivityFile.exists(), isTrue);
         expect(await eventuallyExists(orphanMedia), isFalse);
         expect(await oldMedia.exists(), isTrue);
         expect(await oldAvatars.exists(), isTrue);
@@ -955,6 +521,7 @@ void main() {
         expect(await eventuallyExists(oldMedia), isFalse);
         expect(await eventuallyExists(oldAvatars), isFalse);
         expect(await eventuallyExists(oldDirectory), isFalse);
+        expect(await eventuallyFileExists(oldActivityFile), isFalse);
         expect(
           await eventuallyExists(
             MediaDiskCache.communityDirectory(mediaRoot, community.id),
@@ -973,6 +540,56 @@ void main() {
         );
         await container.read(communityListProvider.future);
         expect(prefs.getKeys(), {'unrelated'});
+      },
+    );
+
+    test(
+      'removal does not wait for the caches root to drop saved relay unreads',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final mediaRoot = await Directory.systemTemp.createTemp('media_root');
+        addTearDown(() => mediaRoot.delete(recursive: true));
+        final keys = nostr.Keys.generate();
+        final community = Community.create(
+          name: 'Stored',
+          relayUrl: 'wss://cached.example.com:443',
+          nsec: keys.nsec,
+        );
+        await communityStorage.save(community);
+        await communityStorage.saveActiveId(community.id);
+        final activityFile = activityStorageFile(
+          mediaRoot,
+          activityStorageKey(
+            keys.public,
+            RelayConfig(baseUrl: community.relayUrl).baseUrl,
+          ),
+        );
+        await activityFile.parent.create(recursive: true);
+        await activityFile.writeAsString('{}');
+        // The caches root resolves only after the removal, as when the
+        // platform's path lookup is slow at sign-out.
+        final root = Completer<Directory?>();
+        container = createContainer(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            mediaCacheRootProvider.overrideWith((ref) => root.future),
+          ],
+        );
+        await container.read(communityListProvider.future);
+
+        await container
+            .read(communityListProvider.notifier)
+            .removeCommunity(community.id)
+            .timeout(const Duration(seconds: 5));
+        expect(await communityStorage.loadAll(), isEmpty);
+        expect(await activityFile.exists(), isTrue);
+
+        root.complete(mediaRoot);
+        for (var i = 0; i < 100 && await activityFile.exists(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(await activityFile.exists(), isFalse);
       },
     );
 
@@ -1297,149 +914,7 @@ void main() {
       final activeId = await communityStorage.loadActiveId();
       expect(activeId, ws2.id);
     });
-  });
-
-  test('switching and removing name the new member at once', () async {
-    final reporter = _MemberRecorder();
-    final one = nostr.Keys.generate();
-    final two = nostr.Keys.generate();
-    final ws1 = Community.create(
-      name: 'One',
-      relayUrl: 'https://one.example.com',
-      nsec: one.nsec,
-    );
-    final ws2 = Community.create(
-      name: 'Two',
-      relayUrl: 'https://two.example.com',
-      nsec: two.nsec,
-    );
-    await communityStorage.save(ws1);
-    await communityStorage.save(ws2);
-    container = createContainer(
-      overrides: [diagnosticReporterProvider.overrideWithValue(reporter)],
-    );
-    await container.read(communityListProvider.future);
-    final notifier = container.read(communityListProvider.notifier);
-
-    await notifier.switchCommunity(ws1.id);
-    expect(reporter.member, one.public);
-    await notifier.switchCommunity(ws2.id);
-    expect(reporter.member, two.public);
-    await notifier.removeCommunity(ws2.id);
-    expect(reporter.member, one.public);
-    await notifier.removeCommunity(ws1.id);
-    expect(reporter.member, isNull);
-  });
-
-  test('switching names the member from storage, not a stale list', () async {
-    final reporter = _MemberRecorder();
-    container = createContainer(
-      overrides: [diagnosticReporterProvider.overrideWithValue(reporter)],
-    );
-    await container.read(communityListProvider.future);
-    final keys = nostr.Keys.generate();
-    final saved = Community.create(
-      name: 'Saved',
-      relayUrl: 'https://saved.example.com',
-      nsec: keys.nsec,
-    );
-    // Saved, but not yet in the provider's list, as while it reloads after
-    // sign-in.
-    await communityStorage.save(saved);
-
-    await container
-        .read(communityListProvider.notifier)
-        .switchCommunity(saved.id);
-
-    expect(reporter.member, keys.public);
-  });
-
-  test('a switch whose read fails changes nothing and can retry', () async {
-    final storage = _FailingLoadStorage(fakeSecure);
-    communityStorage = storage;
-    final a = Community.create(
-      name: 'A',
-      relayUrl: 'https://a.example.com',
-      nsec: nostr.Keys.generate().nsec,
-    );
-    final b = Community.create(
-      name: 'B',
-      relayUrl: 'https://b.example.com',
-      nsec: nostr.Keys.generate().nsec,
-    );
-    await communityStorage.save(a);
-    await communityStorage.save(b);
-    container = createContainer();
-    final notifier = container.read(communityListProvider.notifier);
-    await container.read(communityListProvider.future);
-    await notifier.switchCommunity(a.id);
-
-    storage.failNextLoad = true;
-    await expectLater(notifier.switchCommunity(b.id), throwsStateError);
-    expect(await storage.loadActiveId(), a.id);
-
-    await notifier.switchCommunity(b.id);
-    expect(await storage.loadActiveId(), b.id);
-    expect((await container.read(activeCommunityProvider.future))?.id, b.id);
-  });
-
-  group('activeCommunityProvider', () {
-    test('returns null when no communities', () async {
-      container = createContainer();
-      final active = await container.read(activeCommunityProvider.future);
-      expect(active, isNull);
-    });
-
-    test('returns community matching active ID', () async {
-      final ws = Community.create(
-        name: 'Test',
-        relayUrl: 'https://test.example.com',
-      );
-      await communityStorage.save(ws);
-      container = createContainer();
-      await container.read(communityListProvider.future);
-      final notifier = container.read(communityListProvider.notifier);
-      await notifier.switchCommunity(ws.id);
-
-      final active = await container.read(activeCommunityProvider.future);
-      expect(active, isNotNull);
-      expect(active!.id, ws.id);
-      expect(active.name, 'Test');
-    });
-
-    test('falls back without persisting when active ID is missing', () async {
-      final community = Community.create(
-        name: 'Fallback',
-        relayUrl: 'https://test.example.com',
-      );
-      await communityStorage.save(community);
-      container = createContainer();
-
-      final active = await container.read(activeCommunityProvider.future);
-      expect(active?.id, community.id);
-      expect(await communityStorage.loadActiveId(), isNull);
-    });
-
-    test('falls back to first community if active ID is invalid', () async {
-      final ws = Community.create(
-        name: 'Fallback',
-        relayUrl: 'https://test.example.com',
-      );
-      await communityStorage.save(ws);
-      container = createContainer();
-      await container.read(communityListProvider.future);
-
-      // Set an invalid active ID.
-      await communityStorage.saveActiveId('nonexistent-id');
-
-      // Re-read — should fall back.
-      container.invalidate(activeCommunityProvider);
-      final active = await container.read(activeCommunityProvider.future);
-      expect(active, isNotNull);
-      expect(active!.id, ws.id);
-      expect(await communityStorage.loadActiveId(), 'nonexistent-id');
-    });
-  });
+  }
 }
 
 class _SnapshotStore extends InMemorySharedPreferencesStore {
@@ -1506,63 +981,5 @@ class _FailingLoadStorage extends CommunityStorage {
       throw StateError('keychain read failed');
     }
     return super.loadAll();
-  }
-}
-
-class _MemoryStore implements AndroidPushStateStore {
-  String? value;
-
-  @override
-  Future<String?> read() async => value;
-
-  @override
-  Future<void> write(String? next) async => value = next;
-}
-
-Map<String, dynamic> _descriptorJson(String origin) => {
-  'supported_extensions': ['nip-er', 'buzz-push-v1'],
-  'push': {
-    'origin': origin,
-    'keys': [
-      {
-        'id': 'relay-v1',
-        'pubkey': nostr.Keys('2' * 64).public,
-        'current': true,
-      },
-    ],
-    'push_kinds': [9, 40002, 45001, 45003],
-    'h_grammar': 'uuid-lowercase',
-    'class_support': {
-      'apns': ['default'],
-    },
-    'limitation': {
-      'max_lease_ttl': 2592000,
-      'max_leases_per_pubkey': 16,
-      'max_subscriptions_per_lease': 16,
-      'max_kinds': 16,
-      'max_authors': 20,
-      'max_h': 50,
-      'max_tag_values': 20,
-      'max_ignore': 8,
-      'max_content_len': 65536,
-      'max_plaintext_len': 32768,
-      'max_endpoint_len': 4096,
-      'max_string_len': 512,
-    },
-  },
-};
-
-class _FailingSaveStorage extends CommunityStorage {
-  _FailingSaveStorage(FlutterSecureStorage secure) : super(secure: secure);
-
-  bool failNextSave = false;
-
-  @override
-  Future<void> save(Community community) {
-    if (failNextSave) {
-      failNextSave = false;
-      throw StateError('keychain write failed');
-    }
-    return super.save(community);
   }
 }

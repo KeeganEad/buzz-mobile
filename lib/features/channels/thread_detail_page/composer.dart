@@ -11,6 +11,7 @@ class _ThreadComposer extends ConsumerWidget {
     required this.onFocusRestorerChanged,
     required this.onFocusRequested,
     required this.prefillScopeMessages,
+    required this.prefillWholeLevel,
   });
 
   final String channelId;
@@ -22,6 +23,10 @@ class _ThreadComposer extends ConsumerWidget {
   final ValueChanged<VoidCallback> onFocusRestorerChanged;
   final VoidCallback onFocusRequested;
   final List<TimelineMessage> prefillScopeMessages;
+
+  /// Whether [prefillScopeMessages] are this level's whole: the complete relay
+  /// scan has landed, not a saved preview.
+  final bool prefillWholeLevel;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -49,22 +54,33 @@ class _ThreadComposer extends ConsumerWidget {
           prefillScopeMessages: channel?.isDm ?? true
               ? null
               : prefillScopeMessages,
+          prefillWholeLevel: prefillWholeLevel,
           onFocusRequested: onFocusRequested,
           onQueueText: enabled
-              ? (id, text, content, recipients, tags, {possiblySent}) =>
-                    queueText(
-                      scope: scope,
-                      id: id,
-                      channelId: channelId,
-                      channel: channel,
-                      text: text,
-                      content: content,
-                      recipients: recipients,
-                      tags: tags,
-                      parentId: head.id,
-                      rootId: effectiveRootId,
-                      possiblySent: possiblySent,
-                    )
+              ? (
+                  id,
+                  text,
+                  content,
+                  recipients,
+                  tags, {
+                  possiblySent,
+                  failed = false,
+                  dmPartners,
+                }) => queueText(
+                  scope: scope,
+                  id: id,
+                  channelId: channelId,
+                  channel: channel,
+                  text: text,
+                  content: content,
+                  recipients: recipients,
+                  tags: tags,
+                  parentId: head.id,
+                  rootId: effectiveRootId,
+                  possiblySent: possiblySent,
+                  failed: failed,
+                  sentDmPartners: dmPartners,
+                )
               : null,
           onSend: (content, mentionPubkeys, {mediaTags = const []}) =>
               sender.call(

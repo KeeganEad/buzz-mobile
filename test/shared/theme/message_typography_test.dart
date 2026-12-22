@@ -66,13 +66,13 @@ void main() {
     );
   });
 
-  test('activity typography matches the conversation row scale', () {
+  test('Inbox uses medium Inter names with compact timestamps', () {
     expectStyle(
       activityUsernameTextStyle,
-      fontSize: 15,
-      fontWeight: FontWeight.w600,
-      lineHeight: 17,
-      letterSpacing: 0,
+      fontSize: 16,
+      fontWeight: FontWeight.w500,
+      lineHeight: 21,
+      letterSpacing: -0.45,
     );
     expectStyle(
       activityTimestampTextStyle,
@@ -123,7 +123,7 @@ void main() {
 
   test('message and activity avatars use their surface sizes', () {
     expect(messageAvatarSize, 36);
-    expect(activityAvatarSize, 42);
+    expect(activityAvatarSize, 48);
     expect(compactMessageAvatarSize, 42);
     expect(messageAvatarContentGap, Grid.twelve);
   });

@@ -58,7 +58,7 @@ class MessagesSectionOptions extends InheritedWidget {
     final hasStrip =
         DuoToolbarScope.maybeStripOf(context) != null ||
         FoldGeometry.of(context).strip != null;
-    return !hasStrip && isCompactDuoWindow(context) ? Grid.gutter : Grid.xs;
+    return hasStrip || isCompactDuoWindow(context) ? Grid.gutter : Grid.xs;
   }
 
   static double leadingInset(BuildContext context) =>

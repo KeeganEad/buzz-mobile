@@ -7,6 +7,8 @@ private enum MediaSanitizationError: Error {
 }
 
 enum MediaSanitizer {
+  // The relay rejects images above 25 megapixels (buzz-media check_image_pixels).
+  private static let maxUploadPixels: CGFloat = 25_000_000
   private static let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
   private static let allowedPngAncillaryChunks: Set<String> = [
     "cHRM", "gAMA", "sBIT", "sRGB", "bKGD", "hIST", "tRNS", "sPLT", "acTL", "fcTL", "fdAT",
@@ -39,12 +41,20 @@ enum MediaSanitizer {
 
   private static func renderInSRGB(_ image: UIImage) -> UIImage? {
     guard image.size.width > 0, image.size.height > 0 else { return nil }
+    // Use oriented pixel dimensions, even for images with a non-unit UIKit scale.
+    var size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+    let pixels = size.width * size.height
+    if pixels > maxUploadPixels {
+      let scale = sqrt(maxUploadPixels / pixels)
+      size.width = max(1, floor(size.width * scale))
+      size.height = max(1, floor(size.height * scale))
+    }
     let format = UIGraphicsImageRendererFormat()
-    format.scale = image.scale
+    format.scale = 1
     format.opaque = false
     format.preferredRange = .standard
-    return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
-      image.draw(in: CGRect(origin: .zero, size: image.size))
+    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+      image.draw(in: CGRect(origin: .zero, size: size))
     }
   }
 
@@ -195,5 +205,20 @@ enum MediaSanitizer {
     }
     return UInt32(data[offset]) << 24 | UInt32(data[offset + 1]) << 16
       | UInt32(data[offset + 2]) << 8 | UInt32(data[offset + 3])
+  }
+}
+
+/// Runs image conversions one at a time off the main thread and delivers each
+/// result on main. One queue keeps two large decodes from overlapping when a
+/// cancelled upload is still converting as the next one starts.
+final class ImageConversionQueue {
+  static let label = "xyz.block.buzz.image-conversion"
+  private let queue = DispatchQueue(label: ImageConversionQueue.label, qos: .userInitiated)
+
+  func run<Value>(_ work: @escaping () -> Value, completion: @escaping (Value) -> Void) {
+    queue.async {
+      let value = work()
+      DispatchQueue.main.async { completion(value) }
+    }
   }
 }

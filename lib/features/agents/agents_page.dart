@@ -1,4 +1,5 @@
 import '../../shared/widgets/use_scroll_to_top_on.dart';
+import '../../shared/widgets/navigation_button_group.dart';
 import '../../shared/widgets/navigation_icon_button.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/android_page_header.dart';
@@ -317,16 +318,31 @@ class _AgentsNavigation extends HookConsumerWidget {
                       // workspace, not the window: the rail may take some.
                       final wide =
                           defaultTargetPlatform == TargetPlatform.iOS &&
-                          usesConversationPanes(context, strip: strip);
+                          usesConversationPanes(
+                            listContext,
+                            strip: strip,
+                            windowSize:
+                                View.of(listContext).physicalSize /
+                                View.of(listContext).devicePixelRatio,
+                          );
+                      final directoryAvatar = ref
+                          .read(ownedAgentDirectoryProvider)
+                          .asData
+                          ?.value
+                          .where((entry) => entry.pubkey == pubkey)
+                          .firstOrNull
+                          ?.avatarUrl;
                       Widget profile({
                         ValueChanged<Channel>? onOpenChannel,
                         EdgeInsets contentPadding = EdgeInsets.zero,
                       }) => UserProfileSheet(
                         onOpenChannel: onOpenChannel,
                         embedded: onOpenChannel != null,
+                        sheetControls: onOpenChannel == null,
                         contentPadding: contentPadding,
                         pubkey: pubkey,
                         agentPresentation: true,
+                        initialAvatarUrl: directoryAvatar,
                         agentSubtitleIcon:
                             controller.agents.any(
                               (agent) => agent['agent_pubkey'] == pubkey,
@@ -385,6 +401,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                       }
                       final channel = await showBuzzModalBottomSheet<Channel>(
                         context: listContext,
+                        useSafeArea: true,
                         // Over the tab bar and New too, which a tab tap
                         // would otherwise destroy the sheet under.
                         useRootNavigator: true,
@@ -392,6 +409,10 @@ class _AgentsNavigation extends HookConsumerWidget {
                         showDragHandle: false,
                         showCloseButton: false,
                         showRailCloseButton: true,
+                        detentCorners: true,
+                        backgroundColor: utilitySurfaceThemeData(
+                          Theme.of(listContext),
+                        ).scaffoldBackgroundColor,
                         padHorizontal: false,
                         padBottom: false,
                         // The artwork paints edge to edge; clip it to the
@@ -1069,19 +1090,25 @@ class AgentsPage extends HookConsumerWidget {
 }
 
 /// The tab header's Add agent control, matching the header's other buttons.
-class _AddAgentButton extends StatelessWidget {
+class _AddAgentButton extends StatelessWidget implements NavigationGroupable {
   const _AddAgentButton({required this.onPressed});
 
   /// Null while the account or another creation is busy.
   final VoidCallback? onPressed;
 
-  @override
-  Widget build(BuildContext context) => NavigationIconButton(
+  NavigationIconButton get _button => NavigationIconButton(
     icon: IosGlassNavigationIcon.plus,
     materialIcon: BuzzIcons.plus,
     semanticLabel: 'Add agent',
     onPressed: onPressed,
   );
+
+  // Joins Search beside it in one pill.
+  @override
+  NavigationGroupItem get groupItem => _button.groupItem;
+
+  @override
+  Widget build(BuildContext context) => _button;
 }
 
 /// Progress of opening a link's draft: waiting on gates, sign-in requested,

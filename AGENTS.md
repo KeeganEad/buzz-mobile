@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for agents working in this repository. Start with [README.md](README.md) for setup, [CONTRIBUTING.md](CONTRIBUTING.md) for workflow and [VISION_MOBILE.md](VISION_MOBILE.md) for intended behavior.
+Guidance for agents working in this repository. Start with [README.md](README.md) for setup, [CONTRIBUTING.md](CONTRIBUTING.md) for workflow, [VISION_MOBILE.md](VISION_MOBILE.md) for intended behavior and [REVIEWING.md](REVIEWING.md) for what review blocks on. Walk [Before opening a PR](#before-opening-a-pr) before every PR.
 
 ## Open-source boundary
 
@@ -12,7 +12,13 @@ The rule covers functionality, not only identifiers. Every feature here must be 
 
 Tests, fixtures, docs, and examples use example values (`example.org`, `example-org`, fictional names).
 
-The same goes for issues, PR text, commit messages and reviews: no quotes, links or attributions from internal discussions.
+These restrictions also apply to issues, PR text, commit messages and reviews. Keep quotes, attributions and links from internal discussions private except as described below.
+
+**Buzz citations.** As an exception to the rules above, public PR descriptions, GitHub comments and reviews, and checked-in documentation may cite Buzz messages, threads and artifacts using `buzz://` URLs containing only opaque IDs, such as channel UUIDs and event IDs. The citation may carry over when GitHub copies the PR description into a squash commit.
+
+If an artifact URL requires anything beyond opaque IDs, such as a project slug or community host, cite the Buzz message that shared it instead. Keep private content, internal hosts and access tokens out of citations. Show the full URL in inline code because GitHub strips `buzz://` destinations from Markdown links. Explain the relevant context for readers without access.
+
+The team discussed this exception in `buzz://message?channel=dcbc45d2-e9cc-45b3-940b-568dd06652ff&id=4ecc1e7d704937a87f45bc30935ba7a407f2ac16b2a73dc30db06dbf48fdb8a9`.
 
 Reviewers treat a violation as a blocking finding.
 
@@ -27,7 +33,7 @@ This repository (`block/buzz-mobile`) holds the Buzz iOS and Android app. Buzz's
 | [block/buzz-mobile](https://github.com/block/buzz-mobile) | iOS and Android app |
 | [block/buzz-plugins](https://github.com/block/buzz-plugins) | Directory of publicly installable Buzz plugins |
 
-Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. File issues in the repo that holds the code; mobile issues go to [block/buzz issues](https://github.com/block/buzz/issues), since this repo doesn't take issues yet.
+Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. Every NIP spec lives in block/buzz `docs/nips/`, and its formal models in `docs/formal/nip-<name>/`; never in block/buzz-app or block/buzz-mobile. File issues in the repo that holds the code; mobile issues go to [block/buzz issues](https://github.com/block/buzz/issues), since this repo doesn't take issues yet.
 
 ## Mobile app
 
@@ -148,6 +154,81 @@ maintain, so each one must protect a distinct user outcome or invariant.
   invariants.
 - **Prove it can fail.** Break the production code a test guards once and
   confirm the test fails. A test that only exercises a fake protects nothing.
+
+### Before opening a PR
+
+These are the problems review most often sends back. For each one your change
+touches, say in the PR description how the change meets it.
+
+- **Kept behavior.** Before you restyle, move or replace a screen, list every
+  control, gesture, screen-reader action, haptic and keyboard path it has on
+  `main`. Each still works afterwards, or is listed under "Removed or changed
+  on purpose" in the PR description. Check compact iPhone in portrait and
+  landscape, iPad split view, Duo folded and unfolded, and Android with
+  three-button navigation. Present native sheets and players as sheets or
+  `.overFullScreen`, never `.fullScreen`, which detaches the Flutter view and
+  pauses the app.
+- **User work.** Clear a draft, attachment or recording only once its send
+  has succeeded, it is saved in the outbox, or it shows as a pending row that
+  restores it if the send fails. Popping or replacing a page, switching tab,
+  community or identity, and covering the composer keep unsaved work, unless
+  the flow's spec says otherwise (a covered voice recording is cancelled; a
+  notification reply that may have sent keeps no draft). Make that a journey
+  step: stage the work, take the path, assert the outcome.
+- **Frames.** Nothing you add rebuilds a page, a list, or a hidden or covered
+  tab when what it shows hasn't changed, including on keyboard frames,
+  animation frames, resume and incoming events. Decoding, crypto, parsing,
+  ranking, big sorts and store writes run off the UI isolate. Say what bounds
+  each new loop, regex, sort and store write at its worst case (thousands of
+  members, a long catch-up). The
+  [Live-Path Performance Rules](#live-path-performance-rules) cover the live
+  message paths.
+- **Network.** For each new request, the description says what triggers it
+  (render, scroll, reconnect, resume, send) and how many fire per client.
+  Keep optional lookups and background work off the critical path of send,
+  open and save, and bound background work. Retries back off. One that can't
+  succeed (rejected, unauthorized, not found) stops in a visible failed
+  state; connection and queued-send retries continue until the network
+  returns. Superseded searches abort. Downloads and decodes have a size
+  bound. Two URLs for the same file share one cache entry, but never across
+  communities or accounts.
+- **Failure paths.** For each saved, synced or retried state, walk these
+  cases: retry after partial success, app killed mid-write, disk full,
+  reconnect, and community or identity switch while work is in flight. A
+  failed or partial load shows as failed, never as empty or "all caught up",
+  and content already loaded stays visible. Cache a transient failure no
+  longer than its retry. Handle the exact error: "expired" and "missing" are
+  different outcomes. One unreadable record or relay leaves unrelated actions
+  working.
+- **Synced records and older builds.** A saved or synced choice wins over a
+  new default. Update synced records read-modify-write, keeping fields you
+  don't recognize. Drafts, the outbox, settings and synced records load data
+  written by older builds, and their new fields are optional. Don't write
+  migrations for the derived message cache: rebuild it when a change makes
+  its format incompatible. The description says how the change behaves
+  against older relays and app versions still in use.
+- **Every entry point.** A flow reached from cold launch, a notification
+  action, Siri or Shortcuts, a widget, a deep link, the share sheet or a
+  background engine start passes the same gates (age, sign-in, community) and
+  checks (event signatures, path checks after resolving symlinks). Exercise a
+  new entry point through that entry point. A simulator will do; use a
+  physical device only for what a simulator can't do (Siri, real push
+  delivery), and say in Testing if you couldn't.
+- **Accessibility.** Text fits with the longest real values (names, titles,
+  counts) at the largest accessibility text size, with no fixed-height text
+  boxes. Honor Reduce Motion through both `MediaQuery.disableAnimationsOf`
+  (Android) and `accessibilityFeatures.reduceMotion` (iOS). Headings set
+  `headingLevel`; `header: true` alone isn't announced. Buttons and selected
+  state carry their traits. Every gesture-only action has a screen-reader
+  action, and content behind a modal is hidden from the screen reader.
+  Changed colors keep contrast: 4.5:1 for text, 3:1 for controls.
+- **Specs.** Read the surface's section of [VISION_MOBILE.md](VISION_MOBILE.md),
+  any spec in [docs/](docs/) and the NIPs in block/buzz that it uses. Follow
+  their rules, timeouts and wording. To depart from VISION_MOBILE.md or a
+  `docs/` spec, change that doc in the same PR, with its owner's review for
+  VISION_MOBILE.md. To depart from a NIP, link the block/buzz change to it.
+- **Description matches the diff.** Every change the description claims is in
+  the diff, and every removal in the diff is in the description.
 
 ### Live-Path Performance Rules
 

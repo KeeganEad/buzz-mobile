@@ -61,7 +61,7 @@ class MeGroups {
         channels.length > 1000 ||
         channels.toSet().length != channels.length ||
         channels.any((id) => !channelId.hasMatch(id))) {
-      throw const FormatException('Invalid Solo projects');
+      throw const FormatException('Invalid Solo workspaces');
     }
     if (raw['deleted'] == true) return const MeGroups();
     return MeGroups(
@@ -90,7 +90,7 @@ class MeGroups {
 
   MeGroups place(String channel, {String? group, bool clearGroup = false}) {
     if (group != null && !groups.any((g) => g['id'] == group)) {
-      throw StateError('This project changed. Refresh and try again.');
+      throw StateError('This workspace changed. Refresh and try again.');
     }
     return MeGroups(
       groups: groups,

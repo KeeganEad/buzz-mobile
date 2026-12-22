@@ -19,6 +19,7 @@ double _twoLineAppBarTitleContentHeight(BuildContext context) {
 class _ConversationAppBarTitle extends StatelessWidget {
   const _ConversationAppBarTitle({
     required this.channel,
+    required this.isChat,
     required this.label,
     required this.subtitle,
     required this.presence,
@@ -27,6 +28,7 @@ class _ConversationAppBarTitle extends StatelessWidget {
   });
 
   final Channel channel;
+  final bool isChat;
   final List<IosNavigationAction> avatars;
   final String label;
   final String subtitle;
@@ -36,6 +38,21 @@ class _ConversationAppBarTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final prefix = channel.isDm ? 'dm' : 'channel';
+    if (usesPhoneConversationHeader(context) && avatars.isNotEmpty) {
+      return PhoneConversationHeader(
+        isChat: isChat,
+        avatars: avatars,
+        label: label,
+        prefix: prefix,
+        onTap: onTap,
+        semanticLabel: !channel.isDm && channel.visibility == 'private'
+            ? '$label, Private channel'
+            : label,
+        badge: channel.isEphemeral
+            ? _HeaderEphemeralBadge(channel: channel)
+            : null,
+      );
+    }
     final liftedAnimatedPortrait =
         defaultTargetPlatform == TargetPlatform.iOS &&
         avatars.length == 1 &&
@@ -285,81 +302,18 @@ class _ConversationAppBarTitle extends StatelessWidget {
   }
 }
 
-// Both renderers subscribe to the same conversation identities.
-({String label, List<IosNavigationAction> avatars}) _watchDmHeader(
-  WidgetRef ref,
-  Channel channel,
-  String? currentPubkey,
-  Set<String> agentPubkeys, {
-  List<ChannelMember>? soloMembers,
-  bool personalChat = false,
-}) {
-  final normalizedCurrent = currentPubkey?.toLowerCase();
-  final members = !channel.isDm
-      ? (soloMembers?.map((member) => member.pubkey) ??
-            (personalChat ? [?currentPubkey] : const <String>[]))
-      : channel.participantPubkeys;
-  final normalized = members.map((key) => key.toLowerCase()).toSet().toList();
-  final others = normalized.where((key) => key != normalizedCurrent).toList();
-  final portraits =
-      (channel.isDm || personalChat
-              ? (others.isEmpty ? normalized : others)
-              : normalized)
-          .take(4)
-          .toList();
-  if (personalChat && portraits.isEmpty && normalizedCurrent != null) {
-    portraits.add(normalizedCurrent);
-  }
-  final avatars = <IosNavigationAction>[];
-  for (final key in portraits) {
-    final person = ref.watch(userCacheProvider.select((users) => users[key]));
-    if (person == null) ref.read(userCacheProvider.notifier).preload([key]);
-    avatars.add(
-      IosNavigationAction(
-        label: person?.label ?? key,
-        avatarIdentity: key,
-        avatarInitial:
-            person?.initial ?? (key.isEmpty ? '?' : key[0].toUpperCase()),
-        imageUrl: person?.avatarUrl,
-        avatarIsAgent:
-            agentPubkeys.contains(key) ||
-            (person?.isAgent ?? false) ||
-            (soloMembers?.any(
-                  (member) =>
-                      member.pubkey.toLowerCase() == key && member.isBot,
-                ) ??
-                false),
-      ),
-    );
-  }
-  if (avatars.isEmpty) {
-    avatars.add(
-      IosNavigationAction(
-        label: channel.name,
-        avatarInitial: dmAvatarInitial(channel, currentPubkey: currentPubkey),
-      ),
-    );
-  }
-  return (
-    avatars: avatars,
-    label: !channel.isDm
-        ? channel.name
-        : ref.watch(
-            identityNameSourcesProvider.select(
-              (names) => resolveDmChannelDisplayLabel(
-                channel,
-                currentPubkey: currentPubkey,
-                names: names,
-              ),
-            ),
-          ),
-  );
-}
+// The toolbar already contributes 8 dp below the title. Keep the extra
+// 4 dp below the chat name so it sits directly under the portraits.
+double _channelHeaderBottom(BuildContext context) =>
+    usesPhoneConversationHeader(context)
+    ? Grid.half
+    : conversationNavigationBottomPadding(context);
 
 FrostedAppBar _useChannelAppBar(
   BuildContext context,
   WidgetRef ref, {
   required Channel resolvedChannel,
+  required bool isChat,
   required bool stableStreamChrome,
   required ValueListenable<bool> messageActionBackdropActive,
   required ({String label, List<IosNavigationAction> avatars}) dmHeader,
@@ -380,13 +334,15 @@ FrostedAppBar _useChannelAppBar(
   final retentionLabel = useEphemeralTooltipLabel(resolvedChannel);
 
   final androidHeader = Theme.of(context).platform == TargetPlatform.android;
-  final headerBottom = conversationNavigationBottomPadding(context);
+  final headerBottom = _channelHeaderBottom(context);
   final headerInsets = duoContentInsetsOf(context);
   final implyLeading = ConversationPaneScope.showsBackOf(context);
   final headerTitleMaxWidth = conversationTitleMaxWidth(
     MediaQuery.sizeOf(context).width,
   );
-  final centerTitle = defaultTargetPlatform != TargetPlatform.android;
+  final centerTitle =
+      defaultTargetPlatform != TargetPlatform.android ||
+      usesPhoneConversationHeader(context);
   final headerIconColor = context.colors.primary;
   final openDetails = stableStreamChrome
       ? openLatestChannelDetails
@@ -398,6 +354,7 @@ FrostedAppBar _useChannelAppBar(
     nativeTitleInsets: headerInsets,
     alignWithStatusRegion: true,
     automaticallyImplyLeading: implyLeading,
+    hapticOnBack: androidHeader,
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: dmHeader.label,
@@ -424,12 +381,16 @@ FrostedAppBar _useChannelAppBar(
     titleStyle: channelTitleTextStyle,
     centerTitle: centerTitle,
     title: _ConversationAppBarTitle(
+      isChat: isChat,
       channel: resolvedChannel,
       avatars: dmHeader.avatars,
       label: dmHeader.label,
       subtitle: '',
       presence: null,
-      onTap: openDetails,
+      onTap: () {
+        if (androidHeader) unawaited(HapticFeedback.selectionClick());
+        unawaited(openDetails());
+      },
     ),
     actions: [
       if (huddleEvents != null)
@@ -449,6 +410,7 @@ FrostedAppBar _useChannelAppBar(
         implyLeading,
         messageActionBackdropActive,
         dmHeader.label,
+        isChat,
         resolvedChannel.visibility,
         if (stableStreamChrome)
           for (final avatar in dmHeader.avatars)

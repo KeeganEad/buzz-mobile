@@ -425,6 +425,7 @@ void main() {
         tags,
         anyElement(equals(<String>['server', 'relay.example:8443'])),
       );
+      expect(tags.where((tag) => tag.first == 'usage'), isEmpty);
     });
 
     test(
@@ -1795,9 +1796,13 @@ void main() {
       () async {
         final keychain = nostr.Keys.generate();
         final requestTypes = <String>[];
+        final usageTags = <List<List<String>>>[];
         final client = http_testing.MockClient((request) async {
           final type = request.headers['Content-Type']!;
           requestTypes.add(type);
+          usageTags.add(
+            _uploadAuthTags(request).where((t) => t.first == 'usage').toList(),
+          );
           final isPoster = type == 'image/jpeg';
           return http.Response(
             jsonEncode({
@@ -1836,14 +1841,23 @@ void main() {
             now: () => DateTime.fromMillisecondsSinceEpoch(1_700_000_000_000),
           );
 
-          final descriptor = await service.pickAndUploadVideo();
+          final descriptor = await service.uploadVideo(
+            xfile,
+            usage: MediaUploadUsage.attachment,
+          );
 
-          expect(descriptor?.image, 'https://relay.example/media/poster.jpg');
+          expect(descriptor.image, 'https://relay.example/media/poster.jpg');
           expect(
-            descriptor?.toImetaTag(),
+            descriptor.toImetaTag(),
             contains('image https://relay.example/media/poster.jpg'),
           );
           expect(requestTypes, ['video/mp4', 'image/jpeg']);
+          // The relay builds the timeline variant from each blob's own hint.
+          const attachment = ['usage', 'attachment'];
+          expect(usageTags, [
+            [attachment],
+            [attachment],
+          ]);
         } finally {
           await tempFile.parent.delete(recursive: true);
         }
@@ -1950,6 +1964,13 @@ void main() {
       }
     });
   });
+}
+
+List<List<String>> _uploadAuthTags(http.BaseRequest request) {
+  final encoded = request.headers['Authorization']!.substring('Nostr '.length);
+  final json = utf8.decode(base64Url.decode(base64Url.normalize(encoded)));
+  final tags = (jsonDecode(json) as Map<String, dynamic>)['tags'] as List;
+  return [for (final tag in tags) (tag as List).cast<String>()];
 }
 
 /// Pick-then-upload compositions over the service's picker and upload steps.

@@ -1,6 +1,14 @@
 import Flutter
 import UIKit
 
+// Both toolbar avatars leave a 4pt inset inside their 44pt glass controls.
+private func toolbarAvatar(_ image: UIImage) -> UIImage {
+  let size = CGSize(width: 36, height: 36)
+  return UIGraphicsImageRenderer(size: size).image { _ in
+    image.draw(in: CGRect(origin: .zero, size: size))
+  }.withRenderingMode(.alwaysOriginal)
+}
+
 final class JumpToLatestGlassButtonFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
 
@@ -451,6 +459,39 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     }
   }
 
+  /// The Tabler glyph for a Flutter `IosGlassNavigationIcon` name.
+  static func iconName(for icon: String) -> String {
+    switch icon {
+    case "plus": return "plus"
+    case "send": return "arrow.up"
+    case "microphone": return "mic"
+    case "close": return "xmark"
+    case "check": return "checkmark"
+    case "camera": return "camera"
+    case "photoLibrary": return "photo.on.rectangle.angled"
+    case "palette": return "paintpalette"
+    case "droplet": return "drop.fill"
+    case "emoji": return "face.smiling"
+    case "person": return "person"
+    case "frame": return "rectangle.stack"
+    case "rotateCamera": return "arrow.triangle.2.circlepath.camera"
+    case "shutter": return "circle.fill"
+    case "sun": return "sun.max"
+    case "moon": return "moon"
+    case "trash": return "trash"
+    case "bell": return "bell"
+    case "search": return "magnifyingglass"
+    case "filter": return "line.3.horizontal.decrease"
+    case "compose": return "square.and.pencil"
+    case "more", "moreCircle": return "ellipsis"
+    case "chevronDown": return "chevron.down"
+    case "reply": return "arrowshape.turn.up.left"
+    case "systemAppearance": return "circle.lefthalf.filled"
+    case "colorSwatch": return "circle.fill"
+    default: return "chevron.backward"
+    }
+  }
+
   func view() -> UIView {
     containerView
   }
@@ -634,34 +675,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
       })
       button.showsMenuAsPrimaryAction = !menu.isEmpty
     }
-    switch icon {
-    case "plus": buttonIconName = "plus"
-    case "send": buttonIconName = "arrow.up"
-    case "microphone": buttonIconName = "mic"
-    case "close": buttonIconName = "xmark"
-    case "check": buttonIconName = "checkmark"
-    case "camera": buttonIconName = "camera"
-    case "photoLibrary": buttonIconName = "photo.on.rectangle.angled"
-    case "palette": buttonIconName = "paintpalette"
-    case "droplet": buttonIconName = "drop.fill"
-    case "emoji": buttonIconName = "face.smiling"
-    case "person": buttonIconName = "person"
-    case "frame": buttonIconName = "rectangle.stack"
-    case "rotateCamera": buttonIconName = "arrow.triangle.2.circlepath.camera"
-    case "shutter": buttonIconName = "circle.fill"
-    case "sun": buttonIconName = "sun.max"
-    case "moon": buttonIconName = "moon"
-    case "trash": buttonIconName = "trash"
-    case "bell": buttonIconName = "bell"
-    case "search": buttonIconName = "magnifyingglass"
-    case "compose": buttonIconName = "square.and.pencil"
-    case "more", "moreCircle": buttonIconName = "ellipsis"
-    case "chevronDown": buttonIconName = "chevron.down"
-    case "reply": buttonIconName = "arrowshape.turn.up.left"
-    case "systemAppearance": buttonIconName = "circle.lefthalf.filled"
-    case "colorSwatch": buttonIconName = "circle.fill"
-    default: buttonIconName = "chevron.backward"
-    }
+    buttonIconName = Self.iconName(for: icon ?? "")
     if buttonLabel != nil {
       // A label's icon takes the requested size, as a pull-down's small
       // chevron does; it defaults to the icon-only size.
@@ -678,6 +692,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
         trailing: 8
       )
       button.configuration?.titleLineBreakMode = .byClipping
+      let labelWeight: UIFont.Weight = (arguments?["labelFontWeight"] as? Int) == 500 ? .medium : .semibold
       button.configuration?.titleTextAttributesTransformer =
         UIConfigurationTextAttributesTransformer { [weak self] incoming in
           var outgoing = incoming
@@ -687,7 +702,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
           let preferred = UIFont.preferredFont(forTextStyle: .subheadline)
           outgoing.font = UIFont.systemFont(
             ofSize: self?.labelFontSize.map { UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: $0) } ?? preferred.pointSize,
-            weight: .semibold
+            weight: labelWeight
           )
           return outgoing
         }
@@ -719,10 +734,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     }
     if let bytes = arguments?["imageBytes"] as? FlutterStandardTypedData,
        let image = UIImage(data: bytes.data) {
-      let size = CGSize(width: 36, height: 36)
-      buttonImage = UIGraphicsImageRenderer(size: size).image { _ in
-        image.draw(in: CGRect(origin: .zero, size: size))
-      }.withRenderingMode(.alwaysOriginal)
+      buttonImage = toolbarAvatar(image)
       button.configuration?.contentInsets = .zero
     }
     updateDisplayedContent(animateComposerGlyph: animateComposerGlyph)
@@ -932,6 +944,219 @@ private final class ComposerActionGlyph: UIView {
       microphone.layer.removeAllAnimations()
       send.layer.removeAllAnimations()
       UIView.performWithoutAnimation(changes)
+    }
+  }
+}
+
+/// The glass capsule holding header controls side by side. The native bar's
+/// grouped items and Flutter-hosted header groups both use it, so a joined
+/// pair looks the same wherever it's drawn.
+enum NavigationControlCapsule {
+  static func make(
+    controlSize: CGFloat,
+    fallbackBackground: UIColor
+  ) -> (surface: UIVisualEffectView, stack: UIStackView) {
+    let surface = UIVisualEffectView()
+    if #available(iOS 26.0, *) {
+      let glass = UIGlassEffect(style: .regular)
+      glass.isInteractive = true
+      surface.effect = glass
+      surface.cornerConfiguration = .capsule()
+    } else {
+      surface.backgroundColor = fallbackBackground
+    }
+    surface.layer.cornerRadius = controlSize / 2
+    surface.layer.cornerCurve = .circular
+    surface.clipsToBounds = true
+    let stack = UIStackView()
+    stack.axis = .horizontal
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    surface.contentView.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: surface.contentView.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: surface.contentView.trailingAnchor),
+      stack.topAnchor.constraint(equalTo: surface.contentView.topAnchor),
+      stack.bottomAnchor.constraint(equalTo: surface.contentView.bottomAnchor),
+    ])
+    return (surface, stack)
+  }
+}
+
+final class NavigationGlassGroupFactory: NSObject, FlutterPlatformViewFactory {
+  private let messenger: FlutterBinaryMessenger
+
+  init(messenger: FlutterBinaryMessenger) {
+    self.messenger = messenger
+    super.init()
+  }
+
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+    FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(
+    withFrame frame: CGRect,
+    viewIdentifier viewId: Int64,
+    arguments args: Any?
+  ) -> FlutterPlatformView {
+    NavigationGlassGroupPlatformView(
+      frame: frame,
+      viewIdentifier: viewId,
+      arguments: args,
+      messenger: messenger
+    )
+  }
+}
+
+/// Flutter header icon controls joined in one glass capsule, each icon its
+/// own full-size button. Reports a press with the icon's index.
+final class NavigationGlassGroupPlatformView: NSObject, FlutterPlatformView {
+  private let containerView: UIView
+  private let channel: FlutterMethodChannel
+  private let surface: UIVisualEffectView
+  private var buttons: [UIButton] = []
+
+  init(
+    frame: CGRect,
+    viewIdentifier viewId: Int64,
+    arguments args: Any?,
+    messenger: FlutterBinaryMessenger
+  ) {
+    let arguments = args as? [String: Any] ?? [:]
+    let controlSize = (arguments["controlSize"] as? NSNumber)?.doubleValue ?? 44
+    let iconSize = (arguments["iconSize"] as? NSNumber)?.doubleValue ?? 24
+    containerView = UIView(frame: frame)
+    containerView.backgroundColor = .clear
+    containerView.isOpaque = false
+    channel = FlutterMethodChannel(
+      name: "buzz/navigation_glass_group/\(viewId)",
+      binaryMessenger: messenger
+    )
+    let capsule = NavigationControlCapsule.make(
+      controlSize: controlSize,
+      fallbackBackground: .secondarySystemBackground
+    )
+    surface = capsule.surface
+    super.init()
+
+    surface.translatesAutoresizingMaskIntoConstraints = false
+    containerView.addSubview(surface)
+    NSLayoutConstraint.activate([
+      surface.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+      surface.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
+      surface.heightAnchor.constraint(equalToConstant: controlSize),
+    ])
+    let items = arguments["items"] as? [[String: Any]] ?? []
+    for (index, item) in items.enumerated() {
+      let button = UIButton(type: .system)
+      let icon = NavigationGlassButtonPlatformView.iconName(for: item["icon"] as? String ?? "")
+      button.setImage(NativeTabler.image(icon, size: iconSize), for: .normal)
+      button.accessibilityLabel = item["label"] as? String
+      if (arguments["profile"] as? [String: Any])?["index"] as? Int == index {
+        button.showsMenuAsPrimaryAction = true
+      } else {
+        button.addAction(
+          UIAction { [weak self] _ in
+            self?.channel.invokeMethod("pressed", arguments: index)
+          },
+          for: .touchUpInside
+        )
+      }
+      button.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        button.widthAnchor.constraint(equalToConstant: controlSize),
+        button.heightAnchor.constraint(equalToConstant: controlSize),
+      ])
+      capsule.stack.addArrangedSubview(button)
+      buttons.append(button)
+    }
+    applyAppearance(from: arguments)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "setAppearance" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self?.applyAppearance(from: call.arguments)
+      result(nil)
+    }
+  }
+
+  deinit {
+    channel.setMethodCallHandler(nil)
+  }
+
+  func view() -> UIView {
+    containerView
+  }
+
+  private func applyAppearance(from value: Any?) {
+    let arguments = value as? [String: Any] ?? [:]
+    let style: UIUserInterfaceStyle =
+      arguments["brightness"] as? String == "dark" ? .dark : .light
+    containerView.overrideUserInterfaceStyle = style
+    let foreground = (arguments["foregroundColor"] as? NSNumber).map { value -> UIColor in
+      let argb = value.uint32Value
+      return UIColor(
+        red: CGFloat((argb >> 16) & 0xFF) / 255,
+        green: CGFloat((argb >> 8) & 0xFF) / 255,
+        blue: CGFloat(argb & 0xFF) / 255,
+        alpha: CGFloat((argb >> 24) & 0xFF) / 255
+      )
+    }
+    let enabled = arguments["enabled"] as? [Bool] ?? []
+    for (index, button) in buttons.enumerated() {
+      if let foreground { button.tintColor = foreground }
+      button.isEnabled = index < enabled.count ? enabled[index] : true
+    }
+    if let profile = arguments["profile"] as? [String: Any],
+       let index = profile["index"] as? Int, buttons.indices.contains(index) {
+      let button = buttons[index]
+      var avatar = UIImage(systemName: "person.crop.circle")
+      if let bytes = profile["avatar"] as? FlutterStandardTypedData,
+         let image = UIImage(data: bytes.data) {
+        avatar = toolbarAvatar(image)
+      }
+      button.setImage(avatar, for: .normal)
+      let openSettings: UIActionHandler = { [weak self] _ in
+        self?.channel.invokeMethod("pressed", arguments: index)
+      }
+      let size = CGSize(width: 40, height: 40)
+      let menuAvatar = UIGraphicsImageRenderer(size: size).image { renderer in
+        renderer.cgContext.saveGState()
+        avatarBadgePath(avatarSize: size.width, badgeCenter: 33, gapRadius: 10).addClip()
+        avatar?.draw(in: CGRect(origin: .zero, size: size))
+        renderer.cgContext.restoreGState()
+        let rgb = (profile["color"] as? NSNumber)?.uint32Value ?? 0
+        UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
+                green: CGFloat((rgb >> 8) & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255, alpha: 1).setFill()
+        UIBezierPath(ovalIn: CGRect(x: 26.5, y: 26.5, width: 13, height: 13)).fill()
+      }.withRenderingMode(.alwaysOriginal)
+      let identity = UIAction(
+        title: profile["name"] as? String ?? "Your profile",
+        image: menuAvatar
+      ) { [weak self] _ in
+        self?.channel.invokeMethod("openPresence", arguments: nil)
+      }
+      identity.subtitle = profile["presence"] as? String
+      var actions: [UIMenuElement] = [
+        UIMenu(options: .displayInline, children: [identity]),
+      ]
+      if profile["appearance"] as? Bool == true {
+        actions.append(UIAction(title: "Appearance", image: NativeTabler.image("circle.lefthalf.filled", size: 22)) {
+          [weak self] _ in self?.channel.invokeMethod("appearance", arguments: nil)
+        })
+      }
+      let settings = UIAction(
+        title: "Settings", image: NativeTabler.image("gearshape", size: 22), handler: openSettings
+      )
+      button.menu = UIMenu(children: actions + [settings])
+    }
+    if #unavailable(iOS 26.0) {
+      surface.backgroundColor = NavigationGlassButtonPlatformView.fallbackBackgroundColor(
+        foregroundColor: foreground,
+        interfaceStyle: style
+      )
     }
   }
 }

@@ -24,6 +24,13 @@ class ChannelMutesState {
   });
 }
 
+/// The channels the reader has muted: the one set the channel list, Activity
+/// and push all follow.
+Set<String> mutedChannelIdsOf(ChannelMutesState mutes) => {
+  for (final entry in mutes.store.channels.entries)
+    if (entry.value.muted) entry.key,
+};
+
 class ChannelMutesNotifier extends Notifier<ChannelMutesState> {
   ChannelMutesManager? _manager;
   bool _isInitialized = false;
@@ -39,7 +46,7 @@ class ChannelMutesNotifier extends Notifier<ChannelMutesState> {
     final relayConfig = ref.watch(relayConfigProvider);
     final sessionState = ref.watch(relaySessionProvider);
     // Rebuild when the active community changes (pubkey may differ).
-    ref.watch(activeCommunityProvider);
+    ref.watch(activeCommunityProvider.select((value) => value.value?.id));
 
     final nsec = relayConfig.nsec?.trim();
     final pubkey = ref.watch(myPubkeyProvider);

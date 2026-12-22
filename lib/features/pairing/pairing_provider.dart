@@ -41,6 +41,16 @@ final identityExportClockProvider = Provider<DateTime Function()>((ref) {
   return DateTime.now;
 });
 
+/// Even a parseable URI can have invalid UTF-8 in its query.
+bool isDesktopRecoveryCode(String code) {
+  if (!code.startsWith('nostrpair://')) return false;
+  try {
+    return Uri.tryParse(code)?.queryParameters['mode'] == 'recover';
+  } on FormatException {
+    return false;
+  }
+}
+
 class PairingNotifier extends Notifier<PairingState> {
   final PairingSocketFactory _socketFactory;
   final PairingCredentialValidator? _credentialValidator;
@@ -92,6 +102,15 @@ class PairingNotifier extends Notifier<PairingState> {
     }
 
     final trimmed = rawInput.trim();
+    // Organization builds only export an existing identity to desktop.
+    // A legacy link with a recovery query must never import an identity.
+    if (OrganizationEnvironment.enabled && !isDesktopRecoveryCode(trimmed)) {
+      state = const PairingState(
+        status: PairingStatus.error,
+        errorMessage: 'Scan a desktop recovery code.',
+      );
+      return;
+    }
     if (trimmed.startsWith('nostrpair://')) {
       return _pairNipAb(trimmed);
     }
@@ -366,6 +385,7 @@ class PairingNotifier extends Notifier<PairingState> {
       final qr = parseNostrpairUri(uri);
       _sourcePubkey = qr.sourcePubkey;
       _sessionSecret = qr.sessionSecret;
+      // A malformed mode must fail here, never default to identity import.
       _sendIdentityToSource =
           Uri.parse(uri).queryParameters['mode'] == 'recover';
 

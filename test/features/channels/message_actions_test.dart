@@ -17,6 +17,8 @@ import 'package:buzz/shared/emoji/emoji_data_provider.dart';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/message_actions.dart';
 import 'package:buzz/features/channels/message_long_press_region.dart';
@@ -622,7 +624,7 @@ void main() {
       );
     });
 
-    testWidgets('own messages offer reply, copy and reminder quick actions', (
+    testWidgets('own messages offer reply, copy and reminder actions', (
       tester,
     ) async {
       final message = _message(pubkey: 'self');
@@ -641,7 +643,7 @@ void main() {
     });
 
     testWidgets(
-      'places four quick action tiles between reactions and sections',
+      'groups reminders with thread following below the three quick actions',
       (tester) async {
         final prefs = await _mockPrefs();
         await _pumpSheet(
@@ -662,25 +664,28 @@ void main() {
         expect(mark.dx, lessThan(reply.dx));
         expect(mark.dy, reply.dy);
         expect(reply.dy, link.dy);
-        expect(link.dy, remind.dy);
+        expect(link.dy, lessThan(remind.dy));
         expect(reply.dx, lessThan(link.dx));
-        expect(link.dx, lessThan(remind.dx));
+
         expect(
           tester
               .getBottomLeft(find.byKey(const ValueKey('quick-reaction-more')))
               .dy,
           lessThan(reply.dy),
         );
-        expect(
-          remind.dy,
-          lessThan(tester.getTopLeft(find.byType(SheetActionSection).first).dy),
+        final section = find.ancestor(
+          of: find.text('Follow thread'),
+          matching: find.byType(SheetActionSection),
         );
-        for (final label in [
-          'Mark unread',
-          'Reply',
-          'Copy link',
-          'Remind me',
-        ]) {
+        expect(
+          find.descendant(of: section, matching: find.text('Remind me')),
+          findsOneWidget,
+        );
+        expect(
+          tester.getCenter(find.text('Follow thread')).dy,
+          lessThan(remind.dy),
+        );
+        for (final label in ['Mark unread', 'Reply', 'Copy link']) {
           expect(
             find.ancestor(
               of: find.text(label),
@@ -692,6 +697,10 @@ void main() {
         // Keep the existing labels.
         expect(find.text('Reply in thread'), findsNothing);
         expect(find.text('Remind me later'), findsNothing);
+        await tester.ensureVisible(find.text('Remind me'));
+        await tester.tap(find.text('Remind me'));
+        await tester.pumpAndSettle();
+        expect(find.text('Remind me about this message'), findsOneWidget);
       },
     );
 
@@ -982,6 +991,72 @@ void main() {
 
       expect(find.text('Mark unread'), findsNothing);
       expect(find.text('Mark read'), findsNothing);
+    });
+
+    testWidgets('a thread the viewer replied in offers Unfollow', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'buzz-thread-participation.v1:self': jsonEncode([threadIdRootDash9]),
+      });
+      await _pumpSheet(
+        tester,
+        message: _message(rootId: threadIdRootDash9),
+        prefs: await SharedPreferences.getInstance(),
+      );
+
+      expect(find.text('Follow thread'), findsNothing);
+      await tester.tap(find.text('Unfollow thread'));
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.text('open')),
+      );
+      expect(container.read(threadFollowsProvider).unfollowedRootIds, {
+        threadIdRootDash9,
+      });
+    });
+
+    for (final (name, channel, prefsKey) in [
+      ('an unmuted DM', _listedDmChannel, 'buzz-thread-participation.v1:self'),
+      ('a Solo chat', _listedSoloChannel, 'buzz-thread-authored.v1:self'),
+    ]) {
+      testWidgets('$name offers Follow on a thread the viewer is in, since '
+          'unfollowing would change nothing', (tester) async {
+        SharedPreferences.setMockInitialValues({
+          prefsKey: jsonEncode([threadIdRootDash9]),
+        });
+        await _pumpSheet(
+          tester,
+          message: prefsKey.contains('authored')
+              ? _message(id: threadIdRootDash9, pubkey: 'self')
+              : _message(rootId: threadIdRootDash9, pubkey: 'self'),
+          prefs: await SharedPreferences.getInstance(),
+          openedAhead: channel,
+        );
+
+        expect(find.text('Follow thread'), findsOneWidget);
+      });
+    }
+
+    testWidgets('unmuting a DM while its sheet is open turns Unfollow back '
+        'into Follow', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'buzz-thread-participation.v1:self': jsonEncode([threadIdRootDash9]),
+      });
+      final mutes = _SheetMutes({_channelId});
+      await _pumpSheet(
+        tester,
+        message: _message(rootId: threadIdRootDash9, pubkey: 'self'),
+        prefs: await SharedPreferences.getInstance(),
+        openedAhead: _listedDmChannel,
+        mutes: mutes,
+      );
+      expect(find.text('Unfollow thread'), findsOneWidget);
+
+      mutes.unmute();
+      await tester.pump();
+      expect(find.text('Follow thread'), findsOneWidget);
     });
 
     testWidgets('Follow thread toggles the effective root id', (tester) async {

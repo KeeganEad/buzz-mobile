@@ -97,8 +97,12 @@ class _MessageImageStack extends HookConsumerWidget {
           final physicalDecodeWidth =
               (cardWidth * MediaQuery.devicePixelRatioOf(context))
                   .ceilToDouble();
-          final providers = [
+          final variants = [
             for (final item in items)
+              MediaVariant.covering(physicalDecodeWidth, item.aspectRatio),
+          ];
+          final providers = [
+            for (final (i, item) in items.indexed)
               if (item.isVideo && item.posterUrl == null)
                 null
               else
@@ -109,6 +113,7 @@ class _MessageImageStack extends HookConsumerWidget {
                     url: item.isVideo ? item.posterUrl! : item.url,
                     auth: auth,
                     client: ref.watch(mediaHttpClientProvider),
+                    variant: variants[i],
                   ),
                 ),
           ];
@@ -246,6 +251,7 @@ class _MessageImageStack extends HookConsumerWidget {
                 : MediaImage(
                     url: item.isVideo ? item.posterUrl! : item.url,
                     decodeWidth: decodeWidth,
+                    variant: variants[i],
                     fit: BoxFit.cover,
                     semanticLabel: items.length == 1
                         ? null
@@ -313,8 +319,10 @@ class _MessageImageStack extends HookConsumerWidget {
           }
 
           if (items.length == 1) {
-            const tilts = [1.0, 3.0, 5.58];
-            final degrees = tilts[items.single.url.hashCode % tilts.length];
+            const videoTilts = [1.0, 3.0, 5.58];
+            final degrees = items.single.isVideo
+                ? videoTilts[items.single.url.hashCode % videoTilts.length]
+                : 0.0;
             final angle = degrees * math.pi / 180;
             final extent = cardWidth * (math.cos(angle) + math.sin(angle));
             final alignment = mirrored

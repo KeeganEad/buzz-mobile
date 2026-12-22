@@ -23,7 +23,7 @@ class _UpdateHeadline extends HookWidget {
       initialValue: 1,
     );
     final seen = useRef(false);
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final reduced = reduceMotionOf(context);
     final route = ModalRoute.of(context);
     final transition = route?.animation;
     final current = route?.isCurrent ?? true;
@@ -43,79 +43,16 @@ class _UpdateHeadline extends HookWidget {
       transition?.addStatusListener(start);
       return () => transition?.removeStatusListener(start);
     }, [hasUpdates, reduced, current, transition]);
-    final roll = useAnimationController(
-      duration: const Duration(milliseconds: 220),
-      initialValue: 1,
-    );
-    final lastVisible = useRef<int?>(null);
-    final from = useRef(count);
-    useEffect(() {
-      final before = lastVisible.value;
-      final watching =
-          current && hasUpdates && (transition?.isCompleted ?? true);
-      lastVisible.value = watching ? count : null;
-      if (watching &&
-          !reduced &&
-          motion.isCompleted &&
-          before != null &&
-          before != count) {
-        from.value = before;
-        roll.forward(from: 0);
-      } else {
-        roll.value = 1;
-      }
-      return null;
-    }, [count, current, hasUpdates, reduced, transition?.isCompleted]);
     final label = Text(text, style: style);
     return AnimatedBuilder(
-      animation: Listenable.merge([motion, roll]),
+      animation: motion,
       builder: (context, _) {
-        if (motion.isCompleted && !roll.isCompleted && count > 0) {
-          final before = from.value.toString();
-          final after = count.toString();
-          final width = math.max(before.length, after.length);
-          final oldDigits = before.padLeft(width);
-          final newDigits = after.padLeft(width);
-          final t = Curves.easeOutCubic.transform(roll.value);
-          final direction = count > from.value ? 1.0 : -1.0;
-          Widget digit(String value, double offset, double alpha) =>
-              FractionalTranslation(
-                translation: Offset(0, offset),
-                child: Opacity(
-                  opacity: alpha,
-                  child: Text(value.trim(), style: style),
-                ),
-              );
-          return Text.rich(
-            TextSpan(
-              children: [
-                const TextSpan(text: 'You have '),
-                WidgetSpan(
-                  alignment: PlaceholderAlignment.baseline,
-                  baseline: TextBaseline.alphabetic,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < width; i++)
-                        if (oldDigits[i] == newDigits[i])
-                          Text(newDigits[i], style: style)
-                        else
-                          ClipRect(
-                            child: Stack(
-                              children: [
-                                digit(oldDigits[i], -direction * t, 1 - t),
-                                digit(newDigits[i], direction * (1 - t), t),
-                              ],
-                            ),
-                          ),
-                    ],
-                  ),
-                ),
-                TextSpan(text: count == 1 ? ' update.' : ' updates.'),
-              ],
-            ),
+        if (motion.isCompleted && count > 0) {
+          return RollingCount(
+            count: count,
             style: style,
-            semanticsLabel: text,
+            hasUpdates: hasUpdates,
+            suffix: count == 1 ? ' update.' : ' updates.',
           );
         }
         if (motion.value == 1) return label;
@@ -334,7 +271,7 @@ class _LoadingTransition extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return child;
+    if (reduceMotionOf(context)) return child;
     return AnimatedSwitcher(
       duration: _feedRevealDuration,
       switchInCurve: Curves.easeInOutCubic,
@@ -362,42 +299,31 @@ class _LoadingTransition extends StatelessWidget {
 
 const _feedRevealDuration = Duration(milliseconds: 420);
 
-class _FeedEntrance extends StatelessWidget {
-  const _FeedEntrance({required super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return child;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: _feedRevealDuration,
-      curve: Curves.easeOutCubic,
-      child: child,
-      builder: (context, progress, child) => Opacity(
-        opacity: progress,
-        child: Transform.translate(
-          offset: Offset(0, 10 * (1 - progress)),
-          child: Transform.scale(scale: .9 + .1 * progress, child: child),
-        ),
-      ),
-    );
-  }
-}
-
 class _IntroSize extends StatelessWidget {
-  const _IntroSize({required this.animate, required this.child});
+  const _IntroSize({
+    required this.animate,
+    required this.size,
+    required this.child,
+  });
 
   final bool animate;
+  final Animation<double> size;
   final Widget child;
 
   @override
   Widget build(BuildContext context) => animate
-      ? AnimatedSize(
+      ? SizeTransition(
           alignment: Alignment.topCenter,
-          duration: _feedRevealDuration,
-          child: child,
+          sizeFactor: size,
+          child: FadeTransition(
+            // Fade the text before the shrinking clip reaches its last line.
+            opacity: size.drive(CurveTween(curve: const Interval(.85, 1))),
+            child: AnimatedSize(
+              alignment: Alignment.topCenter,
+              duration: _feedRevealDuration,
+              child: child,
+            ),
+          ),
         )
       : child;
 }

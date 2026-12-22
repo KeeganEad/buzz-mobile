@@ -8,6 +8,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 
@@ -32,7 +33,11 @@ Future<void> showAccentColorPickerSheet({
   builder: (_) => _AccentColorPicker(
     compact:
         DuoToolbarScope.maybeOf(context)?.strip != null &&
-        usesConversationPanes(context),
+        usesConversationPanes(
+          context,
+          strip: DuoToolbarScope.maybeOf(context)?.strip,
+          windowSize: ProfileWorkspace.windowSizeOf(context),
+        ),
     colorScheme: colorScheme,
     pickedIndex: pickedIndex,
     onSelected: onSelected,

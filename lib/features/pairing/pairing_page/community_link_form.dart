@@ -149,11 +149,15 @@ class _CommunityLinkForm extends HookConsumerWidget {
                 error.value ??
                 (failed ? hostedFlowProblemMessage(flow.problem) : null),
             filled: true,
-            fillColor: context._onboardingInputSurface,
+            fillColor: expressiveAndroid
+                ? null
+                : context._onboardingInputSurface,
             enabledBorder: context._inputBorder,
-            focusedBorder: context._inputBorder.copyWith(
-              borderSide: BorderSide(color: context._onboardingInk),
-            ),
+            focusedBorder: expressiveAndroid
+                ? filledFieldShape
+                : context._inputBorder.copyWith(
+                    borderSide: BorderSide(color: context._onboardingInk),
+                  ),
           ),
           onChanged: changed,
           onSubmitted: (_) => submit(),

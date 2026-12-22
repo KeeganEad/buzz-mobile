@@ -8,7 +8,7 @@ class _MeRetry extends StatelessWidget {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('Couldn’t load your chats and projects.'),
+        const Text('Couldn’t load your chats and workspaces.'),
         TextButton(onPressed: onRetry, child: const Text('Try again')),
       ],
     ),
@@ -76,11 +76,21 @@ class SoloChatTile extends ConsumerWidget {
     final unread = ref.watch(
       meUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
     );
+    final muted = ref.watch(
+      channelMutesProvider.select(
+        (m) => m.store.channels[channel.id]?.muted == true,
+      ),
+    );
+    final markedUnread = ref.watch(
+      forcedUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
+    );
     final state = messagesRowUnread(
       channel,
       unread: unread,
       rowUnread: unread,
       attention: false,
+      muted: muted,
+      markedUnread: markedUnread,
       confirmedMuted: false,
       target: target,
       solo: true,

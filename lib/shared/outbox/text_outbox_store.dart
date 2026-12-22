@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../mentions/mention_tags.dart';
 import '../relay/nostr_models.dart';
 
 /// A local community and its signing identity.
@@ -31,6 +32,15 @@ typedef TextOutboxDraft = ({
   List<List<String>> tags,
   String? implicitSoloAgent,
   bool personal,
+  // A DM's partners, so its tags are decided when it's signed. Null outside
+  // a DM, and for rows saved by builds that settled tags when queued.
+  List<String>? dmPartners,
+  // A DM's typed mentions, plus a 1:1 partner known to be an agent when
+  // queued, which this build signs with the partner rule.
+  // [recipients] keeps the full settled list a build from main sends as is,
+  // and is rewritten to the signed tags with the signature. Null wherever
+  // [dmPartners] is.
+  List<String>? mentions,
 });
 
 /// One durable send, identified locally before it has a signed event.
@@ -51,6 +61,14 @@ final class TextOutboxMessage {
         ],
         implicitSoloAgent: row['solo_agent'] as String?,
         personal: row['personal'] == 1,
+        dmPartners: switch (row['dm_partners']) {
+          final String data => (jsonDecode(data) as List).cast<String>(),
+          _ => null,
+        },
+        mentions: switch (row['mentions']) {
+          final String data => (jsonDecode(data) as List).cast<String>(),
+          _ => null,
+        },
       ),
       status = TextOutboxStatus.values.byName(row['status'] as String),
       signedEvent = switch (row['signed_event']) {
@@ -99,6 +117,7 @@ final class TextOutboxStore {
 
   final Future<Directory?> Function() _directory;
   final _changes = StreamController<int>.broadcast();
+  final _deliverable = StreamController<int>.broadcast();
   int _revision = 0;
   Future<void> _tail = Future.value();
   final _retiring = <String, int>{};
@@ -110,8 +129,19 @@ final class TextOutboxStore {
   /// Fires after a successful write so readers can refresh.
   Stream<int> get changes => _changes.stream;
 
+  /// Fires after a write that can leave something for the runner to deliver.
+  /// A row saved already failed waits for the person, so it only shows in
+  /// [changes]: waking the runner for it would cut short another message's
+  /// backoff.
+  Stream<int> get deliverableChanges => _deliverable.stream;
+
   /// Releases listeners after queued database operations have settled.
-  void close() => unawaited(_tail.whenComplete(_changes.close));
+  void close() => unawaited(
+    _tail.whenComplete(() {
+      _changes.close();
+      _deliverable.close();
+    }),
+  );
 
   /// Whether community removal currently prevents new sends.
   bool isRetiring(String communityId) => _retiring.containsKey(communityId);
@@ -130,14 +160,18 @@ final class TextOutboxStore {
     }
     _retiring.remove(communityId);
     _changes.add(++_revision);
+    _deliverable.add(_revision);
   }
 
   /// Commits a send and any event from an ambiguous publish in one write.
+  /// A [failed] row is saved already waiting for Retry or Discard, so the
+  /// runner never delivers it unasked.
   Future<void> enqueue(
     TextOutboxScope scope,
     String id,
     TextOutboxDraft draft, {
     NostrEvent? possiblySent,
+    bool failed = false,
   }) => _run(
     (db) {
       if (db == null) throw StateError('Message outbox storage unavailable.');
@@ -148,8 +182,9 @@ final class TextOutboxStore {
         '''
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
-        content, recipients, tags, solo_agent, personal, signed_event
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        content, recipients, tags, solo_agent, personal, dm_partners,
+        mentions, signed_event, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -165,12 +200,22 @@ final class TextOutboxStore {
           jsonEncode(draft.tags),
           draft.implicitSoloAgent,
           draft.personal ? 1 : 0,
+          switch (draft.dmPartners) {
+            final partners? => jsonEncode(partners),
+            null => null,
+          },
+          switch (draft.mentions) {
+            final mentions? => jsonEncode(mentions),
+            null => null,
+          },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
+          (failed ? TextOutboxStatus.failed : TextOutboxStatus.pending).name,
         ],
       );
     },
     create: true,
     write: true,
+    wakesRunner: !failed,
     scope: scope,
   );
 
@@ -188,14 +233,19 @@ final class TextOutboxStore {
     ],
   );
 
-  /// Saves the signed bytes before they can reach the relay.
+  /// Saves the signed bytes before they can reach the relay, and the
+  /// recipients they were signed with in the same write, so a build from
+  /// main retrying the row rebuilds the same tags and republishes it.
   Future<void> saveSignature(
     TextOutboxScope scope,
     String id,
     NostrEvent event,
   ) => _run(
     (db) {
-      _update(db, scope, id, 'signed_event = ?', [jsonEncode(event.toJson())]);
+      _update(db, scope, id, 'signed_event = ?, recipients = ?', [
+        jsonEncode(event.toJson()),
+        jsonEncode(readMentionTags(event.tags).mentions),
+      ]);
     },
     write: true,
     scope: scope,
@@ -244,7 +294,9 @@ final class TextOutboxStore {
     scope: scope,
   );
 
-  /// Deletes a recoverable row if the user still sees a terminal status.
+  /// Deletes a recoverable row if the user still sees a terminal status. It
+  /// leaves nothing to deliver, so it doesn't wake the runner, which would
+  /// cut short another message's retry backoff.
   Future<void> discard(TextOutboxScope scope, String id) => _run(
     (db) {
       db?.execute(
@@ -254,6 +306,7 @@ final class TextOutboxStore {
       );
     },
     write: true,
+    wakesRunner: false,
     scope: scope,
   );
 
@@ -325,6 +378,7 @@ final class TextOutboxStore {
     T Function(Database?) operation, {
     bool create = false,
     bool write = false,
+    bool wakesRunner = true,
     TextOutboxScope? scope,
   }) {
     final result = _tail.then((_) async {
@@ -338,7 +392,10 @@ final class TextOutboxStore {
       final result = path == null
           ? operation(null)
           : await _runOnDisk(path, create, operation);
-      if (write) _changes.add(++_revision);
+      if (write) {
+        _changes.add(++_revision);
+        if (wakesRunner) _deliverable.add(_revision);
+      }
       return result;
     });
     _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
@@ -394,17 +451,44 @@ void _transaction(Database db, void Function() body) {
 
 void _migrate(Database db) {
   const version = 3;
-  if (db.userVersion == version) return;
-  if (db.userVersion case 1 || 2) {
+  // Nullable columns added in place keep the format readable by builds
+  // without them: they insert and read named columns, so the version stays 3
+  // and a build from main still sends after this one opened the database.
+  const added = ['dm_partners', 'mentions'];
+  List<String> missingColumns() {
+    final columns = {
+      for (final column in db.select('PRAGMA table_info(outbox)'))
+        column['name'] as String,
+    };
+    return [
+      for (final name in added)
+        if (!columns.contains(name)) name,
+    ];
+  }
+
+  // Version 4 came from an unreleased build of this format that stored
+  // dm_partners under its own version; it holds no other change.
+  if (db.userVersion case 1 || 2 || 3 || 4) {
+    if (db.userVersion == version && missingColumns().isEmpty) return;
     _transaction(db, () {
-      // Earlier builds marked a send unconfirmed from an attempt counter and
-      // a read that could miss. Their saved bytes are republished instead:
-      // the relay accepts them, reports a duplicate, or refuses them as
-      // expired before a strong read decides. Their may_have_sent column is
-      // no longer read.
-      db.execute(
-        "UPDATE outbox SET status = 'pending' WHERE status = 'unconfirmed'",
-      );
+      // Decided again under the write lock, in case another open migrated
+      // the database first.
+      final from = db.userVersion;
+      // Rows from earlier builds keep the recipients settled when queued.
+      for (final name in missingColumns()) {
+        db.execute('ALTER TABLE outbox ADD COLUMN $name TEXT');
+      }
+      if (from == version) return;
+      if (from case 1 || 2) {
+        // Earlier builds marked a send unconfirmed from an attempt counter
+        // and a read that could miss. Their saved bytes are republished
+        // instead: the relay accepts them, reports a duplicate, or refuses
+        // them as expired before a strong read decides. Their may_have_sent
+        // column is no longer read.
+        db.execute(
+          "UPDATE outbox SET status = 'pending' WHERE status = 'unconfirmed'",
+        );
+      }
       db.userVersion = version;
     });
     return;
@@ -429,6 +513,8 @@ void _migrate(Database db) {
         tags TEXT NOT NULL,
         solo_agent TEXT,
         personal INTEGER NOT NULL,
+        dm_partners TEXT,
+        mentions TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
         signed_event TEXT
       )

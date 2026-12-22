@@ -141,8 +141,7 @@ class CenteredConversationColumn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final view = View.of(context);
-    final size = view.physicalSize / view.devicePixelRatio;
+    final size = ProfileWorkspace.windowSizeOf(context);
     final strip = FoldGeometry.of(context).strip;
     final book = bookDivisionOf(context);
     final media = MediaQuery.of(context);

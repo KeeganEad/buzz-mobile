@@ -4,6 +4,14 @@ import 'package:flutter/widgets.dart';
 /// Shared motion for Buzz's own animations, so moments that mean the same
 /// thing move the same way.
 abstract final class BuzzMotion {
+  /// AndroidX Material 3 Expressive default spatial spring.
+  static const expansion = Duration(milliseconds: 420);
+  static final Curve expansionCurve = SpringCurve(
+    duration: expansion,
+    stiffness: 380,
+    dampingRatio: .8,
+  );
+
   /// A selection that travels to a new place, such as the tab bar's fill:
   /// starts fast, so it keeps up with the content that already changed, and
   /// settles softly with no visible overshoot.

@@ -5,15 +5,24 @@ import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
+import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../helpers/thread_ids.dart';
@@ -81,6 +90,9 @@ class _Fixture {
     ActivityNotifier? activity,
     RelaySessionNotifier? session,
     _AuthNotifier? auth,
+    ChannelMutesNotifier Function()? mutes,
+    Set<String> unfollowed = const {},
+    List<Override> overrides = const [],
   }) {
     container = ProviderContainer(
       retry: (_, _) => null,
@@ -109,7 +121,9 @@ class _Fixture {
             ),
           ),
         ),
-        channelMutesProvider.overrideWith(_MutedChannels.new),
+        channelMutesProvider.overrideWith(mutes ?? _MutedChannels.new),
+        threadFollowsProvider.overrideWith(() => _Unfollowed(unfollowed)),
+        ...overrides,
       ],
     );
     addTearDown(container.dispose);
@@ -467,6 +481,106 @@ void main() {
     });
   }
 
+  group('a muted DM stays quiet', () {
+    NostrEvent dmMessage(String id, {bool mentionsReader = false}) =>
+        NostrEvent(
+          id: id,
+          pubkey: 'sender',
+          createdAt: 100,
+          kind: 9,
+          tags: [
+            const ['h', 'dm-a'],
+            if (mentionsReader) const ['p', 'reader'],
+          ],
+          content: 'See you tomorrow',
+          sig: '',
+        );
+
+    _Fixture fixtureFor(List<NostrEvent> events, _SettableMutes mutes) =>
+        _Fixture(
+          channels: [_channel(id: 'dm-a', type: 'dm')],
+          activity: ActivityNotifier(),
+          session: _HistorySession(events),
+          mutes: () => mutes,
+        );
+
+    test('an ordinary message leaves the badge clear until unmuted', () async {
+      final mutes = _SettableMutes({'dm-a'});
+      final fixture = fixtureFor([dmMessage('plain')], mutes);
+      await fixture.load();
+      expect(fixture.badge, UnreadBadge.clear);
+
+      // Unmuting brings the DM's own traffic back without a restart.
+      mutes.set(const {});
+      await fixture.container.read(activityProvider.future);
+      expect(fixture.badge, UnreadBadge.unread);
+
+      mutes.set(const {'dm-a'});
+      await fixture.container.read(activityProvider.future);
+      expect(fixture.badge, UnreadBadge.clear);
+    });
+
+    test('muting applies to DM messages Activity already read', () async {
+      final mutes = _SettableMutes(const {});
+      final fixture = _Fixture(
+        channels: [_channel(id: 'dm-a', type: 'dm')],
+        items: [_item(id: 'plain', channelId: 'dm-a', category: 'activity')],
+        mutes: () => mutes,
+      );
+      await fixture.load();
+      expect(fixture.badge, UnreadBadge.unread);
+      // No refetch: the mute alone quiets what the feed already holds.
+      mutes.set(const {'dm-a'});
+      expect(fixture.badge, UnreadBadge.clear);
+    });
+
+    test('an unfollowed thread quiets replies only in a muted DM', () async {
+      final root = 'f' * 64;
+      _Fixture fixtureFor(Set<String> unfollowed, {bool muted = false}) =>
+          _Fixture(
+            channels: [_channel(id: 'dm-a', type: 'dm')],
+            items: [
+              _item(
+                id: 'reply',
+                channelId: 'dm-a',
+                category: 'activity',
+                tags: [
+                  ['h', 'dm-a'],
+                  ['e', root, '', 'root'],
+                  ['e', root, '', 'reply'],
+                ],
+              ),
+            ],
+            unfollowed: unfollowed,
+            mutes: () => _SettableMutes(muted ? const {'dm-a'} : const {}),
+          );
+      final followed = fixtureFor(const {});
+      await followed.load();
+      expect(followed.badge, UnreadBadge.unread);
+      // Desktop parity: an unmuted DM counts every thread, unfollowed or not.
+      final unmuted = fixtureFor({root});
+      await unmuted.load();
+      expect(unmuted.badge, UnreadBadge.unread);
+      // A muted DM honors the unfollow, so the reply stays quiet.
+      final muted = fixtureFor({root}, muted: true);
+      await muted.load();
+      expect(muted.badge, UnreadBadge.clear);
+    });
+
+    test('a typed mention still lights the badge', () async {
+      final fixture = fixtureFor([
+        dmMessage('plain'),
+        dmMessage('mention', mentionsReader: true),
+      ], _SettableMutes({'dm-a'}));
+      await fixture.load();
+      final feed = fixture.container.read(activityProvider).value!;
+      expect(feed.mentions.map((item) => item.id), ['mention']);
+      // The plain message is still held, judged quiet where it is read.
+      expect(feed.activity.map((item) => item.id), contains('plain'));
+      expect(fixture.badge, UnreadBadge.unread);
+    });
+  });
+
   test(
     'pending when the real Activity read fails on both transports',
     () async {
@@ -502,6 +616,58 @@ void main() {
       expect(fixture.badge, UnreadBadge.unread);
     },
   );
+
+  test('a full Activity window with one extension-quiet and one agents-only '
+      'mention clears the badge and Home once read', () async {
+    final agent = 'a' * 64;
+    NostrEvent mention(
+      String id,
+      String author,
+      int at, {
+      bool agentsOnly = false,
+    }) => NostrEvent(
+      id: id,
+      pubkey: author,
+      createdAt: at,
+      kind: 9,
+      tags: [
+        const ['h', 'ch-a'],
+        const ['p', 'reader'],
+        if (agentsOnly) const ['audience', 'agents'],
+      ],
+      content: 'An update',
+      sig: '',
+    );
+    final fixture = _Fixture(
+      activity: ActivityNotifier(),
+      session: _HistorySession([
+        for (var i = 0; i < 48; i++)
+          mention('person-${i.toString().padLeft(2, '0')}', 'sender', 100 + i),
+        mention('extension-quiet', agent, 148),
+        mention('agents-only', agent, 149, agentsOnly: true),
+      ]),
+      contexts: {'ch-a': 149},
+      overrides: [
+        quietAgentScopesProvider.overrideWith(
+          () => _QuietScopes(
+            QuietAgentScopes.of(const [QuietAgentConversation.channel('ch-a')]),
+          ),
+        ),
+        knownAgentPubkeysProvider.overrideWithValue({agent}),
+        userCacheProvider.overrideWith(_NoProfiles.new),
+      ],
+    );
+    await fixture.load();
+
+    // The one agents-only mention leaves the window short of the limit, so
+    // Activity pages once, as main does; that page reaches the end of
+    // history, and the extension-quiet mention isn't shown.
+    final feed = await fixture.container.read(activityProvider.future);
+    expect(feed.mentions, hasLength(48));
+    expect(feed.complete, isTrue);
+    expect(fixture.container.read(catchUpIncompleteProvider), isFalse);
+    expect(fixture.badge, UnreadBadge.clear);
+  });
 
   group('while an Activity source is missing', () {
     test('an unread row raises a clear icon', () async {
@@ -555,12 +721,6 @@ void main() {
       await fixture.load();
       expect(fixture.badge, UnreadBadge.pending);
     });
-  });
-
-  test('platformCount maps pending to null, clear to 0, unread to 1', () {
-    expect(UnreadBadge.pending.platformCount, isNull);
-    expect(UnreadBadge.clear.platformCount, 0);
-    expect(UnreadBadge.unread.platformCount, 1);
   });
 }
 
@@ -692,4 +852,46 @@ class _MutedChannels extends ChannelMutesNotifier {
     isReady: true,
     confirmedMutedChannelIds: {'ch-a'},
   );
+}
+
+class _SettableMutes extends ChannelMutesNotifier {
+  _SettableMutes(this.initial);
+  final Set<String> initial;
+
+  @override
+  ChannelMutesState build() => _state(initial);
+
+  void set(Set<String> muted) => state = _state(muted);
+
+  static ChannelMutesState _state(Set<String> muted) => ChannelMutesState(
+    isReady: true,
+    store: ChannelMuteStore(
+      channels: {
+        for (final id in muted) id: ChannelMuteEntry(muted: true, updatedAt: 1),
+      },
+    ),
+    confirmedMutedChannelIds: muted,
+  );
+}
+
+class _Unfollowed extends ThreadFollowsNotifier {
+  _Unfollowed(this.rootIds);
+  final Set<String> rootIds;
+
+  @override
+  ThreadFollowsState build() =>
+      ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
+}
+
+class _QuietScopes extends QuietAgentScopesNotifier {
+  _QuietScopes(this.initial);
+  final QuietAgentScopes initial;
+
+  @override
+  QuietAgentScopes build() => initial;
+}
+
+class _NoProfiles extends UserCacheNotifier {
+  @override
+  Map<String, UserProfile> build() => const {};
 }

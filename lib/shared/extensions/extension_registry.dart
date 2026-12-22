@@ -25,6 +25,11 @@ class HostedExtensionDestination {
   /// so UI automation can find it across releases and locales.
   String get semanticsIdentifier =>
       'extension-destination-$extensionId-${destination.id}';
+
+  /// Stable accessibility identifier for the destination's switch in
+  /// Settings, matching [semanticsIdentifier].
+  String get visibilitySemanticsIdentifier =>
+      'extension-visibility-$extensionId-${destination.id}';
 }
 
 /// Every compiled-in extension's top-level destinations, in registry order.

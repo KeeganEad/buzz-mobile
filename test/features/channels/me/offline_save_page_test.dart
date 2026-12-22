@@ -132,7 +132,10 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text('Couldn’t load your chats and projects.'), findsNothing);
+      expect(
+        find.text('Couldn’t load your chats and workspaces.'),
+        findsNothing,
+      );
       expect(service.cachedSnapshot()?.event?.id, old.id);
       await tester.tap(find.text('Saved chat'));
       await tester.pump();

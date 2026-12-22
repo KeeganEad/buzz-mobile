@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:duo_kit/duo_kit.dart';
 
 import '../../../shared/widgets/duo_toolbar.dart';
+import '../../../shared/widgets/profile_workspace.dart';
 import '../../../shared/widgets/adaptive_conversation_pane.dart';
 import '../open_conversation.dart';
 import '../../../shared/widgets/frosted_app_bar.dart';
@@ -185,6 +186,7 @@ class _SectionChatsPage extends HookConsumerWidget {
         )
         .toList();
     final ios = defaultTargetPlatform == TargetPlatform.iOS;
+    final android = defaultTargetPlatform == TargetPlatform.android;
     final toolbar = DuoToolbarScope.maybeOf(context);
     final strip = toolbar == null
         ? FoldGeometry.of(context).strip
@@ -200,31 +202,27 @@ class _SectionChatsPage extends HookConsumerWidget {
         : const Duration(milliseconds: 240);
     final transition = useAnimationController(duration: duration);
     useEffect(() {
+      if (android) return null;
       transition.animateTo(
         editing.value ? 1 : 0,
         duration: duration,
         curve: Curves.easeInOutCubic,
       );
       return null;
-    }, [editing.value, duration]);
+    }, [editing.value, duration, android]);
     final progress = useAnimation(transition);
     final searchColor = context.colors.brightness == Brightness.light
         ? lightColorScheme.surfaceContainerLow
         : darkColorScheme.surfaceContainerHigh;
+    final windowSize = ProfileWorkspace.windowSizeOf(context);
     final splitDuo =
         ios &&
         strip != null &&
-        usesConversationPanes(
-          context,
-          strip: strip,
-          windowSize:
-              View.of(context).physicalSize / View.of(context).devicePixelRatio,
-        );
+        usesConversationPanes(context, strip: strip, windowSize: windowSize);
     final regularPhone = ios && strip == null && isCompactDuoWindow(context);
-    final android = defaultTargetPlatform == TargetPlatform.android;
+    final fieldHeight = buzzSearchPageFieldHeight(context);
     final searchGutter = android ? Grid.gutter : Grid.xs;
-    final view = View.of(context);
-    final windowSize = view.physicalSize / view.devicePixelRatio;
+
     final row = ios
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
         : null;
@@ -365,30 +363,12 @@ class _SectionChatsPage extends HookConsumerWidget {
                               Expanded(
                                 child: android
                                     ? SizedBox(
-                                        height: buzzSearchPageFieldHeight(
+                                        height: fieldHeight,
+                                        child: BuzzSearchField.page(
                                           context,
-                                        ),
-                                        child: BuzzSearchField(
+                                          height: fieldHeight,
                                           controller: controller,
                                           focusNode: focus,
-                                          hintText: 'Search...',
-                                          iconColor:
-                                              navigationPrimaryForeground(
-                                                context,
-                                              ),
-                                          inputColor:
-                                              navigationPrimaryForeground(
-                                                context,
-                                              ),
-                                          placeholderColor:
-                                              context.colors.onSurfaceVariant,
-                                          surfaceColor: navigationSearchSurface(
-                                            context,
-                                          ),
-                                          isEditing: false,
-                                          reduceMotion: true,
-                                          motionDuration: Duration.zero,
-                                          onTap: focus.requestFocus,
                                           onChanged: (_) {},
                                           onSubmitted: (_) {},
                                         ),
@@ -452,7 +432,14 @@ class _SectionChatsPage extends HookConsumerWidget {
                                         ),
                                       ),
                               ),
-                              if (progress > 0)
+                              if (android)
+                                androidSearchAction(
+                                  context,
+                                  visible: editing.value,
+                                  tooltip: 'Cancel search',
+                                  onPressed: cancel,
+                                )
+                              else if (progress > 0)
                                 ClipRect(
                                   child: Align(
                                     widthFactor: progress,
@@ -474,18 +461,6 @@ class _SectionChatsPage extends HookConsumerWidget {
                                             else
                                               IconButton(
                                                 tooltip: 'Cancel search',
-                                                style: android
-                                                    ? androidNavigationButtonStyle(
-                                                        context,
-                                                      ).copyWith(
-                                                        backgroundColor:
-                                                            WidgetStatePropertyAll(
-                                                              navigationSearchSurface(
-                                                                context,
-                                                              ),
-                                                            ),
-                                                      )
-                                                    : null,
                                                 icon: const Icon(Icons.close),
                                                 onPressed: cancel,
                                               ),

@@ -1,4 +1,6 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:duo_kit/duo_kit.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -51,12 +53,44 @@ Offset duoRailAnchor(
 /// value.
 const double duoHeaderTopClearance = 24;
 
+/// The open Duo uses phone navigation in portrait. Its tall status inset
+/// distinguishes it from a tablet before UIKit measures the header.
+bool usesPhoneHomeToolbar(BuildContext context, {Size? windowSize}) {
+  final size = windowSize ?? MediaQuery.sizeOf(context);
+  return defaultTargetPlatform == TargetPlatform.iOS &&
+      (size.shortestSide < 600 ||
+          (size.height >= size.width &&
+              MediaQuery.viewPaddingOf(context).top > 50));
+}
+
 /// Whether Duo controls should use the compact cover arrangement.
 bool isCompactDuoWindow(BuildContext context) {
   // Subscribe to resizing even inside a pane whose MediaQuery is narrower.
   MediaQuery.sizeOf(context);
-  final view = View.of(context);
-  return (view.physicalSize / view.devicePixelRatio).shortestSide < 600;
+  return ProfileWorkspace.windowSizeOf(context).shortestSide < 600;
+}
+
+/// Center of the closed Duo's camera in portrait, in window coordinates.
+double? duoCoverCameraCenterY(BuildContext context) {
+  if (defaultTargetPlatform != TargetPlatform.iOS ||
+      !isCompactDuoWindow(context)) {
+    return null;
+  }
+  final size = View.of(context).physicalSize;
+  if (size.width >= size.height) return null;
+  final fold = FoldGeometry.of(context);
+  final strip = DuoToolbarScope.maybeStripOf(context) ?? fold.strip;
+  if (strip == null) return null;
+  for (final rect in fold.occlusions) {
+    if (strip.rect.overlaps(rect) &&
+        rect.width > 0 &&
+        (rect.width - rect.height).abs() < 1 &&
+        rect.center.dy < 100) {
+      return rect.center.dy;
+    }
+  }
+  // Some iOS versions report only the strip. Use duo_kit's cover dimensions.
+  return 29.3 + 37 / 2;
 }
 
 /// Carries window geometry through the independently sized conversation panes.
@@ -65,6 +99,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
     required this.strip,
     required this.active,
     this.showsAdjacentConversation = false,
+    this.besideConversation = false,
     this.contentInsets = EdgeInsets.zero,
     this.leadingSlots = 0,
     required super.child,
@@ -74,6 +109,10 @@ class DuoToolbarScope extends InheritedModel<Object> {
   final FoldStrip? strip;
   final bool active;
   final bool showsAdjacentConversation;
+
+  /// Whether this is the list pane laid out beside the conversation pane,
+  /// whether or not a conversation is selected.
+  final bool besideConversation;
   final EdgeInsets contentInsets;
 
   /// Space above detail actions for the workspace's persistent rail controls.
@@ -81,6 +120,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
 
   static const Object _stripAspect = #strip;
   static const Object _adjacentAspect = #adjacent;
+  static const Object _besideAspect = #beside;
 
   static DuoToolbarScope? maybeOf(BuildContext context) =>
       InheritedModel.inheritFrom<DuoToolbarScope>(context);
@@ -104,9 +144,19 @@ class DuoToolbarScope extends InheritedModel<Object> {
       )?.showsAdjacentConversation ??
       false;
 
+  /// Whether the enclosing pane is the list beside the conversation pane,
+  /// depending on nothing else.
+  static bool besideConversationOf(BuildContext context) =>
+      InheritedModel.inheritFrom<DuoToolbarScope>(
+        context,
+        aspect: _besideAspect,
+      )?.besideConversation ??
+      false;
+
   @override
   bool updateShouldNotify(DuoToolbarScope oldWidget) =>
       showsAdjacentConversation != oldWidget.showsAdjacentConversation ||
+      besideConversation != oldWidget.besideConversation ||
       strip != oldWidget.strip ||
       active != oldWidget.active ||
       contentInsets != oldWidget.contentInsets ||
@@ -120,6 +170,8 @@ class DuoToolbarScope extends InheritedModel<Object> {
       (dependencies.contains(_stripAspect) && strip != oldWidget.strip) ||
       (dependencies.contains(_adjacentAspect) &&
           showsAdjacentConversation != oldWidget.showsAdjacentConversation) ||
+      (dependencies.contains(_besideAspect) &&
+          besideConversation != oldWidget.besideConversation) ||
       (dependencies.contains(#contentInsets) &&
           contentInsets != oldWidget.contentInsets);
 }
@@ -165,8 +217,7 @@ class DuoToolbarPortal extends HookConsumerWidget {
         if (strip == null || actions.isEmpty) {
           return const SizedBox.shrink();
         }
-        final windowSize =
-            View.of(context).physicalSize / View.of(context).devicePixelRatio;
+        final windowSize = ProfileWorkspace.windowSizeOf(context);
         final anchor = duoRailAnchor(
           windowSize,
           strip,
@@ -198,6 +249,7 @@ class DuoToolbarPortal extends HookConsumerWidget {
                           .clamp(0.0, double.infinity),
                 ),
                 child: SingleChildScrollView(
+                  primary: false,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [

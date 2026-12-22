@@ -74,6 +74,7 @@ final class FakeExtensionHost extends ExtensionHost {
   Stream<ExtensionEvent> subscribe(
     List<ExtensionFilter> filters, {
     void Function()? onStoredEventsDelivered,
+    bool verified = false,
   }) {
     if (filters.length > maxExtensionFilters) {
       throw ArgumentError.value(
@@ -85,6 +86,7 @@ final class FakeExtensionHost extends ExtensionHost {
     final epoch = _identityEpoch;
     final subscription = FakeExtensionSubscription._(
       List.unmodifiable(filters),
+      verified,
       onStoredEventsDelivered,
       subscriptions.remove,
       () => _identityEpoch == epoch,
@@ -128,6 +130,7 @@ final class FakeExtensionHost extends ExtensionHost {
 final class FakeExtensionSubscription {
   FakeExtensionSubscription._(
     this.filters,
+    this.verified,
     void Function()? onStoredEventsDelivered,
     void Function(FakeExtensionSubscription) onDone,
     bool Function() sameIdentity,
@@ -156,6 +159,11 @@ final class FakeExtensionSubscription {
 
   /// The filters the extension subscribed with.
   final List<ExtensionFilter> filters;
+
+  /// Whether the extension asked for verified events. The fake checks
+  /// nothing: it delivers what the test adds, so a test of a verified
+  /// subscription adds only events the app would pass.
+  final bool verified;
 
   final void Function(FakeExtensionSubscription) _onDone;
   late final StreamController<Object> _controller;

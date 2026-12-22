@@ -38,10 +38,11 @@ import '../../shared/widgets/use_clock.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
 import 'channel.dart';
+import 'conversation_header.dart';
 import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
 import 'channel_link_navigation.dart';
-import 'open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'open_conversation.dart';
 import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
@@ -52,7 +53,7 @@ import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
 import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
-import 'composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
 import 'date_formatters.dart';
 import 'dm_channel_labels.dart';
 import 'day_divider.dart';
@@ -990,6 +991,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       reservesComposer: reservesComposer,
       safeBottom: safeBottom,
       child: FrostedScaffold(
+        conversationSheet: true,
         yieldHeaderToLandscapeKeyboard: true,
         foreground: threadViewportVisible
             ? Stack(
@@ -1139,6 +1141,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                             liveHead,
                           ...replies,
                         ],
+                        prefillWholeLevel: relayRepliesAvailable,
                       ),
                     ],
                   ),

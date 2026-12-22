@@ -20,6 +20,7 @@
 /// default. Extension tests use `package:buzz_extension_api/testing.dart`.
 library;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 /// The most filters one [ExtensionHost.subscribe] call may pass, the limit
@@ -44,10 +45,96 @@ abstract base class BuzzExtension {
   /// Called by the app when it builds its navigation. Keep it cheap and free
   /// of side effects; do work in the destination's widgets instead.
   ///
-  /// Every destination is listed in the app's community menu. Where there
-  /// is room, it also gets a navigation button; the order here sets which
-  /// get one first.
+  /// Every destination the user hasn't hidden (see
+  /// [ExtensionDestination.visibleByDefault]) is listed in the app's
+  /// community menu. Where there is room, it also gets a navigation button;
+  /// the order here sets which get one first.
   List<ExtensionDestination> destinations(ExtensionHost host);
+
+  /// Conversations where messages written by agents are quiet, for the
+  /// active identity, or `null` (the default) to name none.
+  ///
+  /// In a quiet conversation an agent's message doesn't count as unread,
+  /// doesn't earn attention (even when it mentions the user), isn't listed in
+  /// Activity or the Home recap, and doesn't move its conversation up the
+  /// list. It still draws as an ordinary message. People's messages there are
+  /// unaffected. Push notifications are unchanged.
+  ///
+  /// Direct messages are never quiet: the app ignores a named channel, or a
+  /// thread in one, that is a direct message, and treats a channel whose
+  /// type it doesn't know yet the same way, so an agent's DM always counts.
+  ///
+  /// The extension only names conversations; the app decides who is an
+  /// agent. A sender is an agent when its agent directory entry or its
+  /// profile's verified owner attestation says so, or when a message carries
+  /// one `relayed-from` tag naming an agent whose verified owner signed it.
+  /// Anyone else is a person, including a sender whose profile hasn't loaded:
+  /// their messages count until it loads and shows an agent. A message the
+  /// app has found quiet stays quiet until the app quits, even after its
+  /// conversation leaves every list, so removing a conversation doesn't turn
+  /// old messages unread. The app remembers the newest 10,000 quiet messages
+  /// per community and identity; once a conversation leaves every list, a
+  /// message older than those can count again when the app reads it next.
+  /// Changes apply to messages the app reads afterwards
+  /// and to unread messages it already holds.
+  ///
+  /// The app calls this at most once per run, with the host the destinations
+  /// get, and applies the listenable's value only while that value's
+  /// [QuietAgentConversations.identity] is active. Keep the value current
+  /// for the identity: list the conversations again after
+  /// [ExtensionHost.identityChanges] emits, or set the value to `null`.
+  ///
+  /// It is input, not authority: naming a conversation grants and hides
+  /// nothing. A call or a value that throws names nothing.
+  ValueListenable<QuietAgentConversations?>? quietAgentConversations(
+    ExtensionHost host,
+  ) => null;
+}
+
+/// The conversations an extension names for [identity] (see
+/// [BuzzExtension.quietAgentConversations]).
+final class QuietAgentConversations {
+  const QuietAgentConversations({
+    required this.identity,
+    required this.conversations,
+  });
+
+  /// The identity these conversations are for. The app ignores the value
+  /// while another identity is active.
+  final ExtensionIdentity identity;
+
+  final List<QuietAgentConversation> conversations;
+}
+
+/// A whole channel, or one thread in it.
+final class QuietAgentConversation {
+  /// Every message in the channel, threads included.
+  const QuietAgentConversation.channel(this.channelId) : rootId = null;
+
+  /// The thread whose root event is [rootId] (64 lowercase hex characters):
+  /// the root message and every reply under it. The app ignores a thread
+  /// whose root isn't a root event id of that form.
+  const QuietAgentConversation.thread(this.channelId, String this.rootId);
+
+  /// The channel's id, its `h` tag.
+  final String channelId;
+
+  /// The thread's root event id, or `null` for the whole channel.
+  final String? rootId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is QuietAgentConversation &&
+      other.channelId == channelId &&
+      other.rootId == rootId;
+
+  @override
+  int get hashCode => Object.hash(channelId, rootId);
+
+  @override
+  String toString() => rootId == null
+      ? 'QuietAgentConversation.channel($channelId)'
+      : 'QuietAgentConversation.thread($channelId, $rootId)';
 }
 
 /// A top-level entry an extension adds to the app's navigation.
@@ -57,9 +144,12 @@ final class ExtensionDestination {
     required this.label,
     required this.icon,
     required this.builder,
+    this.visibleByDefault = true,
   });
 
-  /// Identifier unique within its extension, for example `'home'`.
+  /// Identifier unique within its extension, for example `'home'`. The app
+  /// also keys the user's choice to show or hide the destination by it, so
+  /// keep it stable across releases.
   final String id;
 
   /// Short, user-visible label for the navigation entry.
@@ -70,6 +160,14 @@ final class ExtensionDestination {
 
   /// Builds the destination's page when the entry is selected.
   final WidgetBuilder builder;
+
+  /// Whether the navigation entry shows before the user has chosen.
+  ///
+  /// Settings lists every destination with a switch to show or hide it on
+  /// that device, which starts at this value and overrides it once changed.
+  /// A hidden destination has no navigation entry and isn't in the community
+  /// menu, and its page closes if it is open. Pass `false` for a destination people opt in to.
+  final bool visibleByDefault;
 }
 
 /// What the app offers an extension.
@@ -93,33 +191,45 @@ abstract base class ExtensionHost {
   /// filter keeps its own [ExtensionFilter.limit]. Passing more than
   /// [maxExtensionFilters] filters throws an [ArgumentError] at once.
   ///
-  /// Events are delivered as the relay sent them: the app does not verify
-  /// their ids or signatures. Verify them before trusting an author.
+  /// Unless [verified] is true, events are delivered as the relay sent
+  /// them: the app does not check their ids or signatures, so verify them
+  /// before trusting an author. With [verified], the app drops every event
+  /// whose pubkey isn't lowercase hex, whose id does not match its content
+  /// or whose signature does not match its id and pubkey, so a delivered
+  /// event's [ExtensionEvent.pubkey] is its author. It checks them off the
+  /// UI thread and still emits them in the order they arrived, with
+  /// [onStoredEventsDelivered] after the stored ones. It guarantees that what arrives is authentic, not that
+  /// nothing is missing: repeats are dropped by id before verification, so
+  /// a forged event that reuses a real event's id can hide the real one.
   ///
   /// [onStoredEventsDelivered] is called once, after the relay has sent
   /// every stored match (its EOSE) and those events have been emitted, so an
   /// extension can tell "still loading" from "nothing stored". If the
-  /// connection drops before then, the host asks again for everything, and
-  /// the callback waits for that answer. It is not called again when the
+  /// connection drops before the relay's EOSE, the host asks again for
+  /// everything, and the callback waits for that answer. It is not called again when the
   /// host reopens the subscription, and never after the stream has emitted
   /// an error or closed.
   ///
   /// Cancelling the subscription closes the relay subscription. The stream
   /// survives reconnects: once stored events have been delivered, it resumes
   /// from shortly before the newest event it has seen instead of fetching
-  /// history again; live-only filters (`limit: 0`) are asked for as given.
-  /// It ends when the active identity changes, without emitting anything still buffered for the previous identity: subscribe
-  /// again after [identityChanges] emits.
+  /// history again, and with [verified] only from events that passed;
+  /// live-only filters (`limit: 0`) are asked for as given. It ends when the
+  /// active identity changes, without emitting anything still buffered for
+  /// the previous identity: subscribe again after [identityChanges] emits.
   ///
   /// The stream emits these errors, then closes:
   ///
   /// - [StateError] when there is no active identity.
   /// - [ExtensionSubscriptionClosed] when the relay refuses or ends the
   ///   subscription.
-  /// - Other errors when the subscription can't be opened.
+  /// - Other errors when the subscription can't be opened, or, with
+  ///   [verified], when verification itself fails (not when an event fails
+  ///   it: that event is only dropped).
   Stream<ExtensionEvent> subscribe(
     List<ExtensionFilter> filters, {
     void Function()? onStoredEventsDelivered,
+    bool verified = false,
   });
 
   /// Signs [event] with the active identity (the API never hands the
@@ -203,8 +313,9 @@ final class ExtensionFilter {
   final int? limit;
 }
 
-/// A signed relay event (NIP-01), as the relay sent it. The app does not
-/// verify [id] or [sig].
+/// A signed relay event (NIP-01), as the relay sent it. The app verifies
+/// [id] and [sig] only for a subscription that asks it to (see
+/// [ExtensionHost.subscribe]).
 final class ExtensionEvent {
   const ExtensionEvent({
     required this.id,

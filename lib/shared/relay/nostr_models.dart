@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'relay_reconnect_policy.dart';
 import 'thread_reference.dart';
 
 // The latest Unix second DateTime can represent.
@@ -236,6 +237,22 @@ class NostrFilter {
     extensions: extensions,
   );
 
+  /// This filter for a replay after a reconnect, from where
+  /// [relayResumeSince] resumes given [lastSeenCreatedAt] and [liveUntil].
+  /// A subclass that keeps its own record of what it saw can pass that on.
+  NostrFilter resumedFrom({
+    required int? lastSeenCreatedAt,
+    required int? liveUntil,
+  }) {
+    final since = relayResumeSince(
+      originalSince: this.since,
+      until: until,
+      lastSeenCreatedAt: lastSeenCreatedAt,
+      liveUntil: liveUntil,
+    );
+    return since == null || since == this.since ? this : copyWithSince(since);
+  }
+
   /// The filters a REQ for this filter carries: just this one, unless a
   /// subclass stands for several sent together.
   List<Map<String, dynamic>> toReqFilters() => [toJson()];
@@ -261,17 +278,27 @@ class NostrFilter {
 @immutable
 class ProfileData {
   final String pubkey;
+  final String? name;
   final String? displayName;
   final String? avatarUrl;
   final String? about;
+  final String? timeZone;
   final String? nip05;
+
+  /// The profile declares itself an agent (`is_agent` or `isAgent` true in
+  /// its content), as desktop reads it. Unverified: it decides only whether a
+  /// DM wakes this identity, never permission to act for it.
+  final bool declaresAgent;
 
   const ProfileData({
     required this.pubkey,
+    this.name,
     this.displayName,
     this.avatarUrl,
     this.about,
+    this.timeZone,
     this.nip05,
+    this.declaresAgent = false,
   });
 
   factory ProfileData.fromEvent(NostrEvent event) {
@@ -282,14 +309,23 @@ class ProfileData {
     } catch (_) {}
     return ProfileData(
       pubkey: event.pubkey,
+      name: meta['name'] as String?,
       displayName:
           (meta['display_name'] as String?) ?? (meta['name'] as String?),
       avatarUrl: meta['picture'] as String?,
       about: meta['about'] as String?,
+      timeZone: switch (meta['tz']) {
+        String zone => zone,
+        _ => null,
+      },
       nip05: meta['nip05'] as String?,
+      declaresAgent: meta['is_agent'] == true || meta['isAgent'] == true,
     );
   }
 }
+
+/// A 64-character lowercase hex key.
+final _hexKey = RegExp(r'^[0-9a-f]{64}$');
 
 /// Parsed kind:39000 channel metadata.
 @immutable
@@ -326,6 +362,12 @@ class ChannelData {
   /// means member; anything but a single `member` value fails closed to guest.
   final bool joinsAsGuest;
 
+  /// The key the relay says signs this channel's member list (NIP-MA
+  /// `membership_authority`): lowercase hex, or null for a relay-managed
+  /// channel. Relay-signed, so it says who manages membership but proves
+  /// nothing on its own.
+  final String? membershipAuthority;
+
   const ChannelData({
     required this.id,
     required this.name,
@@ -342,6 +384,7 @@ class ChannelData {
     this.isArchived = false,
     this.isUnlisted = false,
     this.joinsAsGuest = false,
+    this.membershipAuthority,
   });
 
   factory ChannelData.fromEvent(NostrEvent event) {
@@ -424,6 +467,10 @@ class ChannelData {
       isArchived: isArchived,
       isUnlisted: event.tags.any((t) => t.isNotEmpty && t[0] == 'unlisted'),
       joinsAsGuest: joinsAsGuest,
+      membershipAuthority: switch (event.getTagValue('membership_authority')) {
+        final key? when _hexKey.hasMatch(key) => key,
+        _ => null,
+      },
     );
   }
 }

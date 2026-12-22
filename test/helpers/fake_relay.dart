@@ -44,6 +44,8 @@ class FakeRelay {
     });
   }
 
+  /// Other destinations reachable by this same session on a community switch.
+  final otherHosts = <String, FakeRelay>{};
   final nostr.Keys keys;
   final stored = <NostrEvent>[];
   final published = <NostrEvent>[];
@@ -54,8 +56,14 @@ class FakeRelay {
   /// The subscription ids clients closed, in order.
   final closes = <String>[];
   final unanswerable = <String>[];
-  final _rejections = <({bool Function(NostrEvent) match, String message})>[];
+  final _rejections =
+      <
+        ({bool Function(NostrEvent) match, String message, Future<void>? after})
+      >[];
+  final _requests = <bool Function(NostrEvent)>[];
   final _refusals =
+      <({bool Function(Map<String, dynamic>) match, String message})>[];
+  final _standingRefusals =
       <({bool Function(Map<String, dynamic>) match, String message})>[];
   final _stalls = <({bool Function(Map<String, dynamic>) match, int after})>[];
   final _queryFailures =
@@ -72,7 +80,9 @@ class FakeRelay {
 
   late final session = RelaySessionNotifier(
     socketFactory: _openSocket,
-    httpClient: MockClient(_handleHttp),
+    httpClient: MockClient(
+      (request) => (otherHosts[request.url.host] ?? this)._handleHttp(request),
+    ),
     // The production decoder runs in an isolate, whose result `fakeAsync`
     // cannot deliver. Parse inline with the same function instead.
     queryDecoder: (response) async => parseRelayQueryEvents(
@@ -99,6 +109,18 @@ class FakeRelay {
     bool Function(Map<String, dynamic> filter) match,
     String message,
   ) => _refusals.add((match: match, message: message));
+
+  /// Answers every REQ with a filter [match] accepts with CLOSED [message]
+  /// until the returned callback is called, as the relay refuses a reader
+  /// who is not a member of the channel.
+  void Function() refuseReqs(
+    bool Function(Map<String, dynamic> filter) match,
+    String message,
+  ) {
+    final rule = (match: match, message: message);
+    _standingRefusals.add(rule);
+    return () => _standingRefusals.remove(rule);
+  }
 
   /// Sends only the first [after] stored events of the next REQ with a
   /// filter [match] accepts, and never its EOSE, as a relay stalled partway
@@ -159,9 +181,22 @@ class FakeRelay {
   }
 
   /// The next published event that [match]es is answered `OK false` and is
-  /// neither stored nor fanned out.
-  void rejectNext(String message, {bool Function(NostrEvent)? match}) =>
-      _rejections.add((match: match ?? (_) => true, message: message));
+  /// neither stored nor fanned out. The answer waits for [after], as a relay
+  /// that is slow to refuse would.
+  void rejectNext(
+    String message, {
+    bool Function(NostrEvent)? match,
+    Future<void>? after,
+  }) => _rejections.add((
+    match: match ?? (_) => true,
+    message: message,
+    after: after,
+  ));
+
+  /// Published events that [match] are stored as requests, the way a relay
+  /// answers a membership change in a channel with a membership authority
+  /// (NIP-MA): `OK true "pending: ..."`.
+  void storeAsRequests(bool Function(NostrEvent) match) => _requests.add(match);
 
   /// Withholds OK for accepted events until the completer completes.
   Completer<void> holdOk() => _okHold = Completer<void>();
@@ -200,13 +235,14 @@ class FakeRelay {
     required void Function() onConnected,
     required void Function(Object? error) onDisconnected,
   }) {
+    final target = otherHosts[Uri.parse(wsUrl).host] ?? this;
     final socket = FakeRelaySocket._(
-      this,
+      target,
       onMessage: onMessage,
       onConnected: onConnected,
       onDisconnected: onDisconnected,
     );
-    sockets.add(socket);
+    target.sockets.add(socket);
     return socket;
   }
 
@@ -229,8 +265,13 @@ class FakeRelay {
         final filters = message.skip(2).cast<Map<String, dynamic>>().toList();
         void admit() {
           final refusal = _refusals.indexWhere((r) => filters.any(r.match));
-          if (refusal >= 0) {
-            final reason = _refusals.removeAt(refusal).message;
+          final standing = _standingRefusals
+              .where((r) => filters.any(r.match))
+              .firstOrNull;
+          if (refusal >= 0 || standing != null) {
+            final reason = refusal >= 0
+                ? _refusals.removeAt(refusal).message
+                : standing!.message;
             scheduleMicrotask(() => socket._reply(['CLOSED', subId, reason]));
             return;
           }
@@ -268,16 +309,22 @@ class FakeRelay {
     published.add(event);
     final index = _rejections.indexWhere((r) => r.match(event));
     if (index >= 0) {
-      final message = _rejections.removeAt(index).message;
-      scheduleMicrotask(() => socket._reply(['OK', event.id, false, message]));
+      final (:message, :after, match: _) = _rejections.removeAt(index);
+      scheduleMicrotask(() async {
+        await after;
+        socket._reply(['OK', event.id, false, message]);
+      });
       return;
     }
     stored.add(event);
     final okHold = _okHold?.future;
     final echoHold = _echoHold?.future;
+    final message = _requests.any((match) => match(event))
+        ? 'pending: stored for the membership authority'
+        : '';
     Future<void> ok() async {
       await okHold;
-      socket._reply(['OK', event.id, true, '']);
+      socket._reply(['OK', event.id, true, message]);
     }
 
     Future<void> echo() async {

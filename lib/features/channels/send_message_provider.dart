@@ -6,6 +6,7 @@ import 'queued_event_journal.dart';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel_management_provider.dart';
@@ -24,6 +25,7 @@ class SendMessage {
   final SignedEventRelay _signedEventRelay;
   final Future<List<ChannelMember>> Function(String channelId) _fetchMembers;
   final Map<String, UserProfile> Function() _readUserCache;
+  final Set<String> Function() _readKnownAgentPubkeys;
   final void Function(String channelId, NostrEvent event) _addLocalMessage;
   final void Function(String channelId, String eventId)
   _markLocalMessageForAnimation;
@@ -36,6 +38,7 @@ class SendMessage {
     required Future<List<ChannelMember>> Function(String channelId)
     fetchMembers,
     required Map<String, UserProfile> Function() readUserCache,
+    Set<String> Function()? readKnownAgentPubkeys,
     required void Function(String channelId, NostrEvent event) addLocalMessage,
     void Function(String channelId, String eventId)?
     markLocalMessageForAnimation,
@@ -46,6 +49,7 @@ class SendMessage {
   }) : _signedEventRelay = signedEventRelay,
        _fetchMembers = fetchMembers,
        _readUserCache = readUserCache,
+       _readKnownAgentPubkeys = readKnownAgentPubkeys ?? (() => const {}),
        _addLocalMessage = addLocalMessage,
        _markLocalMessageForAnimation =
            markLocalMessageForAnimation ?? ((_, _) {}),
@@ -62,7 +66,8 @@ class SendMessage {
   /// relay-validated `imeta` tags and NIP-30 `emoji` tags. [mayPublish] is
   /// asked after every wait, once the event is signed and shown locally and
   /// right before it is published; when it says no, nothing is published,
-  /// the local message is removed and this throws.
+  /// the local message is removed and this throws. A queued DM passes the
+  /// [dmPartners] saved with it instead of a [channel].
   Future<void> call({
     required String channelId,
     required String content,
@@ -70,6 +75,7 @@ class SendMessage {
     String? rootEventId,
     List<String>? mentionPubkeys,
     Channel? channel,
+    List<String>? dmPartners,
     List<List<String>> mediaTags = const [],
     FutureOr<void> Function(NostrEvent)? beforePublish,
     void Function()? validateDelivery,
@@ -81,17 +87,26 @@ class SendMessage {
     final explicitMentions =
         mentionPubkeys ?? await _resolveMentions(content, channelId);
     final authorPubkey = _signedEventRelay.pubkey;
-    final dmRecipientPubkeys = channel?.isDm == true
+    final author = authorPubkey?.toLowerCase();
+    final dmRecipientPubkeys = dmPartners != null
+        ? {
+            for (final partner in dmPartners)
+              if (partner.trim().isNotEmpty && partner.toLowerCase() != author)
+                partner.toLowerCase(),
+          }
+        : channel?.isDm == true
         ? await _fetchDmRecipientPubkeys(channelId, channel!, authorPubkey)
         : null;
-    final resolvedMentions = dmRecipientPubkeys != null
-        ? messageMentionPubkeys(
-            channel: channel!,
-            senderPubkey: authorPubkey,
-            explicitMentions: explicitMentions,
-            dmRecipientPubkeys: dmRecipientPubkeys,
-          )
-        : explicitMentions;
+    if (dmRecipientPubkeys != null) {
+      ComposerSendOrigin.didResolveDmPartners(dmRecipientPubkeys);
+    }
+    final resolvedMentions = messageMentionPubkeys(
+      senderPubkey: authorPubkey,
+      explicitMentions: explicitMentions,
+      dmPartners: dmRecipientPubkeys,
+      knownAgentPubkeys: _readKnownAgentPubkeys,
+      profiles: _readUserCache,
+    );
 
     final journal = QueuedEventJournal.current;
     final saved = journal?.event;
@@ -269,8 +284,10 @@ class SendMessage {
     try {
       members = await _fetchMembers(channelId);
     } catch (_) {
-      // Fall back to metadata below so an unavailable membership query does
-      // not block ordinary DM sends.
+      // Fall back to metadata below, as the composer's preflight does, so an
+      // unavailable membership query does not block ordinary DM sends. A
+      // cached roster is not used: it can predate a member the preflight
+      // already admitted from the metadata.
     }
 
     final author = authorPubkey?.toLowerCase();
@@ -425,6 +442,7 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
     fetchMembers: (channelId) =>
         ref.read(channelMembersProvider(channelId).future),
     readUserCache: () => ref.read(userCacheProvider),
+    readKnownAgentPubkeys: () => readSendAgentPubkeys(ref),
     addLocalMessage: (channelId, event) {
       if (timeline) {
         ref.read(messages(channelId).notifier).addLocalMessage(event);

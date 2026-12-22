@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../../shared/widgets/swipe_read_action.dart';
 import '../../shared/widgets/leading_section.dart';
@@ -11,6 +12,8 @@ import 'channel_sections/section_show_more.dart';
 import 'channel_sections/pin_shortcuts.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
 import '../../shared/widgets/native_route_controls.dart';
+import '../../shared/widgets/navigation_button_group.dart';
+import '../../shared/widgets/navigation_icon_button.dart';
 import '../../shared/emoji/emoji_picker.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -79,13 +82,12 @@ import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/avatar_image.dart';
-import '../../shared/widgets/bee_refresh_indicator.dart';
+import '../../shared/widgets/silent_refresh.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/buzz_setting_menu.dart';
 import '../../shared/widgets/buzz_titled_sheet_layout.dart';
 import '../../shared/widgets/ios_glass_navigation_action.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
-import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/widgets/top_level_page_header.dart';
@@ -119,7 +121,8 @@ import 'channel_sections/section_reorder_sheet.dart';
 import '../../shared/custom_emoji/custom_emoji.dart' show normalizeShortcode;
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/custom_emoji/custom_emoji_render.dart';
-import 'me/me_page.dart' show SoloChatTile, openConversationListDetails;
+import 'me/me_page.dart'
+    show FilteredSoloActions, SoloChatTile, openConversationListDetails;
 import 'me/me_unread_provider.dart';
 import 'me/me_section.dart' show soloSectionExpandedProvider;
 import 'channel_sections/channel_sections_storage.dart';
@@ -145,7 +148,6 @@ part 'channels_page/skeleton.dart';
 part 'channels_page/community.dart';
 part 'channels_page/community_switcher.dart';
 part 'channels_page/community_switcher_action.dart';
-part 'channels_page/header_actions.dart';
 
 enum _QuickAction { createChannel, newDm }
 
@@ -180,13 +182,13 @@ class ChannelsPage extends HookConsumerWidget {
     required this.unreadsPageBuilder,
     this.onSearch,
     this.messagesActionsBuilder,
+    this.messagesLeadingBuilder,
     this.soloSliver,
     this.newChannelAction,
     this.newDmAction,
     this.conversationStepper,
     this.onInbox,
     this.communityInvitePageBuilder,
-    this.communityAppearancePageBuilder,
     this.communitySwitcherAction,
     this.communityAvatarDestination,
     required this.onSettingsTransitionProgress,
@@ -204,6 +206,11 @@ class ChannelsPage extends HookConsumerWidget {
   /// standalone Channels header.
   final List<Widget> Function(VoidCallback openSwitcher, GlobalKey avatarKey)?
   messagesActionsBuilder;
+
+  /// Builds the Messages header's leading control, the community menu where
+  /// Home has one. Null leaves the slot empty.
+  final Widget Function(VoidCallback openSwitcher, GlobalKey avatarKey)?
+  messagesLeadingBuilder;
   final Widget? soloSliver;
   final ValueNotifier<VoidCallback?>? newChannelAction;
   final ValueNotifier<VoidCallback?>? newDmAction;
@@ -211,7 +218,7 @@ class ChannelsPage extends HookConsumerWidget {
   /// Filled with how the keyboard steps through this list's conversations.
   final ConversationStepperSlot? conversationStepper;
 
-  /// Opens global search from the header or the Messages list.
+  /// Opens global search from the header.
   final VoidCallback? onSearch;
 
   /// Opens the conversation inbox above the channel sections.
@@ -219,9 +226,6 @@ class ChannelsPage extends HookConsumerWidget {
 
   /// Builds the invite destination opened from the community sheet.
   final WidgetBuilder? communityInvitePageBuilder;
-
-  /// Builds the appearance destination opened from the community sheet.
-  final WidgetBuilder? communityAppearancePageBuilder;
 
   /// The workspace's Home menu can open the shared community switcher.
   final ValueNotifier<VoidCallback?>? communitySwitcherAction;
@@ -255,14 +259,25 @@ class ChannelsPage extends HookConsumerWidget {
       fontWeight: FontWeight.w600,
       color: navigationPrimaryForeground(context),
     );
-    final largeMessagesTitle =
-        messages && defaultTargetPlatform == TargetPlatform.iOS;
+    final iosMessages = messages && defaultTargetPlatform == TargetPlatform.iOS;
+    final androidMessages =
+        messages && defaultTargetPlatform == TargetPlatform.android;
     final strip =
         DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
-    final coverOptions =
-        largeMessagesTitle && strip != null && isCompactDuoWindow(context);
-    final androidTitle =
-        messages && defaultTargetPlatform == TargetPlatform.android;
+    final scrollingMessagesFilters =
+        (iosMessages && (strip != null || usesPhoneHomeToolbar(context))) ||
+        (androidMessages &&
+            strip == null &&
+            MediaQuery.sizeOf(context).shortestSide < 600 &&
+            !DuoToolbarScope.besideConversationOf(context));
+    final largeMessagesTitle = iosMessages && !scrollingMessagesFilters;
+    final duoPins = iosMessages && strip != null && soloSliver != null;
+    final androidTitle = androidMessages && !scrollingMessagesFilters;
+    // Beside a conversation, the list pane is too narrow for the title to
+    // collapse into the controls' row, so the big title stays as it is at
+    // rest while the list scrolls under it.
+    final fixedTitle =
+        androidTitle && DuoToolbarScope.besideConversationOf(context);
     final expandedTitleStyle = context.textTheme.headlineLarge?.copyWith(
       fontWeight: FontWeight.w700,
       color: context.colors.onSurface,
@@ -274,21 +289,25 @@ class ChannelsPage extends HookConsumerWidget {
                   (expandedTitleStyle?.height ?? 1.25) +
               Grid.xs
         : 0.0;
-    // Messages' chips are part of its header, so they stay as the list
-    // scrolls under it. The chip row's own slack is the gap under them.
+    // On phones and iOS Duo the chip row belongs to the scrolling inventory.
     final chipsHeight = messages ? topLevelFilterRowHeight(context) : 0.0;
     final headerBottomPadding =
         (messages ? 0.0 : _kTopSectionBottomPadding) +
         (largeMessagesTitle ? 2 * Grid.quarter : 0);
-    final topSectionHeight = frostedAppBarHeight(
-      context,
-      titleStyle: headerTitleStyle,
-
-      bottomHeight: headerBottomPadding + expandedTitleHeight + chipsHeight,
-      useNativeNavigation: !messages || largeMessagesTitle,
-      nativeLargeTitle: largeMessagesTitle,
-      alignWithStatusRegion: messages,
-    );
+    final topSectionHeight = scrollingMessagesFilters
+        ? phoneFilterToolbarHeight(context) + chipsHeight
+        : frostedAppBarHeight(
+            context,
+            titleStyle: headerTitleStyle,
+            bottomHeight:
+                headerBottomPadding + expandedTitleHeight + chipsHeight,
+            useNativeNavigation: !messages || largeMessagesTitle,
+            nativeLargeTitle: largeMessagesTitle,
+            alignWithStatusRegion: messages,
+          );
+    // Center the phone chips between the toolbar and first heading.
+    // The chip row includes 8pt on each side and the heading adds 4pt.
+    const firstSectionPadding = Grid.xs;
     // A sheet's dim barrier can't composite over Home's native soft edge, so
     // use the Flutter backdrop while another route covers this page.
     final headerNativeSuppressed = useValueNotifier(false);
@@ -307,26 +326,27 @@ class ChannelsPage extends HookConsumerWidget {
     final headerFrost = useValueNotifier(0.0);
     useEffect(() {
       void updateHeaderFrost() {
-        if (channelsScrollController.hasClients) {
-          listDepth.value = channelsScrollController.offset.clamp(
-            0.0,
-            double.infinity,
-          );
+        if (!channelsScrollController.hasClients) return;
+        final position = channelsScrollController.position;
+        final depth = max(0.0, position.pixels);
+        listDepth.value = depth;
+        final next =
+            (depth /
+                    (androidTitle
+                        ? expandedTitleHeight
+                        : _kHeaderFrostScrollDistance))
+                .clamp(0.0, 1.0);
+        // Skip tiny changes, but always land on the ends: at 1 the header
+        // takes over drawing the title.
+        if ((headerFrost.value - next).abs() > 0.001 ||
+            (next != headerFrost.value && (next == 0 || next == 1))) {
+          headerFrost.value = next;
         }
-        final next = !channelsScrollController.hasClients
-            ? 0.0
-            : (channelsScrollController.offset /
-                      (androidTitle
-                          ? expandedTitleHeight
-                          : _kHeaderFrostScrollDistance))
-                  .clamp(0.0, 1.0)
-                  .toDouble();
-        if ((headerFrost.value - next).abs() > 0.001) headerFrost.value = next;
       }
 
       channelsScrollController.addListener(updateHeaderFrost);
       return () => channelsScrollController.removeListener(updateHeaderFrost);
-    }, [channelsScrollController, expandedTitleHeight]);
+    }, [channelsScrollController, expandedTitleHeight, androidTitle]);
 
     // Cache the last successfully loaded channels so the UI never flashes
     // back to a loading state when the provider rebuilds (e.g. reconnect).
@@ -552,11 +572,18 @@ class ChannelsPage extends HookConsumerWidget {
       final role = ref.read(currentCommunityRoleProvider).unwrapPrevious();
       final canInvite = role.hasError || canManageCommunityInvites(role.value);
       unawaited(HapticFeedback.selectionClick());
+      if (OrganizationEnvironment.enabled &&
+          (!canInvite || communityInvitePageBuilder == null)) {
+        Navigator.of(
+          context,
+          rootNavigator: true,
+        ).push(MaterialPageRoute<void>(builder: settingsPageBuilder));
+        return;
+      }
       Widget menu(BuildContext _) => _CommunityMenuSheet(
         canInvite: canInvite,
         onSwitchCommunity: openCommunityGrid,
         invitePageBuilder: communityInvitePageBuilder,
-        appearancePageBuilder: communityAppearancePageBuilder,
       );
       final window = MediaQueryData.fromView(View.of(context));
       final bounded =
@@ -691,32 +718,47 @@ class ChannelsPage extends HookConsumerWidget {
       // Retain the inventory during header animation. List updates rebuild
       // only this body; parent updates still construct a fresh one.
       child: Consumer(
-        builder: (context, bodyRef, _) {
+        child: scrollingMessagesFilters
+            ? Padding(
+                padding: EdgeInsets.only(
+                  top: topSectionHeight - chipsHeight + phoneFilterTopGap,
+                  left: duoPins ? duoContentInsetsOf(context).left : 0,
+                  right: duoPins ? duoContentInsetsOf(context).right : 0,
+                ),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: chipsHeight,
+                  child: _MessagesQuickFilters(
+                    includeSolo: soloSliver != null,
+                    quick: quick,
+                    project: quickProject,
+                  ),
+                ),
+              )
+            : null,
+        builder: (context, bodyRef, filters) {
           final live = bodyRef.watch(channelsProvider);
           if (live.asData?.value case final data?) {
             cachedChannels.value = data;
           }
           return _ChannelsBody(
-            duoPins: largeMessagesTitle && strip != null && soloSliver != null,
+            duoPins: duoPins,
             optionsKey: messages ? optionsKey : null,
             quick: quick,
             quickProject: quickProject,
             soloSliver: soloSliver,
             onInbox: onInbox,
-            onSearch: messages ? onSearch : null,
             onReadyChanged: (ready) => bodyReady.value = ready,
             channels: cachedChannels.value,
             channelsAsync: live,
             showError: showError.value,
             sessionStatus: sessionState.status,
             currentPubkey: currentPubkey,
-            // Match the visible glass-button-to-title gap below the native
-            // title.
+            clipUnderHeader: fixedTitle,
+            scrollingFilters: filters,
             topSectionHeight:
                 topSectionHeight +
-                (largeMessagesTitle ? 11.0 : 0) -
-                // Rise with the header's own lift on the cover.
-                (coverOptions ? buzzNavigationActionSize - Grid.xxs : 0),
+                (scrollingMessagesFilters ? firstSectionPadding : 0),
             usesPinnedGradient: usesPinnedGradient,
             scrollController: channelsScrollController,
             onRefresh: () async {
@@ -734,172 +776,220 @@ class ChannelsPage extends HookConsumerWidget {
           );
         },
       ),
-      builder: (context, frostProgress, child) => FrostedScaffold(
-        extendBodyUnderRail:
-            largeMessagesTitle &&
-            strip != null &&
-            soloSliver != null &&
-            channels != null &&
-            !(showError.value && channelsAsync.hasError),
-        navigationScrollOffset: largeMessagesTitle ? listDepth : null,
-        backgroundColor: usesPinnedGradient
-            ? Colors.transparent
-            : context.colors.surface,
-        backgroundGradient: topSectionGradient,
-        appBar: FrostedAppBar(
-          key: headerKey,
-          onNativeReadyChanged: (ready) => nativeHeaderReady.value = ready,
-          nativeTitle: messages ? 'Messages' : '',
-          nativeLargeTitleWithActions: largeMessagesTitle,
-          useNativeNavigation: !messages || largeMessagesTitle,
-          nativeLargeTitle: largeMessagesTitle,
-          alignWithStatusRegion: messages,
-          nativeViewSuppressed: headerNativeSuppressed,
-          alignLargeTitleWithActions: coverOptions,
-          nativeLeading: messages
-              ? null
-              : IosNavigationAction(
-                  label: 'Community settings',
-                  onAvatarBoundsChanged: (bounds) {
-                    final header = headerKey.currentContext?.findRenderObject();
-                    if (header is RenderBox) {
-                      // Store native coordinates, then apply the current Home transform
-                      // when measuring the destination immediately before departure.
-                      nativeCommunityAvatarBounds.value =
-                          header.globalToLocal(bounds.topLeft) & bounds.size;
-                    }
-                  },
-                  avatarHidden: communityFlightActive.value,
-                  avatarIdentity: activeCommunity?.id,
-                  symbol: 'building.2.crop.circle',
-                  imageUrl: communityAvatar,
-                  avatarInitial: communityName.isEmpty
-                      ? '?'
-                      : communityName.substring(0, 1).toUpperCase(),
-                  onPressed: openCommunitySwitcher,
-                ),
-          nativeActions: messages
-              ? const []
-              : [
-                  if (onSearch != null)
-                    IosNavigationAction(
-                      label: 'Search',
-                      symbol: 'magnifyingglass',
-                      sharesBackground: false,
-                      icon: BuzzIcons.search300,
-                      onPressed: onSearch,
-                    ),
-                  IosNavigationAction(
-                    label: 'Create',
-                    symbol: 'plus',
-                    sharesBackground: false,
-                    icon: BuzzIcons.plus,
-                    children: [
-                      IosNavigationAction(
-                        label: 'New channel',
-                        symbol: 'number',
-                        onPressed: () =>
-                            openCreateAction(_QuickAction.createChannel),
-                      ),
-                      IosNavigationAction(
-                        label: 'New DM',
-                        symbol: 'bubble.left',
-                        onPressed: () => openCreateAction(_QuickAction.newDm),
-                      ),
-                    ],
+      builder: (context, frostProgress, child) {
+        // How far the big title has collapsed into the header's row.
+        final titleProgress = fixedTitle ? 0.0 : frostProgress;
+        final risingTitleStyle = TextStyle.lerp(
+          expandedTitleStyle,
+          headerTitleStyle,
+          titleProgress,
+        );
+        final textScaler = MediaQuery.textScalerOf(context);
+        return FrostedScaffold(
+          extendBodyUnderRail:
+              duoPins &&
+              channels != null &&
+              !(showError.value && channelsAsync.hasError),
+          navigationScrollOffset: largeMessagesTitle ? listDepth : null,
+          backgroundColor: usesPinnedGradient
+              ? Colors.transparent
+              : context.colors.surface,
+          backgroundGradient: topSectionGradient,
+          appBar: FrostedAppBar(
+            key: headerKey,
+            onNativeReadyChanged: (ready) => nativeHeaderReady.value = ready,
+            // Android phones omit the visual title but still announce the page.
+            nativeTitle:
+                androidMessages || (messages && !scrollingMessagesFilters)
+                ? 'Messages'
+                : '',
+            prefersSoftTopEdge: scrollingMessagesFilters,
+            nativeLargeTitleWithActions: largeMessagesTitle,
+            useNativeNavigation: !messages || largeMessagesTitle,
+            nativeLargeTitle: largeMessagesTitle,
+            alignWithStatusRegion: messages,
+            nativeViewSuppressed: headerNativeSuppressed,
+            nativeLeading: messages
+                ? null
+                : IosNavigationAction(
+                    label: 'Community settings',
+                    onAvatarBoundsChanged: (bounds) {
+                      final header = headerKey.currentContext
+                          ?.findRenderObject();
+                      if (header is RenderBox) {
+                        // Store native coordinates, then apply the current Home transform
+                        // when measuring the destination immediately before departure.
+                        nativeCommunityAvatarBounds.value =
+                            header.globalToLocal(bounds.topLeft) & bounds.size;
+                      }
+                    },
+                    avatarHidden: communityFlightActive.value,
+                    avatarIdentity: activeCommunity?.id,
+                    symbol: 'building.2.crop.circle',
+                    imageUrl: communityAvatar,
+                    avatarInitial: communityName.isEmpty
+                        ? '?'
+                        : communityName.substring(0, 1).toUpperCase(),
+                    onPressed: openCommunitySwitcher,
                   ),
-                ],
-          horizontalInset:
-              messages || defaultTargetPlatform == TargetPlatform.android
-              ? Grid.gutter
-              : _kTopSectionInset,
-          // Let the full Buzz gradient show at rest. Once the list begins to
-          // move beneath this row, build up blur over the first 64dp of scroll
-          // without adding the usual white frosted wash. The Buzz list is
-          // transparent, so the blurred pixels remain a continuation of the
-          // pinned gradient instead of turning into a white header.
-          frosted: messages || !usesPinnedGradient || frostProgress > 0,
-          alwaysFrosted: messages,
-          leading: largeMessagesTitle && strip != null
-              ? null
-              : messages
-              ? _MessagesOptionsButton(onPressed: displayOptions)
-              : _CommunityIndicator(
-                  onTap: openCommunitySwitcher,
-                  avatarKey: communityAvatarKey,
-                  hidden: communityFlightActive.value,
-                ),
-          centerTitle: messages,
-          titleStyle: headerTitleStyle,
+            nativeActions: messages
+                ? const []
+                : [
+                    if (onSearch != null)
+                      IosNavigationAction(
+                        label: 'Search',
+                        symbol: 'magnifyingglass',
+                        icon: BuzzIcons.search300,
+                        onPressed: onSearch,
+                      ),
+                    IosNavigationAction(
+                      label: 'Create',
+                      symbol: 'plus',
+                      icon: BuzzIcons.plus,
+                      children: [
+                        IosNavigationAction(
+                          label: 'New channel',
+                          symbol: 'number',
+                          onPressed: () =>
+                              openCreateAction(_QuickAction.createChannel),
+                        ),
+                        IosNavigationAction(
+                          label: 'New DM',
+                          symbol: 'bubble.left',
+                          onPressed: () => openCreateAction(_QuickAction.newDm),
+                        ),
+                      ],
+                    ),
+                  ],
+            horizontalInset:
+                messages || defaultTargetPlatform == TargetPlatform.android
+                ? Grid.gutter
+                : _kTopSectionInset,
+            // Let the full Buzz gradient show at rest. Once the list begins to
+            // move beneath this row, build up blur over the first 64dp of scroll
+            // without adding the usual white frosted wash. The Buzz list is
+            // transparent, so the blurred pixels remain a continuation of the
+            // pinned gradient instead of turning into a white header.
+            // A big title that stays has nothing scrolling under it: the
+            // list is clipped at the chips, so the header needs no surface
+            // and looks as it does at rest.
+            frosted:
+                !fixedTitle &&
+                (messages || !usesPinnedGradient || frostProgress > 0),
+            alwaysFrosted: messages && !fixedTitle && !scrollingMessagesFilters,
+            leading: messages
+                ? messagesLeadingBuilder?.call(
+                    openCommunityGrid,
+                    communityAvatarKey,
+                  )
+                : _CommunityIndicator(
+                    onTap: openCommunitySwitcher,
+                    avatarKey: communityAvatarKey,
+                    hidden: communityFlightActive.value,
+                  ),
+            centerTitle: messages,
+            titleStyle: headerTitleStyle,
 
-          automaticallyImplyLeading: !messages,
-          title: messages && (!androidTitle || frostProgress == 1)
-              ? Text('Messages', style: headerTitleStyle)
-              : null,
-          titleOverlay: androidTitle && frostProgress < 1
-              ? (toolbarHeight) => PositionedDirectional(
-                  top: toolbarHeight * (1 - frostProgress),
-                  start: Grid.gutter,
-                  end: Grid.gutter,
-                  height:
-                      expandedTitleHeight * (1 - frostProgress) +
-                      toolbarHeight * frostProgress,
-                  child: IgnorePointer(
-                    child: Align(
-                      alignment: AlignmentDirectional(-1 + frostProgress, 0),
+            automaticallyImplyLeading: !messages,
+            title:
+                messages &&
+                    !scrollingMessagesFilters &&
+                    (!androidTitle || titleProgress == 1)
+                ? Text('Messages', style: headerTitleStyle)
+                : null,
+            collapsingTitle: androidTitle && titleProgress < 1
+                ? FrostedCollapsingTitle(
+                    progress: titleProgress,
+                    restHeight: expandedTitleHeight,
+                    // Shrinks to fit its room, but no smaller than the
+                    // header's title, which it becomes at the end. A title
+                    // that stays big shrinks as far as its pane needs. The
+                    // ratio uses rendered sizes, since nonlinear text scaling
+                    // grows small sizes more than large ones.
+                    minScale: fixedTitle
+                        ? 0
+                        : min(
+                            1.0,
+                            textScaler.scale(headerTitleStyle?.fontSize ?? 17) /
+                                textScaler.scale(
+                                  risingTitleStyle?.fontSize ?? 17,
+                                ),
+                          ),
+                    child: IgnorePointer(
                       child: Semantics(
+                        namesRoute: true,
+                        headingLevel: 1,
                         header: true,
                         child: Text(
                           'Messages',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle.lerp(
-                            expandedTitleStyle,
-                            headerTitleStyle,
-                            frostProgress,
-                          ),
+                          style: risingTitleStyle,
                         ),
                       ),
                     ),
-                  ),
-                )
-              : null,
-          actions: largeMessagesTitle && strip != null
-              ? [_MessagesOptionsButton(onPressed: displayOptions)]
-              : messages
-              ? messagesActionsBuilder?.call(
-                      openCommunityGrid,
-                      communityAvatarKey,
-                    ) ??
-                    const []
-              : [
-                  _ChannelHeaderActions(
-                    onSearch: onSearch,
-                    onCreate: openCreateMenu,
-                  ),
-                ],
-          bottomHeight:
-              headerBottomPadding +
-              expandedTitleHeight * (1 - frostProgress) +
-              chipsHeight,
-          bottom: messages
-              ? Padding(
-                  padding: EdgeInsets.only(
-                    top: expandedTitleHeight * (1 - frostProgress),
-                  ),
-                  child: topLevelPageHeaderBottom(
-                    context,
-                    filters: _MessagesQuickFilters(
-                      quick: quick,
-                      project: quickProject,
+                  )
+                : null,
+            actions: messages
+                ? [
+                    // Display options sit left of the header's other actions,
+                    // so Search keeps the far edge it has on every tab.
+                    _MessagesOptionsButton(onPressed: displayOptions),
+                    ...switch (messagesActionsBuilder?.call(
+                          openCommunityGrid,
+                          communityAvatarKey,
+                        ) ??
+                        const <Widget>[]) {
+                      final rest when rest.isNotEmpty => [
+                        SizedBox(
+                          width: scrollingMessagesFilters ? Grid.xxs : Grid.xs,
+                        ),
+                        ...rest,
+                      ],
+                      _ => const <Widget>[],
+                    },
+                  ]
+                : [
+                    if (onSearch != null)
+                      NavigationIconButton(
+                        icon: IosGlassNavigationIcon.search,
+                        materialIcon: BuzzIcons.search300,
+                        semanticLabel: 'Search',
+                        onPressed: onSearch,
+                      ),
+                    NavigationIconButton(
+                      icon: IosGlassNavigationIcon.plus,
+                      materialIcon: BuzzIcons.plus,
+                      semanticLabel: 'Create',
+                      onPressed: openCreateMenu,
                     ),
-                  ),
-                )
-              : const SizedBox.expand(),
-          seeThrough: true,
-        ),
-        body: child!,
-      ),
+                  ],
+            bottomHeight:
+                headerBottomPadding +
+                expandedTitleHeight * (1 - titleProgress) +
+                (scrollingMessagesFilters ? 0 : chipsHeight),
+            bottom: scrollingMessagesFilters
+                ? null
+                : messages
+                ? Padding(
+                    padding: EdgeInsets.only(
+                      top: expandedTitleHeight * (1 - titleProgress),
+                    ),
+                    child: topLevelPageHeaderBottom(
+                      context,
+                      filters: _MessagesQuickFilters(
+                        includeSolo: soloSliver != null,
+                        quick: quick,
+                        project: quickProject,
+                      ),
+                    ),
+                  )
+                : const SizedBox.expand(),
+            seeThrough: true,
+          ),
+          body: child!,
+        );
+      },
     );
     return _RouteCurrencySync(
       current: routeCurrent,

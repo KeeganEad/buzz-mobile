@@ -1,3 +1,4 @@
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
@@ -26,9 +27,9 @@ const double androidNavigationActionSize = 48;
 /// with iOS's glyph size and surface.
 ButtonStyle androidNavigationButtonStyle(BuildContext context) =>
     IconButton.styleFrom(
-      backgroundColor: context.buzz.surfaceApp,
+      backgroundColor: lightHeaderFill(context) ?? context.buzz.surfaceApp,
       foregroundColor: context.buzz.textNavigation,
-      side: context.navigationControlStroke,
+      side: headerButtonStroke(context),
       shape: const CircleBorder(),
       padding: EdgeInsets.zero,
       iconSize: buzzNavigationIconSize,

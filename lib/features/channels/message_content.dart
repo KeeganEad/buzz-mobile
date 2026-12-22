@@ -1,5 +1,7 @@
 import 'message_reply_drag_target.dart';
 
+import '../../shared/hosted/browser_auth.dart';
+
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'dart:async';
@@ -41,6 +43,7 @@ import '../../shared/custom_emoji/custom_emoji_render.dart';
 import '../../shared/emoji/emoji_data_provider.dart';
 import '../../shared/emoji/emoji_only.dart';
 import 'channel_ids_by_name_provider.dart';
+import 'channels_provider.dart';
 import 'local_send_bubble_surface.dart';
 import 'media_viewer_page.dart';
 import 'native_photo_zoom_preview.dart';
@@ -117,6 +120,8 @@ String _safeDownloadedFilename(String filename) {
       .trim();
   return safe.isEmpty ? 'attachment' : safe;
 }
+
+final _authCallbackScheme = Uri.parse(BrowserAuth.callback).scheme;
 
 /// Renders message content with markdown formatting, @mentions, #channel links,
 /// and media-aware markdown images/videos.
@@ -820,8 +825,9 @@ class MessageContent extends HookConsumerWidget {
     }
 
     Future<void> openLink() async {
-      final uri = Uri.tryParse(url);
-      if (uri == null) return;
+      final parsed = Uri.tryParse(url);
+      if (parsed == null) return;
+      final uri = _navigationUri(ref, parsed);
 
       // Rendered channel URLs must use the same callback as `#channel`
       // references so detail-page callers can suppress self-navigation.
@@ -836,11 +842,23 @@ class MessageContent extends HookConsumerWidget {
         }
         return;
       }
-      if (uri.scheme != 'http' && uri.scheme != 'https') return;
-
-      final auth = ref.read(mediaGetAuthServiceProvider);
-      if (!auth.isRelayMediaUrl(url)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      final isWebLink = uri.scheme == 'http' || uri.scheme == 'https';
+      // Read only for web links: Open can outlive a deleted message's ref.
+      final auth = isWebLink ? ref.read(mediaGetAuthServiceProvider) : null;
+      if (auth == null || !auth.isRelayMediaUrl(url)) {
+        // Any other scheme (mailto:, tel:, itms-services:) goes to the OS,
+        // which knows which app handles it.
+        var opened = false;
+        try {
+          opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+        } on PlatformException {
+          opened = false;
+        }
+        if (opened || !context.mounted) return;
+        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+          const SnackBar(content: Text('Could not open link')),
+          kind: ToastKind.error,
+        );
         return;
       }
 
@@ -859,9 +877,15 @@ class MessageContent extends HookConsumerWidget {
       }
     }
 
-    // openLink handles only these schemes; the sheet hides Open for others.
-    final scheme = Uri.tryParse(url)?.scheme;
-    final canOpen = scheme == 'buzz' || scheme == 'http' || scheme == 'https';
+    // Every link with a scheme can be opened from its sheet; the OS decides
+    // which app. Only buzz and web links open on a tap: any other link shows
+    // its destination first, since a label can hide where it leads.
+    // The app's own sign-in callback scheme is left out: opening it would
+    // hand the app a callback for no sign-in and restart its login.
+    final scheme = Uri.tryParse(url)?.scheme ?? '';
+    final canOpen = scheme.isNotEmpty && scheme != _authCallbackScheme;
+    final opensOnTap =
+        scheme == 'buzz' || scheme == 'http' || scheme == 'https';
     void showActions() => _showLinkActions(
       context,
       url: url,
@@ -901,7 +925,7 @@ class MessageContent extends HookConsumerWidget {
     final recognizer = recognizers.forLink(url, text)
       ..onTap = (() {
         if (!context.mounted) return;
-        canOpen ? unawaited(openLink()) : showActions();
+        opensOnTap ? unawaited(openLink()) : showActions();
       })
       ..onHold = () {
         if (context.mounted) showActions();
@@ -985,6 +1009,10 @@ class _MessageImagePreview extends HookConsumerWidget {
               child: MediaImage(
                 url: url,
                 decodeWidth: previewDecodeWidth,
+                variant: MediaVariant.covering(
+                  previewDecodeWidth * MediaQuery.devicePixelRatioOf(context),
+                  imeta?.aspectRatio,
+                ),
                 fit: layout.fit,
                 semanticLabel: semanticLabel,
                 frameBuilder: (context, child, frame, synchronous) =>

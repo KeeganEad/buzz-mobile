@@ -22,7 +22,7 @@ class ReadStateState {
   final int retentionFloor;
 
   /// Whether the last read-state sync failed: the snapshot did not load or
-  /// an update was not published. Retries continue in the background.
+  /// decode, or an update was not published.
   final bool syncFailed;
 
   /// Whether the relay refused read state for the rest of this session.
@@ -131,6 +131,7 @@ class ReadStateState {
 }
 
 class ReadStateNotifier extends Notifier<ReadStateState> {
+  final _snapshotRevision = ValueNotifier(0);
   ReadStateManager? _manager;
   bool _isInitialized = false;
   // Device-local `msg:` forces: their channel, their thread root, and the
@@ -159,7 +160,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     // reconnect) must not rebuild the manager and drop session-local forced
     // unread flags. The listener below re-syncs on reconnect instead.
     ref.watch(relaySessionProvider.notifier);
-    ref.watch(activeCommunityProvider);
+    ref.watch(activeCommunityProvider.select((value) => value.value?.id));
 
     final nsec = relayConfig.nsec?.trim();
     if (nsec == null || nsec.isEmpty) {
@@ -188,6 +189,9 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       signedEventRelay: signedRelay,
       remoteEnabled: true,
       onChanged: () => _emitManagerState(manager),
+      onSnapshotChanged: () {
+        if (_manager == manager) _snapshotRevision.value++;
+      },
       isConnected: () =>
           ref.read(relaySessionProvider).status == SessionStatus.connected,
     );
@@ -214,7 +218,10 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
         unawaited(manager.flush(foldViewportReads: true));
       } else if (next == AppLifecycleState.resumed) {
         manager.maintainOverrideClock();
-        unawaited(manager.retrySync());
+        // Decided: while an unreadable marker blocks Mark unread, keep Retry
+        // visible. Recheck only on a Retry tap or reconnect. Network failures
+        // can still retry on resume.
+        unawaited(manager.retrySync(automatic: true));
       }
     });
 
@@ -275,6 +282,20 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     if (explicit) clearCovered(scope: contextId);
   }
 
+  /// Read precisely the messages represented by one grouped Inbox action.
+  void markMessagesRead(Map<String, int> messages) {
+    final manager = _currentManager;
+    if (manager == null) return;
+    final before = _forcedUnreadContexts.length;
+    for (final id in messages.keys) {
+      _forcedUnreadContexts.remove(msgContextKey(id));
+    }
+    if (!manager.markMessagesRead(messages) &&
+        before != _forcedUnreadContexts.length) {
+      _refreshForcedState();
+    }
+  }
+
   /// Ends the device-local marks a read covers, whether or not a frontier
   /// moved (NIP-RS Clearing): [displayed] messages, and for a catch-up or
   /// explicit read [scope], a channel's top-level messages or a
@@ -331,6 +352,30 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     );
     _refreshForcedState();
     return true;
+  }
+
+  /// Could advancing this frontier release a hidden local message mark?
+  bool coversUndisplayedMark(
+    String channelId,
+    String frontier,
+    Map<String, int> displayed,
+  ) {
+    for (final entry in state.forcedUnreadContexts.entries) {
+      if (entry.value != channelId ||
+          !entry.key.startsWith(msgContextPrefix) ||
+          displayed.containsKey(entry.key.substring(msgContextPrefix.length))) {
+        continue;
+      }
+      if (frontier == channelId) return true;
+      final force = _forcedUnreadContexts[entry.key];
+      if (force == null) continue;
+      final root = force.threadRootId;
+      if (root != null && frontier == threadContextKey(root)) return true;
+      if (force.channelCatchUp && frontier == activityContextKey(channelId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// End a manual unread without moving any read marker. Reading to the
@@ -485,7 +530,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       threadFollows: Map.unmodifiable(manager.threadFollows),
       threadFollowsIncomplete: manager.threadFollowsIncomplete,
       syncError: manager.syncError,
-      syncFailed: manager.syncError != null,
+      syncFailed: manager.syncFailed,
       syncUnsupported: manager.remoteUnsupported,
       loadPending: manager.loadPending,
       failedClears: manager.failedClears,
@@ -496,6 +541,38 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
 final readStateProvider = NotifierProvider<ReadStateNotifier, ReadStateState>(
   ReadStateNotifier.new,
 );
+
+/// Queue and HTTP dispatch both check this live verdict. Losing a snapshot
+/// invalidates only this provider, without rebuilding the channel list.
+final nipRsSettledProvider = Provider<bool>((ref) {
+  final state = ref.watch(readStateProvider);
+  final notifier = ref.read(readStateProvider.notifier);
+  final signal = notifier._snapshotRevision;
+  void changed() => ref.invalidateSelf();
+  signal.addListener(changed);
+  ref.onDispose(() => signal.removeListener(changed));
+  return state.isReady &&
+      !state.loadPending &&
+      notifier._manager?.snapshotRead == true;
+});
+
+/// The channels the reader marked unread themselves. Read state publishes a
+/// new value on every read-marker advance; this one notifies only when the
+/// set of marked channels changes.
+final forcedUnreadChannelIdsProvider =
+    NotifierProvider<_ForcedUnreadChannelIds, Set<String>>(
+      _ForcedUnreadChannelIds.new,
+    );
+
+class _ForcedUnreadChannelIds extends Notifier<Set<String>> {
+  @override
+  bool updateShouldNotify(Set<String> previous, Set<String> next) =>
+      !setEquals(previous, next);
+
+  @override
+  Set<String> build() =>
+      ref.watch(readStateProvider.select((r) => r.locallyForcedChannelIds));
+}
 
 String? _normalizePubkey(String? value) {
   final normalized = value?.trim().toLowerCase();
