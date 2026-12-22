@@ -5,6 +5,7 @@ import 'dart:math' show max;
 import 'package:buzz/app.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/activity/inbox_read_state.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
@@ -12,6 +13,7 @@ import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/shared/home/home_feed_snapshot_storage.dart';
 import 'package:buzz/shared/mentions/group_read.dart';
+import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/relay_author_provider.dart';
@@ -28,6 +30,8 @@ import 'quiet_agent_journey_support.dart';
 
 const _general = '11111111-1111-4111-8111-111111111111';
 const _eng = '22222222-2222-4222-8222-222222222222';
+// A DM with avery.
+const _dm = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
 // A channel the phone is not in.
 const _elsewhere = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
@@ -105,9 +109,13 @@ void main() {
     ('Home', 'saved card, same thread'),
     ('Home', 'saved card, thread opener'),
     ('Home', 'saved card, older group reply'),
+    ('Home', 'saved card, muted DM'),
     ('Activity', 'people filter marker'),
     ('Activity', 'people filter marker, reversed'),
     ('Activity', 'mention drops out'),
+    ('Activity', 'read elsewhere during menu'),
+    ('Activity', 'hidden mention before tap'),
+    ('Activity', 'read by own mark during menu'),
     ('Activity', 'people filter, agent arrives'),
     ('Activity', 'people filter, agent present'),
     ('Activity', 'filtered marker'),
@@ -155,6 +163,29 @@ void main() {
         ],
         beforeLaunch: (app) {
           app.relay.readerGroups.add(_eng);
+          if (scenario == 'saved card, muted DM') {
+            app.relay.seed([
+              app.relay.sign(
+                kind: 39002,
+                tags: [
+                  ['d', _dm],
+                  ['p', app.relay.pubkey],
+                  ['p', avery.public],
+                ],
+              ),
+              app.relay.sign(
+                kind: 39000,
+                tags: [
+                  ['d', _dm],
+                  ['name', 'avery'],
+                  ['t', 'dm'],
+                  ['private'],
+                  ['p', app.relay.pubkey],
+                  ['p', avery.public],
+                ],
+              ),
+            ]);
+          }
           switch (scenario) {
             case 'Retry':
               app.relay
@@ -583,6 +614,44 @@ void main() {
           }
           held.complete();
           await app.settle();
+        case 'saved card, muted DM':
+          // A muted DM: an older group mention, then a newer direct one,
+          // saved on one DM card. Relaunched with the group read held, both
+          // stay shown after the live cards take over, the group mention on
+          // the saved card.
+          container().read(channelMutesProvider.notifier).muteChannel(_dm);
+          for (final (text, tags) in [
+            ('@eng in our DM', ['g', _eng]),
+            ('you, specifically', ['p', app.relay.pubkey]),
+          ]) {
+            app.relay.deliver(
+              app.relay.sign(
+                kind: EventKind.streamMessage,
+                content: text,
+                createdAt: tick(),
+                author: avery,
+                tags: [
+                  ['h', _dm],
+                  tags,
+                ],
+              ),
+            );
+          }
+          await app.settle();
+          expect(app.sees('in our DM'), isTrue, reason: '${app.screen}');
+          expect(saved.cards.values.expand((c) => c), isNotEmpty);
+          await app.quit();
+          final held = app.relay.delayQuery(_marked);
+          await app.launch();
+          expect(container().read(catchUpFeedReadyProvider), isTrue);
+          expect(app.sees('in our DM'), isTrue, reason: '${app.screen}');
+          expect(
+            app.sees('you, specifically'),
+            isTrue,
+            reason: '${app.screen}',
+          );
+          held.complete();
+          await app.settle();
         case 'queued first read':
           // A first read that succeeds with another queued behind it stays
           // pending until that one answers.
@@ -803,6 +872,135 @@ void main() {
             await app.settle(const Duration(seconds: 1));
             expect(readAt(late, _elsewhere), isFalse);
           }
+        case 'read elsewhere during menu' || 'hidden mention before tap':
+          // Mentions filter, a channel the phone is not in, each mention its
+          // own row. Read elsewhere: the menu opens on A (t); B (t+5)
+          // arrives and is read on another device; after the tap, C (t+2)
+          // arrives unread: the watermark rose through nothing the menu did
+          // not hold. Hidden before tap: A (t) shows, B (t+20) was read on
+          // its own; C (t+10) arrives before the tap and stays unread.
+          final elsewhere = scenario == 'read elsewhere during menu';
+          final base = tick();
+          clock += 30;
+          NostrEvent mention(String text, int at) => app.relay.sign(
+            kind: EventKind.streamMessage,
+            content: text,
+            createdAt: at,
+            author: avery,
+            tags: [
+              ['h', _elsewhere],
+              ['p', app.relay.pubkey],
+            ],
+          );
+          final a = mention('mention A', base);
+          final b = mention('mention B', base + (elsewhere ? 5 : 20));
+          final c = mention('mention C', base + (elsewhere ? 2 : 10));
+          await open();
+          app.relay.deliver(a);
+          if (!elsewhere) app.relay.deliver(b);
+          await app.settle(const Duration(seconds: 1));
+          final reads = container().read(readStateProvider.notifier);
+          if (!elsewhere) {
+            reads.markContextRead(
+              msgContextKey(b.id),
+              b.createdAt,
+              explicit: true,
+            );
+            await app.settle(const Duration(seconds: 1));
+          }
+          await chooseFilter('Mentions');
+          await tester.longPress(
+            find
+                .ancestor(
+                  of: find.byKey(ValueKey('inbox-row-${a.id}')),
+                  matching: find.byWidgetPredicate(
+                    (widget) => widget is InboxReadSwipe && !widget.isRead,
+                  ),
+                )
+                .first,
+          );
+          await app.settle(const Duration(milliseconds: 500));
+          if (elsewhere) {
+            app.relay.deliver(b);
+            await app.settle(const Duration(seconds: 1));
+            reads.markContextRead(
+              msgContextKey(b.id),
+              b.createdAt,
+              explicit: true,
+            );
+          } else {
+            app.relay.deliver(c);
+          }
+          await app.settle(const Duration(seconds: 1));
+          await tester.tap(find.text('Mark as read'));
+          await app.settle(const Duration(seconds: 1));
+          if (elsewhere) {
+            app.relay.deliver(c);
+            await app.settle(const Duration(seconds: 1));
+          }
+          expect(readAt(a, _elsewhere), isTrue);
+          expect(readAt(c, _elsewhere), isFalse);
+        case 'read by own mark during menu':
+          // Mentions filter, a channel the phone is not in, each mention its
+          // own row: A (t) shows; B (t+5) is unread and D (t+20) already
+          // read by its own mark when the menu opens. B is read by its own
+          // mark during the menu. After the tap, C (t+10) arrives unread:
+          // the build's marks scan to B, so the watermark stays below it
+          // (main's t+4; Cerveau's guard keeps it at t).
+          final base = tick();
+          clock += 30;
+          NostrEvent mention(String text, int at) => app.relay.sign(
+            kind: EventKind.streamMessage,
+            content: text,
+            createdAt: at,
+            author: avery,
+            tags: [
+              ['h', _elsewhere],
+              ['p', app.relay.pubkey],
+            ],
+          );
+          final a = mention('mention A', base);
+          final b = mention('mention B', base + 5);
+          final c = mention('mention C', base + 10);
+          final d = mention('mention D', base + 20);
+          await open();
+          for (final e in [a, b, d]) {
+            app.relay.deliver(e);
+          }
+          await app.settle(const Duration(seconds: 1));
+          final reads = container().read(readStateProvider.notifier);
+          reads.markContextRead(
+            msgContextKey(d.id),
+            d.createdAt,
+            explicit: true,
+          );
+          await app.settle(const Duration(seconds: 1));
+          await chooseFilter('Mentions');
+          await tester.longPress(
+            find
+                .ancestor(
+                  of: find.byKey(ValueKey('inbox-row-${a.id}')),
+                  matching: find.byWidgetPredicate(
+                    (widget) => widget is InboxReadSwipe && !widget.isRead,
+                  ),
+                )
+                .first,
+          );
+          await app.settle(const Duration(milliseconds: 500));
+          reads.markContextRead(
+            msgContextKey(b.id),
+            b.createdAt,
+            explicit: true,
+          );
+          await tester.tap(find.text('Mark as read'));
+          await app.settle(const Duration(seconds: 1));
+          app.relay.deliver(c);
+          await app.settle(const Duration(seconds: 1));
+          expect(
+            container().read(readStateProvider).effectiveTimestamp(_elsewhere),
+            lessThanOrEqualTo(base + 4),
+          );
+          expect(readAt(c, _elsewhere), isFalse);
         case 'mention drops out':
           // Mentions filter, a channel the phone is not in: direct mentions
           // A (t) and B (t+10), each its own row. While Mark as read is open

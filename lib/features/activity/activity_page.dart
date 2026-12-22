@@ -436,36 +436,38 @@ class ActivityPage extends HookConsumerWidget {
           (rootId == null ||
               (isThreadReply(e.tags) &&
                   threadReferenceOf(e.tags).rootId == rootId));
-      // The current list and marks, read at the tap: a menu can outlive the
-      // build, and the watermark stops short of what arrived meanwhile.
-      final loadedNow = loadedFor.value == ref.read(relayConfigProvider);
-      final current = ref.read(
-        loadedNow ? inboxItemsProvider : observedInboxItemsProvider,
-      );
+      // As main's scan: the menu's own list and what the row shows, judged
+      // by the build's marks, raise the watermark. What the lists hold at
+      // the tap, judged by the tap's marks, can only lower it (a menu can
+      // outlive the build).
       final reads = ref.read(readStateProvider);
-      bool unseen(FeedItem e) =>
-          !shown.containsKey(e.id) &&
-          !isInboxEventRead(e, markerOf: reads.effectiveTimestamp);
       final events = {
         for (final e in [
-          ...current.expand((i) => i.groupItems),
+          ...allItems.expand((i) => i.groupItems),
           ...shown.values,
         ])
           if (inContext(e)) e.id: e,
       }.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
       int? cap;
       for (final e in events) {
-        if (unseen(e)) {
+        if (!shown.containsKey(e.id) &&
+            !isInboxEventRead(e, markerOf: markerOf)) {
           // Never past where the scan had got to (ties included).
           if (cap == null || cap >= e.createdAt) cap = e.createdAt - 1;
           break;
         }
         cap = e.createdAt;
       }
-      // One the menu's list held that has since dropped out of the current
-      // list, still unread, only lowers the watermark.
-      for (final e in allItems.expand((i) => i.groupItems)) {
-        if (cap != null && e.createdAt <= cap && inContext(e) && unseen(e)) {
+      for (final e in [
+        ...allItems.expand((i) => i.groupItems),
+        ...ref.read(inboxItemsProvider).expand((i) => i.groupItems),
+        ...ref.read(observedInboxItemsProvider).expand((i) => i.groupItems),
+      ]) {
+        if (cap != null &&
+            e.createdAt <= cap &&
+            inContext(e) &&
+            !shown.containsKey(e.id) &&
+            !isInboxEventRead(e, markerOf: reads.effectiveTimestamp)) {
           cap = e.createdAt - 1;
         }
       }
@@ -579,13 +581,12 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     // Whether the marker [item] would move reads an unread event the row
-    // didn't show, in the current inbox or Activity's feed, or the feed
-    // hasn't loaded. Main's behaviour without a group read.
+    // didn't show, in the current inbox lists, or Activity's feed hasn't
+    // loaded. Main's behaviour without a group read.
     bool outlivedRow(InboxItem item) {
       if (!groupReadInPlayFrom(ref)) return false;
       final feed = ref.read(activityProvider);
-      final loaded = feed.asData?.value;
-      if (loaded == null || feed.isLoading) return true;
+      if (feed.asData == null || feed.isLoading) return true;
       final root = item.conversationId.startsWith('dm:')
           ? null
           : item.threadRootId;
@@ -609,15 +610,12 @@ class ActivityPage extends HookConsumerWidget {
           !shown.contains(e.id) &&
           !isInboxEventRead(e, markerOf: reads.effectiveTimestamp) &&
           isInboxEventRead(e, markerOf: after);
-      return ref
-              .read(inboxItemsProvider)
-              .any((row) => [row.item, ...row.groupItems].any(readUnseen)) ||
-          [
-            ...loaded.mentions,
-            ...loaded.needsAction,
-            ...loaded.activity,
-            ...loaded.agentActivity,
-          ].any(readUnseen);
+      // The inbox lists, which hold only what can be read (no deleted,
+      // muted or quiet events); the first follows Activity's feed.
+      return [
+        ...ref.read(inboxItemsProvider),
+        ...ref.read(observedInboxItemsProvider),
+      ].any((row) => [row.item, ...row.groupItems].any(readUnseen));
     }
 
     // Sticky tablet dates and Android's segmented stack own different exits.

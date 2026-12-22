@@ -113,9 +113,10 @@ final _homeSavedGroupCardsProvider = Provider<List<CatchUpEntry>>((ref) {
 
 bool _mentionsGroup(CatchUpEntry card) =>
     readGroupMentionTags(card.tags).isNotEmpty ||
+    // A DM card keeps no mention ids: its messages' own group tags say.
     card.channelMessages.any(
       (event) =>
-          card.mentionIds.contains(event.id) &&
+          (card.channel.isDm || card.mentionIds.contains(event.id)) &&
           readGroupMentionTags(event.tags).isNotEmpty,
     );
 
