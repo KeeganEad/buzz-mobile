@@ -50,70 +50,76 @@ Future<void> _waitForPreview(WidgetTester tester, bool Function() ready) async {
 void carouselPreviewTests() {
   for (final target in ['stale external', 'large', 'original']) {
     final relay = target != 'stale external';
-    testWidgets('deferred $target reuses a completed write at another width', (
-      tester,
-    ) async {
-      const base = 'https://relay.example';
-      final url = relay
-          ? '$base/media/${'ef' * 32}.png'
-          : 'https://example.com/stale.png';
-      final disk = _PreviewCache(url, relay)..release.complete();
-      final requests = <String>[];
-      final client = MockClient((request) async {
-        requests.add(request.url.toString());
-        return http.Response.bytes(
-          base64Decode(
-            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-          ),
-          200,
-          headers: {'content-type': 'image/png'},
-        );
-      });
-      addTearDown(client.close);
-      final provider = MediaImageProvider(
-        url: url,
-        auth: MediaGetAuthService(baseUrl: base, nsec: null),
-        client: client,
-        diskCache: disk,
-        variant: target == 'large' ? MediaVariant.large : null,
-      );
-      final widths = <int>[];
-      void record(ImageInfo image, bool sync) {
-        widths.add(image.image.width);
-        image.dispose();
-      }
+    for (final webp in [false, if (target == 'large') true]) {
+      testWidgets(
+        'deferred $target reuses a completed ${webp ? "WebP" : "PNG"} write at another width',
+        (tester) async {
+          const base = 'https://relay.example';
+          final url = relay
+              ? '$base/media/${'ef' * 32}.png'
+              : 'https://example.com/stale.png';
+          final disk = _PreviewCache(url, relay)..release.complete();
+          final requests = <String>[];
+          final client = MockClient((request) async {
+            requests.add(request.url.toString());
+            return http.Response.bytes(
+              base64Decode(
+                webp
+                    ? 'UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=='
+                    : 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+              ),
+              200,
+              headers: {'content-type': webp ? 'image/webp' : 'image/png'},
+            );
+          });
+          addTearDown(client.close);
+          final provider = MediaImageProvider(
+            url: url,
+            auth: MediaGetAuthService(baseUrl: base, nsec: null),
+            client: client,
+            diskCache: disk,
+            variant: target == 'large' ? MediaVariant.large : null,
+          );
+          final widths = <int>[];
+          void record(ImageInfo image, bool sync) {
+            widths.add(image.image.width);
+            image.dispose();
+          }
 
-      final hidden = provider.resolve(ImageConfiguration.empty);
-      final preload = MediaPrecacheListener(record);
-      hidden.addListener(preload);
-      await _waitForPreview(tester, () => widths.isNotEmpty);
-      hidden.removeListener(preload);
-      expect(widths, [2]);
-      expect(requests, isEmpty);
-      final other = ResizeImage(
-        provider,
-        width: 1,
-      ).resolve(ImageConfiguration.empty);
-      final visible = ImageStreamListener(record);
-      other.addListener(visible);
-      await _waitForPreview(tester, () => disk.saved.isCompleted);
-      other.removeListener(visible);
-      await tester.pump();
-      widths.clear();
-      final restored = provider.resolve(ImageConfiguration.empty);
-      expect(restored.completer, same(hidden.completer));
-      restored.addListener(visible);
-      expect(widths, [2]);
-      await _waitForPreview(
-        tester,
-        () => widths.length > 1 || requests.length > 1,
+          final hidden = provider.resolve(ImageConfiguration.empty);
+          final preload = MediaPrecacheListener(record);
+          hidden.addListener(preload);
+          await _waitForPreview(tester, () => widths.isNotEmpty);
+          hidden.removeListener(preload);
+          expect(widths, [2]);
+          expect(requests, isEmpty);
+          final other = ResizeImage(
+            provider,
+            width: 1,
+          ).resolve(ImageConfiguration.empty);
+          final visible = ImageStreamListener(record);
+          other.addListener(visible);
+          await _waitForPreview(tester, () => disk.saved.isCompleted);
+          other.removeListener(visible);
+          await tester.pump();
+          widths.clear();
+          final restored = provider.resolve(ImageConfiguration.empty);
+          expect(restored.completer, same(hidden.completer));
+          restored.addListener(visible);
+          expect(widths, [2]);
+          await _waitForPreview(
+            tester,
+            () => widths.length > 1 || requests.length > 1,
+          );
+          final large = url.replaceFirst('.png', '.large.webp');
+          expect(requests, [target == 'large' ? large : url]);
+          expect(disk.writes.keys, [webp ? large : url]);
+          expect(widths, [2, 1]);
+          restored.removeListener(visible);
+          await disk.dispose();
+        },
       );
-      expect(requests, hasLength(1));
-      expect(widths, [2, 1]);
-      restored.removeListener(visible);
-      await disk.dispose();
-    });
-
+    }
     testWidgets('hidden fifth photo waits for a reader ($target)', (
       tester,
     ) async {
