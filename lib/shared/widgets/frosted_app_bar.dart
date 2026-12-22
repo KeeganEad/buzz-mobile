@@ -244,6 +244,9 @@ class FrostedAppBar extends StatelessWidget {
   /// surrounding scroll scope reports content beneath the controls.
   final bool frosted;
 
+  /// A containing header already supplies the backdrop for these controls.
+  final bool externalBackdrop;
+
   /// Keeps the backdrop stable regardless of scroll state on both platforms.
   /// Conversation headers use this while their timeline and composer resize.
   final bool alwaysFrosted;
@@ -356,6 +359,7 @@ class FrostedAppBar extends StatelessWidget {
     this.horizontalInset,
     this.iconColor,
     this.frosted = true,
+    this.externalBackdrop = false,
     this.alwaysFrosted = false,
   }) : assert(bottom == null || bottomHeight > 0);
 
@@ -1050,6 +1054,9 @@ class FrostedAppBar extends StatelessWidget {
       );
     }
 
+    if (externalBackdrop) {
+      return Positioned(top: 0, left: 0, right: 0, child: background);
+    }
     final child = NavigationBackdrop(
       active: paintsFrost,
       fade: seeThrough,

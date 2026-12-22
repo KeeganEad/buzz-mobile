@@ -160,9 +160,10 @@ void main() {
   };
 
   Future<Widget> buildTestable({
-    Provider<List<Channel>>? manualChannels,
     bool Function()? blockOpen,
     bool withPane = false,
+    bool stickyDates = false,
+    Provider<List<Channel>>? manualChannels,
     HomeFeedResponse? feed,
     ActivityNotifier Function()? activityNotifier,
     Map<String, UserProfile>? users,
@@ -229,11 +230,12 @@ void main() {
                 tabReselection: tabReselection,
                 // As a top-level tab, Activity gets the shared header.
                 showClose: !tab,
-                manualChannels: manualChannels,
                 attentionGroups: groups,
                 senderFilter: senderFilter,
                 sortOrder: sortOrder,
                 segmentControl: segments,
+                stickyDates: stickyDates,
+                manualChannels: manualChannels,
                 typeFilter: typeFilter,
                 leading: blockOpen != null
                     ? HookBuilder(
@@ -304,6 +306,91 @@ void main() {
     );
   }
 
+  for (final home in [false, true]) {
+    testWidgets('new DM leads a saved reminder with Home groups $home', (
+      tester,
+    ) async {
+      final chat = Channel(
+        id: 'dm',
+        name: 'Alice',
+        channelType: 'dm',
+        visibility: 'private',
+        description: '',
+        createdBy: 'me_pk',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      FeedItem post(String id, int time) => FeedItem(
+        id: id,
+        kind: 9,
+        pubkey: testMention.pubkey,
+        content: id,
+        createdAt: time,
+        channelId: chat.id,
+        channelName: chat.name,
+        tags: const [],
+        category: 'activity',
+      );
+      final earlier = post('earlier', now - 30);
+      final newer = post('newer', now - 10);
+      await tester.pumpWidget(
+        await buildTestable(
+          channels: [chat],
+          manualChannels: Provider<List<Channel>>((_) => []),
+          readContexts: {chat.id: now - 20},
+          forced: {msgContextKey(earlier.id): chat.id},
+          groups: home
+              ? Provider<List<AttentionGroup>?>(
+                  (_) => [
+                    (events: [newer], soloMarks: const <String, int>{}),
+                  ],
+                )
+              : null,
+          feed: HomeFeedResponse(
+            mentions: [],
+            needsAction: [],
+            agentActivity: [],
+            activity: [newer],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+      );
+      scope.read(markedMessagesProvider.notifier).remember(earlier);
+      await tester.pumpAndSettle();
+      final row = find.byKey(const ValueKey('inbox-row-newer'));
+      expect(row, findsOneWidget);
+      expect(find.byKey(const ValueKey('inbox-row-earlier')), findsNothing);
+      if (home) {
+        scope.read(soloPreviewInvalidationsProvider.notifier).add([earlier.id]);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('inbox-row-earlier')), findsNothing);
+        return;
+      }
+      await tester.drag(row, const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(_unreadRow(newer.id), findsNothing);
+      expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+      await tester.drag(row, const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+      expect(
+        scope.read(inboxLocalStateProvider).unreadBaselines,
+        contains(newer.id),
+      );
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+            .initialMessageId,
+        newer.id,
+      );
+    });
+  }
   for (final kind in ['mention', 'thread', 'channel', 'DM']) {
     testWidgets(
       'manual $kind gets the normal Activity row and read round trip',
@@ -1202,6 +1289,27 @@ void main() {
         tester.element(find.byType(ActivityPage)),
       );
       final reads = scope.read(readStateProvider.notifier);
+      void loadEdit(int revision) {
+        scope.read(
+          Provider<void>(
+            (ref) => invalidateSoloHistory(ref, [
+              NostrEvent(
+                id: 'edit-$revision',
+                kind: EventKind.streamMessageEdit,
+                pubkey: 'bob_pk',
+                content: 'revision $revision',
+                createdAt: now + revision,
+                sig: '',
+                tags: [
+                  ['e', 'a' * 64],
+                ],
+              ),
+            ]),
+          ),
+        );
+      }
+
+      loadEdit(1);
       for (final id in ['a' * 64, 'b' * 64]) {
         scope
             .read(markedMessagesProvider.notifier)
@@ -1230,7 +1338,7 @@ void main() {
       expect(scope.exists(channelMembersProvider('ch1')), isFalse);
       sender.value = 'Anyone';
       await tester.pumpAndSettle();
-      scope.read(soloPreviewInvalidationsProvider.notifier).add(['a' * 64]);
+      loadEdit(2);
       await tester.pumpAndSettle();
       await tester.drag(
         find.textContaining('Message preview unavailable'),
@@ -1242,6 +1350,29 @@ void main() {
       });
       expect(find.textContaining('Saved b'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
+      final cache = scope.read(markedMessagesProvider.notifier);
+      for (var n = 0; n < 128; n++) {
+        cache.remember(
+          FeedItem(
+            id: 'other-$n',
+            kind: 9,
+            pubkey: 'bob_pk',
+            content: 'other',
+            createdAt: now,
+            channelId: 'ch1',
+            channelName: 'general',
+            tags: const [],
+            category: 'channel',
+          ),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Saved b'), findsNothing);
+      expect(find.widgetWithText(ListTile, 'general'), findsOneWidget);
+      expect(
+        scope.read(readStateProvider).isForcedUnread(msgContextKey('b' * 64)),
+        isTrue,
+      );
     },
   );
 
@@ -2403,6 +2534,396 @@ void main() {
     expect(find.text('Due now'), findsOneWidget);
   });
 
+  testWidgets('offscreen Unread changes do not start member requests', (
+    tester,
+  ) async {
+    final channels = [
+      for (var i = 0; i <= 10; i++)
+        Channel(
+          id: 'unread-$i',
+          name: 'unread-$i',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'x',
+          createdAt: DateTime(2025),
+          memberCount: 5,
+          isMember: true,
+        ),
+      testChannels.last,
+    ];
+    final now =
+        DateUtils.dateOnly(
+          DateTime.now(),
+        ).subtract(const Duration(hours: 36)).millisecondsSinceEpoch ~/
+        1000;
+    HomeFeedResponse snapshot(int count) => HomeFeedResponse(
+      mentions: [
+        for (var i = 11 - count; i < 46; i++)
+          FeedItem(
+            id: 'item-$i',
+            kind: 9,
+            pubkey: testMention.pubkey,
+            content: i == 9 || i == 29
+                ? 'A taller mention\nwith a second line'
+                : 'Update $i',
+            createdAt:
+                now -
+                i -
+                (i < 29
+                    ? 0
+                    : i == 29
+                    ? 86400
+                    : 172800),
+            channelId: i < 11 ? channels[i].id : 'ch2',
+            channelName: i < 11 ? channels[i].name : 'engineering',
+            tags: const [],
+            category: 'mention',
+          ),
+      ],
+      needsAction: const [],
+      activity: const [],
+      agentActivity: const [],
+    );
+    final feed = _FakeActivityNotifier(snapshot(10));
+    final starts = <String>[];
+    await tester.pumpWidget(
+      await buildTestable(
+        tab: true,
+        stickyDates: true,
+        segments: const SizedBox(height: 60),
+        channels: channels,
+        activityNotifier: () => feed,
+        readContexts: {'ch2': now},
+        overrides: [
+          for (final c in channels)
+            channelMembersProvider(c.id).overrideWith((ref) async {
+              starts.add(c.id);
+              return const <ChannelMember>[];
+            }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final unread = find.byKey(const ValueKey('activity-section-Unread'));
+    expect(starts, contains('unread-1'));
+    final scroll = Scrollable.of(tester.element(unread)).position;
+    final scope = ProviderScope.containerOf(
+      tester.element(unread),
+      listen: false,
+    );
+    // Scroll away before the cancelled swipe has finished sliding back.
+    final row = find.byKey(const ValueKey('inbox-row-item-1'));
+    final original = tester.getTopLeft(row);
+    final gesture = await tester.startGesture(tester.getCenter(row));
+    await gesture.moveBy(const Offset(-30, 0));
+    await gesture.moveBy(const Offset(-120, 0));
+    await tester.pump(const Duration(milliseconds: 250));
+    await gesture.up();
+    await tester.pump();
+    expect(tester.getTopLeft(row).dx, lessThan(original.dx));
+    scroll.jumpTo(3000);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(scope.exists(channelMembersProvider('unread-1')), isTrue);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('inbox-row-item-1'), skipOffstage: false),
+      findsNothing,
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(scope.exists(channelMembersProvider('unread-1')), isFalse);
+    starts.clear();
+    feed.replace(snapshot(11));
+    await tester.pumpAndSettle();
+    expect(starts, isEmpty, reason: 'a new mention above the cache');
+    scope.read(readStateProvider.notifier).markContextRead('unread-0', now);
+    await tester.pumpAndSettle();
+    expect(starts, isEmpty, reason: 'a remote read above the cache');
+    // Re-enter from the bottom without opening the entire section.
+    // The one tall row in a skipped date is larger than its estimate.
+    final skipped = find.byKey(const ValueKey('inbox-row-item-29'));
+    expect(skipped, findsNothing);
+    var sawSkipped = false;
+    for (var step = 0; step < 550 && !starts.contains('unread-10'); step++) {
+      scroll.jumpTo((scroll.pixels - 6).clamp(0.0, double.infinity));
+      await tester.pump();
+      sawSkipped |= skipped.hitTestable().evaluate().isNotEmpty;
+    }
+    expect(sawSkipped, isTrue);
+    expect(starts, contains('unread-10'));
+    expect(starts, isNot(contains('unread-1')));
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(starts, contains('unread-1'));
+    expect(
+      find.byKey(const ValueKey('inbox-row-item-1')).hitTestable(),
+      findsOneWidget,
+    );
+
+    // Return slowly after the old one-row section gains a taller first row.
+    feed.replace(snapshot(1));
+    await tester.pumpAndSettle();
+    scroll.jumpTo(1500);
+    await tester.pumpAndSettle();
+    feed.replace(snapshot(2));
+    await tester.pumpAndSettle();
+    for (var step = 0; step < 160 && scroll.pixels > 0; step++) {
+      scroll.jumpTo((scroll.pixels - 16).clamp(0.0, double.infinity));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(scroll.pixels, 0);
+    expect(
+      find.byKey(const ValueKey('inbox-row-item-9')).hitTestable(),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('sticky dates hand off below the pinned Inbox segments', (
+    tester,
+  ) async {
+    final day = DateTime(2026, 12, 15, 12);
+    await withClock(Clock.fixed(day), () async {
+      await tester.pumpWidget(
+        await buildTestable(
+          tab: true,
+          stickyDates: true,
+          segments: const SizedBox(height: 60, child: Text('Segments')),
+          readContexts: {
+            for (final channel in testChannels)
+              channel.id: day.millisecondsSinceEpoch ~/ 1000,
+          },
+          overrides: [
+            for (final channel in testChannels)
+              channelMembersProvider(
+                channel.id,
+              ).overrideWith((ref) async => []),
+          ],
+          feed: HomeFeedResponse(
+            mentions: [
+              for (var i = 0; i < 20; i++)
+                FeedItem(
+                  id: 'm$i',
+                  kind: 9,
+                  pubkey: testMention.pubkey,
+                  content: 'Update $i',
+                  createdAt:
+                      day
+                          .subtract(Duration(days: i ~/ 4, minutes: i))
+                          .millisecondsSinceEpoch ~/
+                      1000,
+                  channelId: i < 4 ? 'ch1' : 'ch2',
+                  channelName: i < 4 ? 'general' : 'engineering',
+                  tags: const [],
+                  category: 'mention',
+                ),
+            ],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+        listen: false,
+      );
+      final earlyMembers = channelMembersProvider('ch1');
+      expect(scope.exists(earlyMembers), isTrue);
+      // Even the first row in a distant date must stay unmounted. Building
+      // it starts a channel member lookup and subscription.
+      final distant = find.byKey(
+        const ValueKey('inbox-row-m16'),
+        skipOffstage: false,
+      );
+      expect(distant, findsNothing);
+      final divider = find.byKey(const ValueKey('activity-rest-divider'));
+      expect(divider, findsOneWidget);
+      final control = find.text('Segments');
+      final blur = find.byKey(const ValueKey('inbox-toolbar-blur'));
+      bool blurred() => tester.widget<BackdropFilter>(blur).enabled;
+      expect(blurred(), isFalse);
+      final top = tester.getTopLeft(control);
+      final today = find.byKey(const ValueKey('activity-section-Today'));
+      final style = tester.widget<Text>(today).style!;
+      expect(style.fontSize, 20);
+      expect(style.fontWeight, FontWeight.w600);
+      final edge = tester.getBottomLeft(divider).dy;
+      expect(tester.getTopLeft(today).dy - edge, closeTo(30, 1));
+      final y = top.dy + 4;
+      final scroll = Scrollable.of(tester.element(today)).position;
+      scroll.jumpTo(24);
+      await tester.pumpAndSettle();
+      expect(blurred(), isTrue);
+      expect(tester.getTopLeft(control).dy, closeTo(top.dy - 24, 1));
+      final opacity = tester.widget<Opacity>(
+        find.ancestor(of: control, matching: find.byType(Opacity)).first,
+      );
+      expect(opacity.opacity, inExclusiveRange(0, 1));
+      scroll.jumpTo(120);
+      await tester.pumpAndSettle();
+      expect(divider, findsNothing);
+      expect(control.hitTestable(), findsNothing);
+      expect(tester.getTopLeft(today).dy, closeTo(y, 1));
+      final yesterday = find.byKey(
+        const ValueKey('activity-section-Yesterday'),
+      );
+      int titleAlpha(Finder title) {
+        final pinned = find.ancestor(
+          of: title,
+          matching: find.byType(PinnedHeaderSliver),
+        );
+        final layer = tester.renderObject(pinned).parent!.debugLayer;
+        return layer is OpacityLayer ? layer.alpha! : 255;
+      }
+
+      expect(titleAlpha(today), 255);
+      scroll.jumpTo(160);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today).dy, closeTo(y, 1));
+      expect(titleAlpha(today), 255);
+      final handoff = scroll.pixels + tester.getTopLeft(yesterday).dy - y;
+      scroll.jumpTo(handoff - 17);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today).dy, lessThan(top.dy));
+      expect(tester.getTopLeft(yesterday).dy, closeTo(y + 17, 1));
+      expect(
+        find.ancestor(of: today, matching: find.byType(BackdropFilter)),
+        findsNothing,
+      );
+      expect(tester.layers.whereType<ImageFilterLayer>(), isEmpty);
+      expect(tester.layers.whereType<BackdropFilterLayer>(), hasLength(1));
+      final transition = find.byKey(const ValueKey('inbox-date-transition'));
+      final band = tester.getRect(transition);
+      expect(band.top, closeTo(tester.getBottomLeft(blur).dy, .01));
+      expect(band.bottom, closeTo(top.dy, .01));
+      expect(tester.getRect(today).overlaps(band), isTrue);
+      final gradient =
+          (tester.widget<DecoratedBox>(transition).decoration as BoxDecoration)
+              .gradient!;
+      final material =
+          (tester
+                      .widget<DecoratedBox>(
+                        find
+                            .descendant(
+                              of: blur,
+                              matching: find.byType(DecoratedBox),
+                            )
+                            .first,
+                      )
+                      .decoration
+                  as BoxDecoration)
+              .gradient!;
+      expect(gradient.colors.first, material.colors.last);
+      expect(gradient.colors.last.a, 0);
+      final partial = titleAlpha(today);
+      expect(partial, inExclusiveRange(0, 255));
+      expect(titleAlpha(yesterday), 255);
+      final start = tester.getTopLeft(today);
+      scroll.jumpTo(handoff - 9);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today).dy, closeTo(start.dy - 8, .01));
+      expect(titleAlpha(today), inExclusiveRange(0, partial));
+      scroll.jumpTo(handoff - 17);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today), start);
+      expect(titleAlpha(today), partial);
+      scroll.jumpTo(handoff - 1);
+      await tester.pumpAndSettle();
+      expect(titleAlpha(today), lessThan(12));
+      scroll.jumpTo(handoff + 40);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(yesterday).dy, closeTo(y, 1));
+      await tester.timedDragFrom(
+        const Offset(200, 300),
+        const Offset(0, 170),
+        const Duration(milliseconds: 800),
+      );
+      await tester.pumpAndSettle();
+      expect(scroll.pixels, greaterThan(0));
+      expect(tester.getTopLeft(control), top);
+      // The returning tabs need breathing room above the pinned date.
+      expect(tester.getTopLeft(today).dy - edge, closeTo(24, 1));
+      expect(blurred(), isTrue);
+      expect(divider, findsNothing);
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(today).dy - edge, closeTo(30, 1));
+      expect(blurred(), isFalse);
+      await tester.scrollUntilVisible(
+        distant,
+        280,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(distant.hitTestable(), findsOneWidget);
+      // The last row above the cache must release its subscriptions too.
+      final early = find.byKey(
+        const ValueKey('inbox-row-m3'),
+        skipOffstage: false,
+      );
+      expect(early, findsNothing);
+      expect(scope.exists(earlyMembers), isFalse);
+      expect(scope.exists(channelMembersProvider('ch2')), isTrue);
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(early, findsOneWidget);
+      expect(scope.exists(earlyMembers), isTrue);
+      expect(divider, findsOneWidget);
+    });
+  });
+
+  testWidgets(
+    'manually marked rows share a sticky Unread heading with the feed',
+    (tester) async {
+      var marked = testChannels;
+      final manual = Provider<List<Channel>>((_) => marked);
+      await tester.pumpWidget(
+        await buildTestable(
+          tab: true,
+          stickyDates: true,
+          manualChannels: manual,
+          forced: const {'ch1': 'ch1', 'ch2': 'ch2'},
+          segments: const SizedBox(height: 60, child: Text('Segments')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final unread = find.byKey(const ValueKey('activity-section-Unread'));
+      expect(unread, findsOneWidget);
+      final labels = find.byType(ListTile);
+      expect(labels, findsNWidgets(2));
+      final scope = ProviderScope.containerOf(
+        tester.element(unread),
+        listen: false,
+      );
+      final drag = await tester.startGesture(tester.getCenter(labels.first));
+      await drag.moveBy(const Offset(-30, 0));
+      await drag.moveBy(
+        Offset(-tester.getSize(find.byType(ListTile).first).width * .8, 0),
+      );
+      await tester.pump();
+      Finder fade() =>
+          find.ancestor(of: labels.first, matching: find.byType(Opacity)).first;
+      expect(tester.widget<Opacity>(fade()).opacity, lessThan(1));
+      // A live mention takes the first channel out of the manual list mid-drag.
+      marked = [testChannels.last];
+      scope.invalidate(manual);
+      await tester.pumpAndSettle();
+      await drag.up();
+      expect(labels, findsOneWidget);
+      expect(tester.widget<Opacity>(fade()).opacity, 1);
+      final y = tester.getTopLeft(find.text('Segments')).dy + Grid.half;
+      final scroll = Scrollable.of(tester.element(unread)).position;
+      for (final distance in [115.0, 205.0]) {
+        scroll.jumpTo(distance);
+        await tester.pump();
+        expect(tester.getTopLeft(unread).dy, closeTo(y, 1));
+      }
+    },
+  );
+
   testWidgets('older read activity groups by weekday, last week and month', (
     tester,
   ) async {
@@ -3511,6 +4032,19 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     forcedUnreadContexts: forced,
     version: 1,
   );
+
+  @override
+  void clearCovered({
+    String? scope,
+    Iterable<String> displayed = const [],
+    Set<String> onScreen = const {},
+  }) {
+    for (final id in displayed) {
+      if (state.isForcedUnread(msgContextKey(id))) {
+        clearForcedUnread(msgContextKey(id));
+      }
+    }
+  }
 
   @override
   void markMessagesRead(Map<String, int> messages) {

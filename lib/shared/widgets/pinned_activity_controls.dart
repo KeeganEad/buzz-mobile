@@ -5,6 +5,8 @@ import 'package:flutter/semantics.dart' show OrdinalSortKey;
 import 'package:flutter_hooks/flutter_hooks.dart';
 import '../theme/theme.dart';
 import 'duo_toolbar.dart';
+import 'fixed_during_inbox_swipe.dart';
+import 'inbox_page_offset.dart';
 import 'ios_navigation_bar.dart';
 import 'ios_scroll_to_top.dart';
 import 'navigation_backdrop.dart';
@@ -91,7 +93,7 @@ class ActivityScrollScaffold extends HookWidget {
                         container: true,
                         explicitChildNodes: true,
                         sortKey: const OrdinalSortKey(0),
-                        child: _FixedDuringSwipe(
+                        child: FixedDuringInboxSwipe(
                           child: Stack(
                             key: const ValueKey('inbox-toolbar-overlay'),
                             clipBehavior: Clip.none,
@@ -120,7 +122,7 @@ List<Widget> activityHeaderSlivers(
   if (scrollingToolbar != null && usesPhoneHomeToolbar(context)) {
     return [
       SliverToBoxAdapter(child: SizedBox(height: toolbarHeight!)),
-      SliverToBoxAdapter(child: _FixedDuringSwipe(child: segments)),
+      SliverToBoxAdapter(child: FixedDuringInboxSwipe(child: segments)),
     ];
   }
   // The Duo row shares vertical space with the status indicators. Keep
@@ -138,7 +140,7 @@ List<Widget> activityHeaderSlivers(
       // status inset beside the row without pushing the toolbar down.
       child: header == null || edge == top
           ? _statusEdge(edge)
-          : _FixedDuringSwipe(
+          : FixedDuringInboxSwipe(
               child: Stack(
                 clipBehavior: Clip.none,
                 children: [
@@ -179,7 +181,7 @@ List<Widget> activityHeaderSlivers(
                 top: -edge,
                 child: Stack(
                   children: [
-                    _FixedDuringSwipe(
+                    FixedDuringInboxSwipe(
                       child: Stack(children: [scrollingToolbar]),
                     ),
                   ],
@@ -189,52 +191,6 @@ List<Widget> activityHeaderSlivers(
           ),
         ),
       ),
-    SliverToBoxAdapter(child: _FixedDuringSwipe(child: segments)),
+    SliverToBoxAdapter(child: FixedDuringInboxSwipe(child: segments)),
   ];
-}
-
-/// Cancels the page translation for header content only. Vertical scrolling remains independent.
-class InboxPageOffset extends InheritedWidget {
-  const InboxPageOffset({
-    super.key,
-    required super.child,
-    required this.progress,
-    required this.index,
-    required this.distance,
-    required this.paintsCanvas,
-  });
-  final Animation<double> progress;
-  final int index;
-  // The page includes the Duo rail inset, even when the labels exclude it.
-  final double distance;
-  final bool paintsCanvas;
-  @override
-  bool updateShouldNotify(InboxPageOffset oldWidget) =>
-      oldWidget.progress != progress ||
-      oldWidget.index != index ||
-      oldWidget.distance != distance ||
-      oldWidget.paintsCanvas != paintsCanvas;
-}
-
-class _FixedDuringSwipe extends StatelessWidget {
-  const _FixedDuringSwipe({required this.child});
-  final Widget child;
-  @override
-  Widget build(BuildContext context) {
-    final page = context.dependOnInheritedWidgetOfExactType<InboxPageOffset>();
-    if (page == null) return child;
-    return AnimatedBuilder(
-      animation: page.progress,
-      child: child,
-      builder: (context, child) {
-        final dx =
-            (page.progress.value - page.index) *
-            (Directionality.of(context) == TextDirection.ltr ? 1 : -1);
-        return Transform.translate(
-          offset: Offset(dx * page.distance, 0),
-          child: child,
-        );
-      },
-    );
-  }
 }

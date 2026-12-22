@@ -75,8 +75,22 @@ class _ComposerDockFrame extends HookWidget {
     // area. On iOS that is the home indicator's empty band; on Android it is
     // the navigation bar (buttons or a gesture handle), so there the composer
     // drops only through its own gutter and stays clear of it.
-    final compactVerticalOffset =
-        defaultTargetPlatform == TargetPlatform.android
+    // Align the resting 44-point row with the sidebar tabs. Use the
+    // workspace width since the detail pane alone can be phone-sized.
+    final besideTabs =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        ConversationPaneScope.maybeOf(context) != null &&
+        DuoToolbarScope.maybeStripOf(context) == null &&
+        usesConversationPanes(
+          context,
+          windowSize: ProfileWorkspace.windowSizeOf(context),
+        );
+    final compactVerticalOffset = besideTabs
+        ? MediaQuery.viewPaddingOf(context).bottom +
+              Grid.xxs +
+              22.0 -
+              (mobileTabBarBottom(context) + mobileTabBarHeight / 2)
+        : defaultTargetPlatform == TargetPlatform.android
         ? Grid.xxs
         : Grid.twelve + Grid.quarter;
     final appView = View.of(context);

@@ -349,18 +349,6 @@ Future<void> showActivityFilters(
   }
 }
 
-EdgeInsets _activityScrollPadding(
-  BuildContext context, {
-  double horizontal = 0,
-  double top = Grid.xxs,
-  double bottom = Grid.xxs,
-}) => EdgeInsets.fromLTRB(
-  horizontal,
-  top,
-  horizontal,
-  MediaQuery.paddingOf(context).bottom + bottom,
-);
-
 /// Conversation-oriented Activity inbox.
 ///
 /// Matches desktop's Home inbox item design and semantics (see

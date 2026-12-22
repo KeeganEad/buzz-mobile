@@ -1,12 +1,15 @@
 import 'package:buzz/app.dart';
-import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
-import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:file/memory.dart';
+import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
-import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:file/memory.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'app_journey.dart';
 
@@ -428,6 +431,73 @@ void main() {
     final app = await AppJourney.start(tester, channels: {_general: 'general'});
     expect(app.sees('You’re all caught up.'), isTrue);
     expect(app.sees('Activity'), isTrue);
+
+    // A full-screen conversation replaces Updates. Back should reveal
+    // the current list without replaying a card or count exit.
+    const mention = 'Check the agenda';
+    app.teammatePosts(_general, mention, mentionsMe: true);
+    await app.settle();
+    final preview = find.descendant(
+      of: find.byType(CatchUpPage),
+      matching: find.text(mention, findRichText: true),
+    );
+    await tester.tap(preview);
+    await app.settle();
+    await tester.pageBack();
+    await tester.pump();
+    expect(preview, findsNothing);
+    expect(app.sees('1 unread'), isFalse);
+    expect(app.sees('You’re all caught up.'), isTrue);
+    await app.settle();
+    expect(preview, findsNothing);
+
+    // A conversation marked unread by hand also appears in Activity without
+    // an unread mention or reply. Both ways of clearing it use the same exit.
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(CatchUpPage)),
+      listen: false,
+    );
+    await app.tapText('All Activity');
+    for (final swipe in [true, false]) {
+      expect(
+        scope
+            .read(readStateProvider.notifier)
+            .markContextUnread(_general, channelId: _general),
+        isTrue,
+      );
+      await app.settle();
+      final manual = find.text('Marked unread');
+      expect(manual, findsOneWidget);
+      if (swipe) {
+        await tester.drag(manual, const Offset(-330, 0));
+      } else {
+        await tester.tap(find.byTooltip('Mark read'));
+      }
+      for (
+        var i = 0;
+        i < 30 && scope.read(readStateProvider).isForcedUnread(_general);
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(scope.read(readStateProvider).isForcedUnread(_general), isFalse);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final feedback = swipe ? find.text('Mark read') : manual;
+      expect(feedback, findsOneWidget);
+      expect(
+        tester
+            .widgetList<Opacity>(
+              find.ancestor(of: feedback, matching: find.byType(Opacity)),
+            )
+            .map((o) => o.opacity),
+        contains(inExclusiveRange(0, 1)),
+      );
+      await app.settle();
+      expect(manual, findsNothing);
+    }
+    await app.tapText('Updates');
 
     final question = app.teammatePosts(_general, 'who owns the launch plan?');
     app.teammatePosts(

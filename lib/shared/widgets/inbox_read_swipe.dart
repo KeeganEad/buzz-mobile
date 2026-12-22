@@ -20,6 +20,7 @@ class InboxReadSwipe extends HookWidget {
     this.isRead = false,
     this.staysInPlace = false,
     this.backgroundKey,
+    this.fadeOnRead = false,
     this.stack,
     this.position = 0,
     this.section = '',
@@ -38,7 +39,12 @@ class InboxReadSwipe extends HookWidget {
   final bool isRead;
   final bool staysInPlace;
   final Key? backgroundKey;
+  final bool fadeOnRead;
   final Widget child;
+
+  /// Continue the check after Dismissible has taken the card offscreen.
+  static Widget completedRead(BuildContext context) =>
+      _indicator(context, amount: 1, isRead: false);
 
   @override
   Widget build(BuildContext context) {
@@ -49,10 +55,19 @@ class InboxReadSwipe extends HookWidget {
       duration: const Duration(milliseconds: 180),
     );
     final reducedMotion = reduceMotionOf(context);
-    final accent = context.appColors.success;
     final android = defaultTargetPlatform == TargetPlatform.android;
     final gestures = MediaQuery.gestureSettingsOf(context);
     final label = isRead ? 'Mark unread' : 'Mark read';
+    // Keep the child mounted when the read state changes mid-gesture.
+    final fade = fadeOnRead && !isRead && !reducedMotion;
+    final content = ValueListenableBuilder<double>(
+      valueListenable: progress,
+      child: child,
+      builder: (_, value, child) => Opacity(
+        opacity: fade ? 1 - const Interval(threshold, 1).transform(value) : 1,
+        child: child,
+      ),
+    );
     final radius = segmentRadius;
     final start = useRef(0.0);
     final ownsDrag = useRef(false);
@@ -82,7 +97,8 @@ class InboxReadSwipe extends HookWidget {
           child: AnimatedBuilder(
             animation: Listenable.merge([progress, pulse]),
             builder: (context, _) {
-              final amount = reveal ?? progress.value;
+              final amount =
+                  reveal ?? (progress.value / threshold).clamp(0.0, 1.0);
               return Opacity(
                 opacity: amount,
                 child: Transform.scale(
@@ -90,53 +106,7 @@ class InboxReadSwipe extends HookWidget {
                       ? 1
                       : (.5 + .5 * amount) *
                             (1 + .12 * math.sin(math.pi * pulse.value)),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox.square(
-                          dimension: 44,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: amount == 1
-                                      ? accent
-                                      : Colors.transparent,
-                                ),
-                              ),
-                              CircularProgressIndicator(
-                                value: amount,
-                                strokeWidth: 2,
-                                strokeAlign: -1,
-                                color: accent,
-                                backgroundColor: Colors.transparent,
-                              ),
-                              Icon(
-                                isRead ? BuzzIcons.mail : BuzzIcons.check,
-                                size: 22,
-                                color: amount == 1
-                                    ? Colors.white
-                                    : context.colors.primary,
-                              ),
-                            ],
-                          ),
-                        ),
-                        ...[
-                          const SizedBox(height: Grid.quarter),
-                          Text(
-                            label,
-                            style: context.textTheme.labelSmall?.copyWith(
-                              color: context.colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
+                  child: _indicator(context, amount: amount, isRead: isRead),
                 ),
               );
             },
@@ -293,7 +263,7 @@ class InboxReadSwipe extends HookWidget {
           } else {
             gestureRead.value ??= onAction;
           }
-          progress.value = (details.progress / threshold).clamp(0.0, 1.0);
+          progress.value = details.progress;
           if (details.reached == details.previousReached) return;
           if (details.reached) {
             HapticFeedback.mediumImpact();
@@ -310,13 +280,63 @@ class InboxReadSwipe extends HookWidget {
               ? MediaQueryOverride(
                   transform: (media) =>
                       media.copyWith(gestureSettings: gestures),
-                  child: child,
+                  child: content,
                 )
-              : child,
+              : content,
         ),
       ),
     );
     return inboxGestureSlop(context, swipe);
+  }
+
+  static Widget _indicator(
+    BuildContext context, {
+    required double amount,
+    required bool isRead,
+  }) {
+    final accent = context.appColors.success;
+    final label = isRead ? 'Mark unread' : 'Mark read';
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox.square(
+            dimension: 44,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: amount == 1 ? accent : Colors.transparent,
+                  ),
+                ),
+                CircularProgressIndicator(
+                  value: amount,
+                  strokeWidth: 2,
+                  strokeAlign: -1,
+                  color: accent,
+                  backgroundColor: Colors.transparent,
+                ),
+                Icon(
+                  isRead ? BuzzIcons.mail : BuzzIcons.check,
+                  size: 22,
+                  color: amount == 1 ? Colors.white : context.colors.primary,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: Grid.quarter),
+          Text(
+            label,
+            style: context.textTheme.labelSmall?.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

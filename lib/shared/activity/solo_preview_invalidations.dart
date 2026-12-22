@@ -41,7 +41,7 @@ final soloPreviewInvalidationsProvider =
 
 class SoloPreviewInvalidations extends Notifier<int> {
   static const _limit = 4096;
-  final _ids = <String>{};
+  final _ids = <String, int>{};
   bool _overflow = false;
   Object? _pending;
 
@@ -55,7 +55,10 @@ class SoloPreviewInvalidations extends Notifier<int> {
     return 0;
   }
 
-  bool contains(String id) => _overflow || _ids.contains(id.toLowerCase());
+  bool contains(String id) => _overflow || _ids.containsKey(id.toLowerCase());
+
+  // A corrected snapshot supersedes earlier notices for this message only.
+  int revision(String id) => _overflow ? -1 : _ids[id.toLowerCase()] ?? 0;
 
   void invalidateAll() {
     if (_overflow) return;
@@ -68,7 +71,8 @@ class SoloPreviewInvalidations extends Notifier<int> {
     if (_overflow) return;
     var changed = false;
     for (final target in targets) {
-      if (!_ids.add(target.toLowerCase())) continue;
+      final id = target.toLowerCase();
+      _ids[id] = (_ids[id] ?? 0) + 1;
       changed = true;
       if (_ids.length > _limit) {
         // Fail closed rather than restoring stale text on eviction.

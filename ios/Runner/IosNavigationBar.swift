@@ -26,8 +26,19 @@ final class IosNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
   }
 
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
-    IosNavigationBarView(frame: frame, id: viewId, args: args, messenger: messenger, parent: parent())
+    if let params = args as? [String: Any], params["materialOnly"] as? Bool == true {
+      let material = NavigationMaterial(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+      material.frame = frame
+      material.isUserInteractionEnabled = false
+      material.overrideUserInterfaceStyle = params["dark"] as? Bool == true ? .dark : .light
+      return material
+    }
+    return IosNavigationBarView(frame: frame, id: viewId, args: args, messenger: messenger, parent: parent())
   }
+}
+
+private final class NavigationMaterial: UIVisualEffectView, FlutterPlatformView {
+  func view() -> UIView { self }
 }
 
 /// A thin bar along the bottom inner edge of the title capsule while the page
@@ -119,7 +130,6 @@ final class NavigationRefreshBar: UIView {
     fill.layer.add(pulse, forKey: Self.pulseKey)
   }
 }
-
 
 extension UIView {
   @discardableResult

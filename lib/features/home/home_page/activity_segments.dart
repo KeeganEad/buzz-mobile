@@ -68,7 +68,35 @@ class _ActivitySegments extends HookConsumerWidget {
     }, [choice, covered, reduced, selected, activityStrip]);
     final title = visible.value;
     final labels = ['Updates', title.text];
-    final suffix = count != null && count > 0 ? '· $count' : null;
+    // Retire the last visible count with the row. Accessibility and live
+    // counts reflect the read immediately, even while its digits fade.
+    final lastCount = useRef<int?>(null);
+    final countExit = useAnimationController(
+      duration: UnreadExit.collapseDuration,
+      initialValue: 1,
+    );
+    final animateCount =
+        selected == MobileTab.home &&
+        !activityStrip &&
+        TickerMode.valuesOf(context).enabled &&
+        !reduced;
+    useEffect(() {
+      if (animateCount && count == 0 && (lastCount.value ?? 0) > 0) {
+        // Start with the card after the read has laid out the new feed.
+        countExit.value = 0;
+        var active = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (active) countExit.forward();
+        });
+        return () => active = false;
+      } else {
+        countExit.value = 1;
+        lastCount.value = animateCount ? count : null;
+      }
+      return null;
+    }, [count, animateCount]);
+    final displayed = countExit.isCompleted ? count : lastCount.value;
+    final suffix = displayed != null && displayed > 0 ? '· $displayed' : null;
     final direction = Directionality.of(context);
     double measure(String label) => (TextPainter(
       text: TextSpan(text: label, style: style),
@@ -76,7 +104,7 @@ class _ActivitySegments extends HookConsumerWidget {
       textScaler: MediaQuery.textScalerOf(context),
     )..layout()).width;
     final labelWidth = measure(labels.first);
-    final suffixWidth = suffix == null ? 0.0 : Grid.half + measure(suffix);
+    final fullSuffixWidth = suffix == null ? 0.0 : Grid.half + measure(suffix);
     final targetWidth = measure(labels.last);
     final startWidth = roll.isCompleted
         ? targetWidth
@@ -113,7 +141,7 @@ class _ActivitySegments extends HookConsumerWidget {
     return LayoutBuilder(
       key: const ValueKey('inbox-tabs'),
       builder: (context, bounds) => AnimatedBuilder(
-        animation: Listenable.merge([progress, roll]),
+        animation: Listenable.merge([progress, roll, countExit]),
         builder: (context, _) {
           final t = progress.value;
           final phase = Curves.easeInOutCubic.transform(roll.value);
@@ -123,8 +151,30 @@ class _ActivitySegments extends HookConsumerWidget {
               Grid.twelve +
               Grid.half;
           const gap = Grid.sm;
+          final factor = count == 0
+              ? 1 - UnreadExit.collapseCurve.transform(countExit.value)
+              : 1.0;
+          final suffixWidth = fullSuffixWidth * factor;
           final summary = labelWidth + suffixWidth * (1 - t);
           final width = (labelWidth + suffixWidth) * (1 - t) + activity * t;
+          Widget countLabel(String text, TextStyle style, double amount) {
+            if (count == 0) {
+              return ExcludeSemantics(
+                child: Opacity(
+                  opacity: 1 - UnreadExit.fadeCurve.transform(countExit.value),
+                  child: Text(text, style: style),
+                ),
+              );
+            }
+            return RollingCount(
+              count: count!,
+              prefix: '· ',
+              hasUpdates: amount == 1 && selected == MobileTab.home,
+              style: style,
+              semanticsLabel: '$count unread',
+            );
+          }
+
           Widget tab(int index, MobileTab target) {
             final amount = index == 0 ? 1 - t : t;
             final color = Color.lerp(
@@ -172,23 +222,19 @@ class _ActivitySegments extends HookConsumerWidget {
                                   ),
                           ),
                           // Collapse the count and its gap with the same swipe progress.
-                          if (index == 0 && suffix != null) ...[
-                            SizedBox(width: Grid.half * amount),
+                          if (index == 0 && suffix != null && factor > 0) ...[
+                            SizedBox(width: Grid.half * amount * factor),
                             Align(
-                              widthFactor: amount,
+                              widthFactor: amount * factor,
                               heightFactor: 1,
                               child: Offstage(
                                 offstage: amount == 0,
                                 child: Transform.scale(
-                                  scale: amount,
-                                  child: RollingCount(
-                                    count: count!,
-                                    prefix: '· ',
-                                    hasUpdates:
-                                        amount == 1 &&
-                                        selected == MobileTab.home,
-                                    style: style.copyWith(color: accessory),
-                                    semanticsLabel: '$count unread',
+                                  scale: amount * factor,
+                                  child: countLabel(
+                                    suffix,
+                                    style.copyWith(color: accessory),
+                                    amount,
                                   ),
                                 ),
                               ),

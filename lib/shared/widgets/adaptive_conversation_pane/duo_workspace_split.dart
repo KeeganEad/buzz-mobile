@@ -5,6 +5,7 @@ part of '../adaptive_conversation_pane.dart';
 class DuoWorkspaceSplit extends HookConsumerWidget {
   const DuoWorkspaceSplit({
     required this.strip,
+    required this.tablet,
     required this.pane,
     required this.child,
     super.key,
@@ -12,6 +13,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
 
   final ConversationPaneController? pane;
   final FoldStrip? strip;
+  final bool tablet;
   final Widget child;
 
   static ({double divider, Rect? book})? of(BuildContext context) => context
@@ -25,23 +27,36 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     final size = MediaQuery.sizeOf(context);
     final book = rail == null ? null : bookDivisionOf(context);
     final left = rail?.side == FoldStripSide.left ? rail!.width : 0.0;
-    final min = math.min(
-      duoMessagesListWidth,
-      (size.width - (rail?.width ?? 0) - 1) / 2,
-    );
-    final max = math.max(min, size.width / 2 - left);
-    const widthKey = 'duo.listWidth.v1';
+    final split = tablet || rail != null;
+    // Keep the native tabs and New comfortably spaced. On narrower iPads
+    // give the conversation at least half the space after the divider.
+    const tabletMinWidth = 394.5;
+    final halfWidth = (size.width - 1) / 2;
+    final min = tablet
+        ? math.min(tabletMinWidth, halfWidth)
+        : math.min(
+            duoMessagesListWidth,
+            (size.width - (rail?.width ?? 0) - 1) / 2,
+          );
+    final max = tablet ? halfWidth : math.max(min, size.width / 2 - left);
+    const tabletKey = 'ipad.listWidth.v1';
+    const duoKey = 'duo.listWidth.v1';
+    final widthKey = tablet ? tabletKey : duoKey;
     final prefs = ref.watch(savedPrefsProvider);
-    final preferred = useState(
-      prefs.getDouble(widthKey) ?? duoMessagesListWidth,
-    );
+    final duoWidth = useState(prefs.getDouble(duoKey));
+    final tabletWidth = useState(prefs.getDouble(tabletKey));
+    final preferred = tablet ? tabletWidth : duoWidth;
+    final defaultWidth = tablet ? min : duoMessagesListWidth;
     final dragWidth = useState<double?>(null);
-    final width = (dragWidth.value ?? preferred.value).clamp(min, max);
+    final width = (dragWidth.value ?? preferred.value ?? defaultWidth).clamp(
+      min,
+      max,
+    );
     final origin = useRef(0.0);
     useListenable(pane?._pushed);
     final pushed = pane?._pushed.value ?? false;
     final resizable =
-        rail != null &&
+        split &&
         book == null &&
         max > min &&
         !(defaultTargetPlatform == TargetPlatform.iOS && pushed);
@@ -53,7 +68,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     // bounds can temporarily override the saved width.
     void resize(double value) {
       final next = value.clamp(min, max);
-      if (next == preferred.value.clamp(min, max)) return;
+      if (next == (preferred.value ?? defaultWidth).clamp(min, max)) return;
       preferred.value = next;
       unawaited(prefs.setDouble(widthKey, next));
     }
@@ -62,11 +77,16 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
 
     // The hidden cover divider is outside the unfolded list's valid range.
     // Start at the saved width and animate only within split mode.
-    final wasSplit = usePrevious(rail != null) ?? false;
+    final wasSplit = usePrevious(split) ?? false;
+    final resizingWindow = usePrevious(size.width) != size.width;
     return TweenAnimationBuilder<double>(
       tween: Tween(end: book?.center.dx ?? left + width),
       duration:
-          wasSplit && rail != null && dragWidth.value == null && !reduceMotion
+          wasSplit &&
+              split &&
+              !(tablet && resizingWindow) &&
+              dragWidth.value == null &&
+              !reduceMotion
           ? const Duration(milliseconds: 240)
           : Duration.zero,
       curve: Curves.easeInOutCubic,
@@ -75,7 +95,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
         fit: StackFit.expand,
         children: [
           _WorkspaceGeometry(
-            geometry: rail == null ? null : (divider: divider, book: book),
+            geometry: !split ? null : (divider: divider, book: book),
             child: child!,
           ),
           if (resizable)
