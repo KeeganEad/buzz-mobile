@@ -53,7 +53,11 @@ FrostedAppBar _threadAppBar(
     unawaited(
       openConversation(
         context,
-        ConversationTarget(channel: channel, messageId: rootId),
+        // Opening a DM reads through its newest loaded message. Show it.
+        ConversationTarget(
+          channel: channel,
+          messageId: channel.isDm ? null : rootId,
+        ),
         usePane: false,
         routeBuilder: ConversationRailBackScope.enabledOf(context)
             ? (builder) => ConversationPageRoute<void>(builder: builder)

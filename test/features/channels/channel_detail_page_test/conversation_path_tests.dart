@@ -100,6 +100,53 @@ void _conversationPathTests() {
       expect(tester.element(find.byType(ChannelDetailPage)), same(channel));
     });
 
+    testWidgets('an in-place DM thread title opens at the newest messages', (
+      tester,
+    ) async {
+      final dm = Channel(
+        id: _channelId,
+        name: 'DM',
+        channelType: 'dm',
+        visibility: 'private',
+        description: 'Direct message',
+        createdBy: 'alice',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        participants: const ['Self', 'Alice'],
+        participantPubkeys: const ['self', 'alice'],
+        isMember: true,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          channel: dm,
+          messages: [
+            root,
+            for (var i = 1; i <= 44; i++)
+              _textMsg(
+                id: 'dm$i',
+                pubkey: 'alice',
+                content: 'DM $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+          threadReplies: const {threadIdRoot: []},
+          users: users,
+          initialThreadRootId: threadIdRoot,
+          initialThreadRouteBehavior: InitialThreadRouteBehavior.inPlace,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChannelDetailPage>(find.byType(ChannelDetailPage).last)
+            .initialMessageId,
+        isNull,
+      );
+      expect(find.text('DM 44').hitTestable(), findsOneWidget);
+    });
+
     testWidgets('a thread shown in place opens its channel over itself at '
         'the root, and Back returns to the thread', (tester) async {
       final stack = _RouteStack();
