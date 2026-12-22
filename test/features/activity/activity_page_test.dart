@@ -394,7 +394,7 @@ void main() {
       );
     });
   }
-  for (final scenario in ['root', 'replies', 'selected']) {
+  for (final scenario in ['root', 'recap', 'replies', 'selected']) {
     testWidgets(
       'saved thread reminder keeps read scope and fresh text: $scenario',
       (tester) async {
@@ -404,7 +404,7 @@ void main() {
           tester.view.physicalSize = const Size(1100, 800);
           addTearDown(tester.view.reset);
         }
-        final root = scenario == 'root';
+        final root = scenario == 'root' || scenario == 'recap';
         FeedItem post(String id, int age) => FeedItem(
           id: id,
           kind: 9,
@@ -426,7 +426,10 @@ void main() {
             withPane: selected,
             manualChannels: Provider<List<Channel>>((_) => []),
             readContexts: {
-              msgContextKey(first.id): first.createdAt,
+              if (scenario == 'recap')
+                'activity:ch1': first.createdAt
+              else
+                msgContextKey(first.id): first.createdAt,
               msgContextKey(last.id): last.createdAt,
             },
             feed: HomeFeedResponse(
@@ -474,7 +477,30 @@ void main() {
         final state = scope.read(readStateProvider);
         expect(state.forcedUnreadContexts, isEmpty);
         expect(state.effectiveTimestamp('ch1') ?? 0, lessThan(older.createdAt));
-        if (root) expect(_unreadRow(older.id), findsOneWidget);
+        if (root) {
+          expect(_unreadRow(older.id), findsOneWidget);
+          expect(_unreadRow(last.id), findsNothing);
+          final next = post('next', 5);
+          (scope.read(activityProvider.notifier) as _FakeActivityNotifier)
+              .replace(
+                HomeFeedResponse(
+                  mentions: [older, last, next],
+                  activity: [],
+                  agentActivity: [],
+                  needsAction: [],
+                ),
+              );
+          await tester.pumpAndSettle();
+          expect(_unreadRow(next.id), findsOneWidget);
+          await tester.drag(row(next.id), const Offset(-600, 0));
+          await tester.pumpAndSettle();
+          expect(_unreadRow(next.id), findsNothing);
+          expect(_unreadRow(older.id), findsOneWidget);
+          expect(
+            scope.read(readStateProvider).effectiveTimestamp('ch1') ?? 0,
+            lessThan(older.createdAt),
+          );
+        }
       },
     );
   }
@@ -522,7 +548,9 @@ void main() {
           await buildTestable(
             channels: [chat],
             manualChannels: manual,
-            readContexts: {chat.id: now},
+            readContexts: {
+              if (kind == 'mention') key: message.createdAt else chat.id: now,
+            },
             feed: HomeFeedResponse(
               mentions: [if (kind == 'mention') message],
               activity: [
@@ -581,6 +609,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Today'), findsOneWidget);
         expect(_unreadRow(message.id), findsNothing);
+        if (kind == 'mention') {
+          final reads =
+              scope.read(readStateProvider.notifier) as _FakeReadStateNotifier;
+          expect(reads.writes, containsPair(key, message.createdAt));
+        }
         expect(row, findsOneWidget);
         expect(find.byKey(ValueKey('inbox-row-${'d' * 64}')), findsNothing);
         await tester.drag(row, const Offset(-600, 0));
@@ -4069,6 +4102,7 @@ class _RecordingUserCacheNotifier extends _FakeUserCacheNotifier {
 }
 
 class _FakeReadStateNotifier extends ReadStateNotifier {
+  final writes = <String, int>{};
   bool rejectMark = false;
   String? lastRoot;
   bool? lastCatchUp;
@@ -4148,6 +4182,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     bool explicit = false,
     bool fromReadingDwell = false,
   }) {
+    writes[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
   }
 

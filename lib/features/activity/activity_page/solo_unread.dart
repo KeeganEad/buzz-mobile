@@ -258,36 +258,3 @@ void _joinHomeReminders(
     );
   }
 }
-
-/// A reminder on a thread opener must never advance the whole channel.
-/// Clear visible forces together, then read only genuinely new events.
-bool _readMarkedGroup(
-  WidgetRef ref,
-  InboxItem row,
-  Map<String, String> displayedMarks,
-) {
-  final state = ref.read(readStateProvider);
-  if (!row.groupItems.any(
-    (e) =>
-        displayedMarks.containsKey(msgContextKey(e.id)) ||
-        state.isForcedUnread(msgContextKey(e.id)),
-  )) {
-    return false;
-  }
-  final ids = groupedInboxItemIds(row);
-  final unread = {
-    for (final event in row.groupItems)
-      if (!displayedMarks.containsKey(msgContextKey(event.id)) &&
-          !state.isForcedUnread(msgContextKey(event.id)) &&
-          !isInboxEventRead(
-            event,
-            markerOf: (id) => state.effectiveTimestamp(id),
-          ))
-        event.id: event.createdAt,
-  };
-  ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
-  final reads = ref.read(readStateProvider.notifier);
-  reads.clearCovered(displayed: ids);
-  if (unread.isNotEmpty) reads.markMessagesRead(unread);
-  return true;
-}

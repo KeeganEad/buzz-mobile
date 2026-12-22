@@ -592,9 +592,20 @@ class ActivityPage extends HookConsumerWidget {
           ),
         };
       }
-      if (_readMarkedGroup(ref, item, marks)) return;
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
+      // A saved opener can outlive its local mark. Never use it to move
+      // the channel frontier, even on a later swipe after a new reply.
+      // Include already-read events so local seeds become syncable reads.
+      if (item.groupItems.any((event) => previewIds.contains(event.id))) {
+        final messages = {
+          for (final event in item.groupItems) event.id: event.createdAt,
+        };
+        inbox.clearUnread(messages.keys);
+        notifier.clearCovered(displayed: messages.keys);
+        notifier.markMessagesRead(messages);
+        return;
+      }
       // Partial rows retain precise per-message marks.
       if (attentionRows.contains(item)) {
         final marks =

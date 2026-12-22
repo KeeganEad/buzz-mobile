@@ -2,6 +2,24 @@ part of 'read_state_sync_test.dart';
 
 extension on _SyncFixture {
   void devicesTests() {
+    test(
+      'a grouped read syncs a locally seeded mention at the same time',
+      () async {
+        final phone = await device('phone');
+        final desktop = await device('desktop');
+        final key = msgContextKey(root);
+        final at = clock - 30;
+        phone.seedContextRead(key, at);
+        await sync(phone, desktop);
+        expect(desktop.getEffectiveTimestamp(key) ?? 0, lessThan(at));
+
+        phone.markMessagesRead({root: at});
+        await sync(phone, desktop);
+        expect(desktop.getEffectiveTimestamp(key), at);
+        expect(desktop.getEffectiveTimestamp(channel) ?? 0, lessThan(at));
+      },
+    );
+
     test('whole-channel mark unread round-trips between devices', () async {
       final phone = await device('phone');
       final desktop = await device('desktop');
