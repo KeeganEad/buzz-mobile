@@ -13,6 +13,13 @@ extension ReadStateOverrides on ReadStateManager {
   Set<String> get failedClears =>
       Set.unmodifiable(_failedClears.intersection(activeChannelOverrides));
 
+  Object? get _standingError {
+    _failedClears.retainAll(activeChannelOverrides);
+    return _failedClears.isEmpty
+        ? null
+        : StateError('Channel mark read cannot be synchronized');
+  }
+
   /// The expiry clock: the local clock, never behind any time this
   /// installation already used, so a rollback cannot revive a mark.
   int get _expiryNow => _expiryWatermark = max(_expiryWatermark, _now());
@@ -71,9 +78,17 @@ extension ReadStateOverrides on ReadStateManager {
   /// clear failed and [syncError] says so. A [reading] clear refused only
   /// because the view is incomplete is retried after the next usable
   /// snapshot, if the register is still the one the reader saw.
-  bool clearChannelOverride(String channelId, {bool reading = false}) {
+  bool clearChannelOverride(
+    String channelId, {
+    bool reading = false,
+    bool automatic = false,
+  }) {
     if (_disposed) return false;
-    final cleared = _clearChannelOverride(channelId, reading: reading);
+    final cleared = _clearChannelOverride(
+      channelId,
+      reading: reading,
+      automatic: automatic,
+    );
     if (cleared != true) return cleared == null;
     _persistLocalState();
     _onChanged();
@@ -85,7 +100,11 @@ extension ReadStateOverrides on ReadStateManager {
   /// frontier moved. Returns null when no live override needs a clear, and
   /// false, setting [syncError], when no stamp can be allocated or the
   /// record cannot carry the clear.
-  bool? _clearChannelOverride(String channelId, {bool reading = false}) {
+  bool? _clearChannelOverride(
+    String channelId, {
+    bool reading = false,
+    bool automatic = false,
+  }) {
     // Resolve held-back groups first: one may be this channel's.
     final complete = _hasFullState;
     final register = _overrides[channelId];
@@ -98,8 +117,8 @@ extension ReadStateOverrides on ReadStateManager {
           !_remoteUnsupported &&
           _ownsJournal) {
         // The override stays visible until a complete snapshot confirms it.
-        // Only ask for another attempt if saving the retry actually fails.
-        if (previous != register) {
+        // Keep the register in memory even if the full save fails.
+        if (previous != register || _foldScheduled) {
           unawaited(
             _persistLocalState().catchError((Object error) {
               if (_disposed ||
@@ -107,13 +126,20 @@ extension ReadStateOverrides on ReadStateManager {
                   _refusedReadingClears[channelId] != register) {
                 return;
               }
-              _refusedReadingClears.remove(channelId);
               _failedClears.add(channelId);
               _onChanged();
             }),
           );
         }
-        return false;
+        // Automatic reads need no user intervention. Keep sync status
+        // visible until the snapshot settles. Explicit taps also need feedback.
+        if (automatic) {
+          if (syncError == null) {
+            syncError = _snapshotError = StateError('Waiting for unread state');
+            _onChanged();
+          }
+          return false;
+        }
       }
     }
     // An incomplete view refuses the clear, visibly.

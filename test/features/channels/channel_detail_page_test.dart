@@ -4887,6 +4887,7 @@ void main() {
       );
       await tester.pump();
 
+      expect(readState.opened, contains(_channelId));
       expect(readState.markedContexts[_channelId], 1300);
       expect(sink.marks, isEmpty);
       history.setMessages([
@@ -29800,6 +29801,7 @@ class _FakeTypingNotifier extends ChannelTypingNotifier {
 
 class _SynchronousReadStateNotifier extends ReadStateNotifier {
   final ReadStateState _initialState;
+  final opened = <String>{};
   final Map<String, int> markedContexts = {};
 
   _SynchronousReadStateNotifier(this._initialState);
@@ -29814,7 +29816,9 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
+    if (fromOpen) opened.add(contextId);
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
   }
@@ -29876,7 +29880,7 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
   bool failClear = false;
 
   @override
-  bool clearForcedUnread(String contextId) {
+  bool clearForcedUnread(String contextId, {bool automatic = false}) {
     clearedForcedContexts.add(contextId);
     if (failClear && contextId == _channelId) {
       state = ReadStateState(

@@ -75,13 +75,6 @@ class ReadStateManager {
   // after the next usable snapshot. Relay reads survive an offline restart.
   final Map<String, OverrideRegister> _refusedReadingClears = {};
 
-  Object? get _standingError {
-    _failedClears.retainAll(activeChannelOverrides);
-    return _failedClears.isEmpty
-        ? null
-        : StateError('Channel mark read cannot be synchronized');
-  }
-
   // Whether the newest snapshot read succeeded. A publish that skips its own
   // snapshot clears [syncError] only on this evidence.
   bool _lastSnapshotSucceeded = false;
@@ -262,6 +255,7 @@ class ReadStateManager {
     int unixTimestamp, {
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
     if (_disposed ||
         !_ownsJournal ||
@@ -271,8 +265,15 @@ class ReadStateManager {
     }
     final publishable = explicit || !contextId.startsWith(msgContextPrefix);
     // Decide the clear before the read passes the baseline; save both.
-    final reading = fromReadingDwell && BuzzV1ActivitySwitch.enabled;
-    final cleared = _clearChannelOverride(contextId, reading: reading) == true;
+    final reading =
+        (fromOpen || fromReadingDwell) && BuzzV1ActivitySwitch.enabled;
+    final cleared =
+        _clearChannelOverride(
+          contextId,
+          reading: reading,
+          automatic: reading,
+        ) ==
+        true;
     final advanced = _advanceContext(
       contextId,
       unixTimestamp,

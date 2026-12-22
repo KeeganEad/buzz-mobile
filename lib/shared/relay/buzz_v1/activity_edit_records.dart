@@ -22,6 +22,7 @@ Future<EditWindow> updateEditRecords({
   required List<String>? cutoff,
   required int? automaticLimit,
   required bool restoring,
+  int submittedThrough = 0,
   bool pendingMute = false,
   bool? support,
 }) => runBuzzV1OffIsolate(() {
@@ -104,11 +105,12 @@ Future<EditWindow> updateEditRecords({
         // first read can duplicate the last automatic edit saved on disk.
         final tail = db
             .select(
-              'SELECT action FROM edits WHERE id = (SELECT max(id) FROM edits) '
+              'SELECT id, action FROM edits WHERE id = (SELECT max(id) FROM edits) '
               "AND id = (SELECT value FROM metadata WHERE key='automaticTail')",
             )
             .firstOrNull;
         if (tail != null &&
+            (tail['id'] as int) > submittedThrough &&
             append.isNotEmpty &&
             append.first.type != ReadIntentType.markUnread &&
             tail['action'] == jsonEncode(append.first.toWire())) {

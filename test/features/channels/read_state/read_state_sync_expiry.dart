@@ -385,6 +385,83 @@ extension on _SyncFixture {
           expect(desktop.activeChannelOverrides, {channel});
         });
 
+        test(
+          'a failed journal save retries on reconnect without another visit',
+          () async {
+            final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+            BuzzV1ActivitySwitch.debugEnabledOverride = true;
+            addTearDown(
+              () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+            );
+            final store = await recordJournalWrites();
+            final phone = await device('phone');
+            phone.markContextRead(channel, clock - 100);
+            marked = clock;
+            expect(phone.markChannelUnread(channel), isTrue);
+            await phone.flush();
+            relay.offline = true;
+            final offline = await device('phone');
+            store.fail = true;
+            clock += 10;
+            offline.clearChannelOverride(
+              channel,
+              reading: true,
+              automatic: true,
+            );
+            await pumpEventQueue();
+            expect(offline.failedClears, {channel});
+            expect(offline.syncError, isNotNull);
+            store.fail = false;
+            relay.offline = false;
+            await reconnect(offline);
+            await expectCleared(offline);
+          },
+        );
+
+        test(
+          'automatic offline open and dwell keep a sync error without asking for a retry',
+          () async {
+            final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+            BuzzV1ActivitySwitch.debugEnabledOverride = true;
+            addTearDown(
+              () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+            );
+            final store = await recordJournalWrites();
+            final phone = await device('phone');
+            phone.markContextRead(channel, clock - 100);
+            expect(phone.markChannelUnread(channel), isTrue);
+            await phone.flush();
+            relay.offline = true;
+            final offline = await device('phone');
+            var writes = 0;
+            store.onJournal = (_) async {
+              writes++;
+            };
+            offline.markContextRead(channel, clock - 100, fromOpen: true);
+            expect(offline.failedClears, isEmpty);
+            await pumpEventQueue();
+            offline.clearChannelOverride(
+              channel,
+              reading: true,
+              automatic: true,
+            );
+            offline.markContextRead(
+              channel,
+              clock - 100,
+              fromReadingDwell: true,
+            );
+            await pumpEventQueue();
+            expect(writes, 1);
+            expect(offline.failedClears, isEmpty);
+            expect(offline.syncError, isNotNull);
+            expect(
+              offline.clearChannelOverride(channel, reading: true),
+              isFalse,
+            );
+            expect(offline.failedClears, {channel});
+          },
+        );
+
         for (final (newer, failSave) in [
           (false, false),
           (true, false),
@@ -413,14 +490,25 @@ extension on _SyncFixture {
                 isFalse,
               );
               expect(offline.activeChannelOverrides, {channel});
-              expect(offline.failedClears, isEmpty);
+              expect(offline.failedClears, {channel});
               await pumpEventQueue();
               if (failSave) {
                 expect(offline.failedClears, {channel});
                 expect(offline.syncError, isNotNull);
                 store.fail = false;
-                offline.clearChannelOverride(channel, reading: true);
-                await pumpEventQueue();
+                var writes = 0;
+                store.onJournal = (_) async {
+                  writes++;
+                };
+                for (var i = 0; i < 2; i++) {
+                  offline.markContextRead(
+                    channel,
+                    marked - 100,
+                    fromReadingDwell: true,
+                  );
+                  await pumpEventQueue();
+                }
+                expect(writes, 1);
               }
               offline.dispose(flushPending: false);
               await reopenPrefs();
@@ -441,7 +529,12 @@ extension on _SyncFixture {
           );
         }
 
-        test('is dropped with its manager', () async {
+        test('legacy retry is dropped with its manager', () async {
+          final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+          BuzzV1ActivitySwitch.debugEnabledOverride = false;
+          addTearDown(
+            () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+          );
           final phone = await refused();
           phone.dispose(flushPending: false);
           await reconnect(phone);

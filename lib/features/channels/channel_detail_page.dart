@@ -686,7 +686,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return deferReadStateUpdate(context, () {
         ref
             .read(readStateProvider.notifier)
-            .markContextRead(channel.id, openReadTimestamp);
+            .markContextRead(channel.id, openReadTimestamp, fromOpen: true);
         ref
             .read(channelsProvider.notifier)
             .clearObservedUnreadCoveredByRead(channel.id, openReadTimestamp);
