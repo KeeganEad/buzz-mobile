@@ -290,6 +290,8 @@ class ActivityPage extends HookConsumerWidget {
     }
     // Group saved and feed events together, once. A whole-conversation mark
     // has no message target and must never borrow an unrelated post.
+    final savedOnly = <String>{};
+    final originalRows = <InboxItem, InboxItem>{};
     final previews = <String, FeedItem>{};
     final unavailable = <String>{};
     if (showManual && (marks.isNotEmpty || manualHistory.isNotEmpty)) {
@@ -306,6 +308,7 @@ class ActivityPage extends HookConsumerWidget {
         matchesSender: (event) => includesSender(event, cached: true),
         legacy: legacy,
         manual: manual,
+        savedOnly: savedOnly,
         previews: previews,
         unavailable: unavailable,
       );
@@ -313,7 +316,13 @@ class ActivityPage extends HookConsumerWidget {
     // Sender lookup follows the displayed event, independent of read scope.
     final previewIds = previews.keys.toSet();
     if (attentionRows.isNotEmpty && previews.isNotEmpty) {
-      _joinHomeReminders(attentionRows, soloMarks, previews, isDm);
+      _joinHomeReminders(
+        attentionRows,
+        originalRows,
+        soloMarks,
+        previews,
+        isDm,
+      );
     }
     final candidates = buildInboxItems([
       for (final row in allItems)
@@ -594,34 +603,47 @@ class ActivityPage extends HookConsumerWidget {
       }
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
-      // A saved opener can outlive its local mark. Never use it to move
-      // the channel frontier, even on a later swipe after a new reply.
-      // Include already-read events so local seeds become syncable reads.
-      if (item.groupItems.any((event) => previewIds.contains(event.id))) {
+      // Saved text can stay visible after the reminder clears. Only the
+      // original Home events determine whether a single frontier is safe.
+      final home = originalRows[item];
+      if (item.groupItems.any((e) => previewIds.contains(e.id))) {
+        final ids = groupedInboxItemIds(item);
+        final current = ref.read(readStateProvider);
         final messages = {
-          for (final event in item.groupItems) event.id: event.createdAt,
+          for (final event in item.groupItems)
+            if ((home == null || previewIds.contains(event.id)) &&
+                (!savedOnly.contains(event.id) ||
+                    !isInboxEventRead(
+                      event,
+                      markerOf: current.effectiveTimestamp,
+                    )))
+              event.id: event.createdAt,
         };
-        inbox.clearUnread(messages.keys);
-        notifier.clearCovered(displayed: messages.keys);
-        notifier.markMessagesRead(messages);
-        return;
+        inbox.clearUnread(ids);
+        notifier.clearCovered(displayed: ids);
+        if (messages.isNotEmpty) notifier.markMessagesRead(messages);
+        if (home == null) return;
       }
       // Partial rows retain precise per-message marks.
       if (attentionRows.contains(item)) {
+        final source = home ?? item;
         final marks =
-            soloMarks[item] ??
-            {for (final event in item.groupItems) event.id: event.createdAt};
+            soloMarks[source] ??
+            {for (final event in source.groupItems) event.id: event.createdAt};
         inbox.clearUnread(marks.keys);
-        final id = item.item.channelId;
+        final id = source.item.channelId;
         if (id != null) {
-          final frontier = readFrontier(item, id, marks);
+          final frontier = readFrontier(source, id, marks);
           if (frontier != null) {
             notifier.clearCovered(displayed: marks.keys);
-            notifier.markContextRead(frontier, item.latestActivityAt);
+            notifier.markContextRead(frontier, source.latestActivityAt);
             if (frontier == id) {
               ref
                   .read(channelsProvider.notifier)
-                  .clearObservedUnreadCoveredByRead(id, item.latestActivityAt);
+                  .clearObservedUnreadCoveredByRead(
+                    id,
+                    source.latestActivityAt,
+                  );
             }
             return;
           }

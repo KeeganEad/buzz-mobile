@@ -1941,6 +1941,81 @@ void main() {
     },
   );
 
+  testWidgets('cleared DM preview keeps the next complete Home read compact', (
+    tester,
+  ) async {
+    final chat = Channel(
+      id: 'dm1',
+      name: 'Alice',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: 'x',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      isMember: true,
+    );
+    FeedItem post(String id, int age) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey: testMention.pubkey,
+      content: id,
+      createdAt: now - age,
+      channelId: chat.id,
+      channelName: chat.name,
+      tags: const [],
+      category: 'activity',
+    );
+    final old = post('old', 1000);
+    var events = <FeedItem>[];
+    final groups = Provider<List<AttentionGroup>?>(
+      (_) => [
+        if (events.isNotEmpty)
+          (events: events, soloMarks: const <String, int>{}),
+      ],
+    );
+    await tester.pumpWidget(
+      await buildTestable(
+        channels: [chat],
+        manualChannels: Provider<List<Channel>>((_) => []),
+        readContexts: {chat.id: now - 900},
+        groups: groups,
+        feed: HomeFeedResponse(
+          mentions: [],
+          activity: [],
+          agentActivity: [],
+          needsAction: [],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(ActivityPage)),
+    );
+    final reads =
+        scope.read(readStateProvider.notifier) as _FakeReadStateNotifier;
+    scope.read(markedMessagesProvider.notifier).remember(old);
+    reads.markContextUnread(msgContextKey(old.id), channelId: chat.id);
+    await tester.pumpAndSettle();
+    await tester.drag(_unreadRow(old.id), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+    final firstWrites = Map.of(reads.writes);
+    reads.writes.clear();
+    events = [for (var i = 1; i <= 500; i++) post('new-$i', i)];
+    scope.invalidate(groups);
+    await tester.pumpAndSettle();
+    await tester.drag(_unreadRow('new-1'), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(
+      [firstWrites, reads.writes],
+      [
+        {},
+        {chat.id: now - 1},
+      ],
+    );
+  });
+
   for (final (hidden, thread) in [
     (false, false),
     (true, false),

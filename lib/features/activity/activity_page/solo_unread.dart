@@ -19,6 +19,7 @@ void _collectManualPreviews(
   required List<_ManualTarget> manual,
   required Map<String, FeedItem> previews,
   required Set<String> unavailable,
+  required Set<String> savedOnly,
 }) {
   final saved = ref.watch(markedMessagesProvider);
   final invalid = ref.watch(soloPreviewInvalidationsProvider.notifier);
@@ -73,6 +74,7 @@ void _collectManualPreviews(
     covered.add(id);
     if (!matchesSender(event)) continue;
     relevant.add(id);
+    if (!feedById.containsKey(id)) savedOnly.add(id);
     if (stale(id)) {
       if (forced) {
         unavailable.add(id);
@@ -223,6 +225,7 @@ FeedItem _unavailable(FeedItem target, Channel channel, bool solo) => FeedItem(
 // matching reminders before rendering so one swipe reads the whole group.
 void _joinHomeReminders(
   Set<InboxItem> rows,
+  Map<InboxItem, InboxItem> originalRows,
   Map<InboxItem, Map<String, int>> soloMarks,
   Map<String, FeedItem> previews,
   bool Function(String) isDm,
@@ -250,11 +253,14 @@ void _joinHomeReminders(
   previews.removeWhere((_, event) => attach(event));
   for (final entry in additions.entries) {
     rows.remove(entry.key);
-    rows.addAll(
-      buildInboxItems([
-        ...entry.key.groupItems,
-        ...entry.value,
-      ], isDmChannel: isDm),
-    );
+    for (final joined in buildInboxItems([
+      ...entry.key.groupItems,
+      ...entry.value,
+    ], isDmChannel: isDm)) {
+      rows.add(joined);
+      if (joined.conversationId == entry.key.conversationId) {
+        originalRows[joined] = entry.key;
+      }
+    }
   }
 }
