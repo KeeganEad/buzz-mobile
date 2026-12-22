@@ -206,7 +206,12 @@ void main() {
       await tester.pumpAndSettle();
 
       // Cancelling keeps everything.
-      await tester.tap(find.byKey(const Key('settings-sign-out')));
+      final signOut = find.semantics.byLabel('Sign out');
+      expect(
+        signOut.evaluate().single,
+        isSemantics(isButton: true, hasTapAction: true),
+      );
+      tester.semantics.tap(signOut);
       await tester.pumpAndSettle();
       expect(find.text('Sign out?'), findsOneWidget);
       await tester.tap(find.text('Cancel'));

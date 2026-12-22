@@ -341,12 +341,15 @@ class SettingsPage extends HookConsumerWidget {
                       // Below Settings' own messenger, so a failure shows
                       // here rather than on the page underneath.
                       Builder(
-                        builder: (rowContext) => AppListRow(
-                          key: const Key('settings-sign-out'),
-                          icon: BuzzIcons.logOut,
-                          title: 'Sign out',
-                          titleColor: context.colors.error,
-                          onTap: () => confirmSignOut(rowContext, ref),
+                        builder: (rowContext) => Semantics(
+                          button: true,
+                          child: AppListRow(
+                            key: const Key('settings-sign-out'),
+                            icon: BuzzIcons.logOut,
+                            title: 'Sign out',
+                            titleColor: context.colors.error,
+                            onTap: () => confirmSignOut(rowContext, ref),
+                          ),
                         ),
                       ),
                     ],

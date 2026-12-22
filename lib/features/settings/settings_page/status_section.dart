@@ -11,15 +11,18 @@ class _StatusSection extends StatelessWidget {
       key: const ValueKey('status-identity-options'),
       verticalPadding: Grid.twelve,
       children: [
-        AppListRow(
-          key: const ValueKey('settings-set-status'),
-          icon: BuzzIcons.smilePlus,
-          title: 'Set status',
-          trailing: const _RowChevron(),
-          onTap: () {
-            unawaited(HapticFeedback.selectionClick());
-            onSetStatus?.call(context);
-          },
+        Semantics(
+          button: true,
+          child: AppListRow(
+            key: const ValueKey('settings-set-status'),
+            icon: BuzzIcons.smilePlus,
+            title: 'Set status',
+            trailing: const _RowChevron(),
+            onTap: () {
+              unawaited(HapticFeedback.selectionClick());
+              onSetStatus?.call(context);
+            },
+          ),
         ),
       ],
     );

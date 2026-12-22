@@ -860,7 +860,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('Light'), findsOneWidget);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Set status'));
+    final setStatus = find.semantics.byLabel('Set status');
+    expect(
+      setStatus.evaluate().single,
+      isSemantics(isButton: true, hasTapAction: true),
+    );
+    tester.semantics.tap(setStatus);
     expect(opened, ['status']);
     await tester.tap(find.text('Profile').first);
     await tester.pumpAndSettle();
