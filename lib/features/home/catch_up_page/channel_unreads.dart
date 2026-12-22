@@ -121,6 +121,13 @@ class ChannelUnreadsPage extends ConsumerWidget {
                             _caughtUpHeadline,
                             style: context.textTheme.titleLarge,
                           ),
+                          GroupReadStatus.pending
+                              when ref.watch(groupReadOfflineProvider) =>
+                            Text(
+                              groupReadOfflineText,
+                              textAlign: TextAlign.center,
+                              style: context.textTheme.bodyMedium,
+                            ),
                           GroupReadStatus.pending => Semantics(
                             label: 'Loading',
                             child: const SizedBox.square(

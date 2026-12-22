@@ -75,7 +75,12 @@ import '../../shared/widgets/filter_chip_bar.dart';
 import 'channels_page/filters.dart';
 import 'channels_page/messages_activity.dart';
 import '../../shared/mentions/group_read.dart'
-    show GroupReadStatus, groupReadStatusProvider, refreshGroupRead;
+    show
+        GroupReadStatus,
+        groupReadOfflineProvider,
+        groupReadOfflineText,
+        groupReadStatusProvider,
+        refreshGroupRead;
 import 'channels_page/messages_row_unread.dart';
 import 'conversation_row_icon.dart';
 import '../../shared/widgets/app_list_card.dart';

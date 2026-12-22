@@ -81,6 +81,8 @@ import '../activity/activity_reader_mentions.dart'
     show
         GroupReadStatus,
         groupReadMarksMayReachPastFrom,
+        groupReadOfflineProvider,
+        groupReadOfflineText,
         groupReadStatusProvider,
         refreshGroupRead;
 import '../activity/inbox_local_state_provider.dart';

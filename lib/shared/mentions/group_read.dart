@@ -77,6 +77,23 @@ final groupReadStatusProvider = Provider<GroupReadStatus>((ref) {
   return rows.loaded ? GroupReadStatus.settled : GroupReadStatus.pending;
 });
 
+/// What an empty Unreads says while [groupReadOfflineProvider].
+const groupReadOfflineText =
+    'No connection. Unreads will update when you’re back online.';
+
+/// Whether the relay can't be reached: a connection failed or was lost, and
+/// none has been made since. A first connection still being made is not.
+/// Until then a pending group read has nothing to wait for but a connection.
+final groupReadOfflineProvider = Provider<bool>(
+  (ref) => ref.watch(
+    relaySessionProvider.select(
+      (session) =>
+          session.status != SessionStatus.connected &&
+          session.reconnectAttempt > 0,
+    ),
+  ),
+);
+
 /// The stricter check for read marks that reach past what is shown (a
 /// thread or conversation marker, a channel frontier): the group read is
 /// settled and its rows are current, with no read waiting, out or failed

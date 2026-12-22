@@ -1,13 +1,16 @@
+import 'dart:async';
+
 import 'package:buzz/app.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:file/memory.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -140,6 +143,63 @@ void main() {
       }
       expect(app.badges, isEmpty);
     }
+    await app.quit();
+    await app.settle(const Duration(seconds: 9));
+  });
+
+  // Opened with no network, an empty Unreads can't learn whether the relay
+  // has group mentions: it says so rather than load until a connection.
+  testWidgets('an empty Unreads opened offline says so until back online', (
+    tester,
+  ) async {
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: [storageOverride()],
+    );
+    await app.openTab('Messages');
+    await app.quit();
+    app.relay.unreachable = true;
+    await app.launch();
+    await app.openTab('Messages');
+    await app.tapText('Unreads');
+    // Past the longest reconnect delay, through attempts that fail.
+    for (var i = 0; i < 8; i++) {
+      await app.settle(const Duration(seconds: 5));
+      app.expectSees(['No connection.']);
+      expect(app.screen.contains('Loading'), isFalse, reason: '${app.screen}');
+      expect(app.sees("You're all caught up"), isFalse);
+    }
+    // A channel's own Unreads page says the same.
+    final navigator = Navigator.of(
+      tester.element(find.text('Unreads').first),
+      rootNavigator: true,
+    );
+    final general = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    ).read(channelsProvider).requireValue.firstWhere((c) => c.id == _general);
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChannelUnreadsPage(
+            channelId: _general,
+            conversation: ConversationTarget(channel: general),
+          ),
+        ),
+      ),
+    );
+    await app.settle(const Duration(seconds: 5));
+    app.expectSees(['No connection.', 'Go to channel']);
+    expect(app.screen.contains('Loading'), isFalse, reason: '${app.screen}');
+    app.relay.unreachable = false;
+    await app.settle(const Duration(seconds: 40));
+    app.expectSees(['You’re all caught up.']);
+    expect(app.sees('No connection.'), isFalse);
+    navigator.pop();
+    await app.settle();
+    app.expectSees(["You're all caught up"]);
+    expect(app.sees('No connection.'), isFalse);
     await app.quit();
     await app.settle(const Duration(seconds: 9));
   });

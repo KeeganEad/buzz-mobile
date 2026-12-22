@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 import 'dart:math';
 
 import 'package:buzz/shared/auth/auth_provider.dart';
@@ -79,6 +80,10 @@ class FakeRelay {
   /// What the relay answers a read of its NIP-11 document with, and how many
   /// it has answered.
   int documentStatus = 200;
+
+  /// While set, nothing reaches this relay, as with no network: a connection
+  /// fails, and so does every HTTP request.
+  bool unreachable = false;
   int documentReads = 0;
 
   /// More of the NIP-11 document, such as the extensions it offers.
@@ -631,6 +636,7 @@ class FakeRelay {
   }
 
   Future<http.Response> _handleHttp(http.Request request) async {
+    if (unreachable) throw const SocketException('no network');
     const community = 'abcdabcd-eeee-abcd-abcd-abcdefabcdef';
     if (request.method == 'GET' &&
         (request.url.path == '/' || request.url.path.isEmpty)) {
@@ -888,6 +894,10 @@ class FakeRelaySocket extends RelaySocket {
 
   @override
   Future<void> connect() async {
+    if (_relay.unreachable) {
+      _onDisconnected(const SocketException('no network'));
+      return;
+    }
     _open = true;
     final hold = _relay._authHold;
     _relay._authHold = null;
