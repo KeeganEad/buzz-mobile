@@ -294,9 +294,12 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
           onSettled: (decoded) {
             fetched?.settle(decoded: decoded);
             final sharper = fetched?.sharper;
+            final refresh = fetched?.refreshStale;
             fetched = null;
-            if (decoded && sharper != null) {
-              completer.upgrade(sharper, decode, key.scale);
+            if (decoded) {
+              completer._onVisible = sharper == null
+                  ? refresh
+                  : () => completer.upgrade(sharper, decode, key.scale);
             }
             // Report only bytes that decoded, so observers such as the picker's
             // bytes cache never keep an error body.
@@ -418,9 +421,7 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       final saved = await _readSaved(sizeUrl, fetch);
       if (saved == null) continue;
       if (requested == null || size.longEdge < requested.longEdge) {
-        // Repeat calls share the queued download.
-        final sharper = fetch.sharper = () => _upgrade(cache, variantUrl);
-        fetch.onDecoded = () => unawaited(sharper());
+        fetch.sharper = () => _upgrade(cache, variantUrl);
       }
       return saved;
     }
@@ -524,7 +525,15 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
     fetch.source = source;
     // Refresh only after the decode, so a refresh can never land before the
     // removal of bytes that failed it.
-    if (hit.isStale) fetch.onDecoded = () => _scheduleRefresh(cache, source);
+    if (hit.isStale) {
+      // Several decode sizes can share this disk read but appear at different times.
+      var started = false;
+      fetch.refreshStale = () {
+        if (started) return;
+        started = true;
+        unawaited(_scheduleRefresh(cache, source));
+      };
+    }
     fetch.onFailed = () => unawaited(cache.remove(source));
     return hit.bytes;
   }
@@ -647,6 +656,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
       rethrow;
     }
     fetch.settle(decoded: true);
+    fetch.refreshStale?.call();
+    unawaited(fetch.sharper?.call());
     return bytes;
   }
 

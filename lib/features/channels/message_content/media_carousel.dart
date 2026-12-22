@@ -96,7 +96,7 @@ class _PrecacheLoad {
   final ImageConfiguration config;
   final VoidCallback onDone;
   late final _stream = provider.resolve(config);
-  late final _listener = ImageStreamListener((image, _) {
+  late final _listener = MediaPrecacheListener((image, _) {
     image.dispose();
     _settle();
   }, onError: (_, _) => _settle());

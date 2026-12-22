@@ -1,6 +1,156 @@
 part of 'message_content_test.dart';
 
+class _PreviewCache extends MediaDiskCache {
+  _PreviewCache(this.fifth, this.relay) : super.open(null);
+  final String fifth;
+  final bool relay;
+  final saved = Completer<void>();
+  @override
+  Future<void> write(
+    String url,
+    Uint8List bytes, {
+    required bool immutable,
+    String extension = 'file',
+  }) async {
+    saved.complete();
+  }
+
+  final reading = Completer<void>();
+  final release = Completer<void>();
+  final png = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGNgaPj/H4xhDABS0gn5PEa22gAAAABJRU5ErkJggg==',
+  );
+
+  @override
+  Future<MediaDiskCacheHit?> read(String url) async {
+    if (relay && (url == fifth || url.endsWith('.large.webp'))) return null;
+    if (url == fifth || url.endsWith('.medium.webp')) {
+      if (!reading.isCompleted) reading.complete();
+      await release.future;
+      return (bytes: png, isStale: !relay);
+    }
+    return (bytes: png, isStale: false);
+  }
+}
+
 void carouselPreviewTests() {
+  for (final target in ['stale external', 'large', 'original']) {
+    final relay = target != 'stale external';
+    testWidgets('hidden fifth photo waits for a reader ($target)', (
+      tester,
+    ) async {
+      _mockConnectivity(tester);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final id = (call.arguments as Map)['id'];
+          final channel = MethodChannel('buzz/ios_media_carousel/$id');
+          messenger.setMockMethodCallHandler(channel, (_) async => null);
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
+      const base = 'https://relay.example';
+      for (final shared in [false, true]) {
+        final hash = (shared ? 'ac' : 'bd') * 32;
+        final dimensions = target == 'large' ? '1000x1000' : '1000x2100';
+        final fifth = relay
+            ? '$base/media/$hash.png'
+            : 'https://example.com/$hash.png';
+        final urls = [
+          for (var i = 0; i < 4; i++) 'https://example.com/$hash-$i.png',
+          fifth,
+        ];
+        final disk = _PreviewCache(fifth, relay);
+        final requests = <String>[];
+        final client = MockClient((request) async {
+          requests.add(request.url.toString());
+          return http.Response.bytes(
+            disk.png,
+            200,
+            headers: {'content-type': 'image/png'},
+          );
+        });
+        await tester.pumpWidget(
+          _testable(
+            MessageContent(
+              content: urls.map((url) => '![image]($url)').join('\n'),
+              tags: [
+                for (final url in urls)
+                  ['imeta', 'url $url', 'm image/png', 'dim $dimensions'],
+              ],
+            ),
+            overrides: [
+              mediaDiskCacheProvider.overrideWithValue(disk),
+              mediaHttpClientProvider.overrideWithValue(client),
+              mediaGetAuthServiceProvider.overrideWithValue(
+                MediaGetAuthService(baseUrl: base, nsec: null),
+              ),
+            ],
+          ),
+        );
+        final provider = tester
+            .widget<IosMediaCarousel>(find.byType(IosMediaCarousel))
+            .providers
+            .last;
+        final key = await provider.obtainKey(ImageConfiguration.empty);
+        final cache = PaintingBinding.instance.imageCache;
+        Future<void> waitFor(bool Function() ready) async {
+          for (var i = 0; i < 200 && !ready(); i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            );
+            await tester.pump();
+          }
+          expect(ready(), true, reason: '$requests ${cache.statusForKey(key)}');
+        }
+
+        await waitFor(() => disk.reading.isCompleted);
+        var painted = false;
+        final listener = ImageStreamListener((image, _) {
+          painted = true;
+          image.dispose();
+        });
+        ImageStream subscribe() {
+          final stream = provider.resolve(ImageConfiguration.empty);
+          stream.addListener(listener);
+          return stream;
+        }
+
+        ImageStream? visible = shared ? subscribe() : null;
+        disk.release.complete();
+        await waitFor(() => cache.statusForKey(key).keepAlive);
+        await tester.pumpWidget(const SizedBox());
+        if (!shared) {
+          expect(cache.statusForKey(key).live, isFalse);
+          expect(requests, isEmpty);
+          visible = subscribe();
+        }
+        expect(painted, true);
+        await waitFor(() => disk.saved.isCompleted);
+        visible!.removeListener(listener);
+        painted = false;
+        final again = subscribe();
+        expect(painted, true);
+        await tester.pump();
+        expect(requests, [
+          target == 'large' ? fifth.replaceFirst('.png', '.large.webp') : fifth,
+        ]);
+        again.removeListener(listener);
+        client.close();
+        await disk.dispose();
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
   testWidgets(
     'iOS prepares five thumbnails before scrolling with two preload requests',
     (tester) async {

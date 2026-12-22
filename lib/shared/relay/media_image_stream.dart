@@ -31,6 +31,11 @@ void abandonPendingImage(
   );
 }
 
+/// A gallery worker wants a cached preview, without requesting a refresh.
+class MediaPrecacheListener extends ImageStreamListener {
+  const MediaPrecacheListener(super.onImage, {super.onError});
+}
+
 /// Tracks its listeners so [abandonPendingImage] can tell whether anyone
 /// besides the image cache is still waiting for the load.
 class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
@@ -56,7 +61,13 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
   var _disposed = false;
 
   void _reportProgress(ImageChunkEvent event) => reportImageChunkEvent(event);
-  VoidCallback? _retryUpgrade;
+  VoidCallback? _onVisible;
+
+  void _startRefresh() {
+    final action = _onVisible;
+    _onVisible = null;
+    action?.call();
+  }
 
   /// Replaces the smaller stand-in with the requested size once [download]
   /// delivers it, decoded as the first frame was, so the image repaints
@@ -73,7 +84,7 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
       final bytes = await download();
       if (_disposed) return;
       if (bytes == null) {
-        _retryUpgrade = () => upgrade(download, decode, scale);
+        _onVisible = () => upgrade(download, decode, scale);
         return;
       }
       final ui.Image image;
@@ -100,14 +111,27 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
   @override
   void onDisposed() {
     _disposed = true;
-    _retryUpgrade = null;
+    _onVisible = null;
     super.onDisposed();
   }
 
   @override
   void setImage(ImageInfo image) {
+    final first = onSettled != null;
     _settle(decoded: true);
+    if (first &&
+        _onVisible != null &&
+        !_listeners.any((l) => l is MediaPrecacheListener)) {
+      _startRefresh();
+    }
     super.setImage(image);
+    // Flutter removes the pending image cache listener during first-frame
+    // delivery. Only a display listener should start a second download.
+    if (first &&
+        _onVisible != null &&
+        _listeners.any((l) => l is! MediaPrecacheListener)) {
+      _startRefresh();
+    }
   }
 
   @override
@@ -132,9 +156,7 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
   void addListener(ImageStreamListener listener) {
     _listeners.add(listener);
     super.addListener(listener);
-    final retry = _retryUpgrade;
-    _retryUpgrade = null;
-    retry?.call();
+    if (listener is! MediaPrecacheListener) _startRefresh();
   }
 
   @override
@@ -219,8 +241,10 @@ class _SharedFetch {
   /// one of its variants.
   late String source;
 
-  /// Run by the first load that decodes a frame: saves downloaded bytes,
-  /// or refreshes stale saved ones.
+  /// Refresh a stale disk hit only once someone displays it.
+  VoidCallback? refreshStale;
+
+  /// Save downloaded bytes on the first successful decode, even for precache.
   VoidCallback? onDecoded;
 
   /// Run when a load fails before decoding a frame: removes saved bytes.

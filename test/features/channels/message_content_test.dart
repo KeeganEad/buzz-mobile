@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/ios_media_carousel.dart';
 import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/features/channels/message_content/linked_message_author.dart';
