@@ -48,6 +48,7 @@ import 'channel_link_navigation.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'open_conversation.dart';
 import 'landing_highlight.dart';
+import 'landing_highlight_scope.dart';
 import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
 import 'inline_agent_typing.dart';

@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
+import 'landing_highlight_scope.dart';
+
 /// How long a landed-on message stays tinted before it starts to fade.
 const landingHighlightHold = Duration(milliseconds: 1500);
 
@@ -166,22 +168,6 @@ class _LandingAnimation {
     curve.dispose();
     controller.dispose();
   }
-}
-
-/// Gives the [LandingHighlight]s below it the page's landing tint.
-class LandingHighlightScope extends InheritedWidget {
-  const LandingHighlightScope({
-    super.key,
-    required this.tint,
-    required super.child,
-  });
-
-  final Animation<Decoration> tint;
-
-  // Rows read the tint only when their highlight flag changes, which
-  // rebuilds them anyway, so nothing depends on this widget.
-  @override
-  bool updateShouldNotify(LandingHighlightScope oldWidget) => false;
 }
 
 /// Tints [child] with the nearest [LandingHighlightScope]'s tint while
