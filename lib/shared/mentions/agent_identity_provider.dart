@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -7,7 +6,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../features/channels/channel_management_provider.dart';
 import '../../shared/crypto/nip_oa.dart';
-import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/utils/string_utils.dart';
 
@@ -77,9 +75,6 @@ class _AgentDirectoryMemo {
   /// The kind:0 profiles the owner read fetched, by agent, kept with
   /// [owners].
   Map<String, NostrEvent>? profiles;
-
-  /// Agents whose profiles went to the user cache, until a read drops them.
-  final admitted = <String>{};
 }
 
 /// One memo per community, so nothing read in one reaches another.
@@ -117,22 +112,10 @@ final agentDirectoryProvider = FutureProvider<List<AgentDirectoryEntry>>((
 final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
   final memo = ref.watch(_agentDirectoryMemoProvider);
   final agents = await ref.watch(agentDirectoryProvider.future);
-  final status = ref.read(relaySessionProvider).status;
-  // The user cache checks again, on its next use, a profile it took from an
-  // earlier read that this one drops: a newer one may name no owner. Nor is
-  // that profile offered to anyone again.
-  if (status == SessionStatus.connected && identical(agents, memo.agents)) {
-    final listed = {for (final agent in agents) agent.pubkey.toLowerCase()};
-    final left = memo.admitted.difference(listed);
-    memo.admitted.removeAll(left);
-    memo.profiles?.removeWhere((key, _) => !listed.contains(key));
-    if (left.isNotEmpty && ref.mounted) {
-      ref.read(userCacheProvider.notifier).recheck(left);
-    }
-  }
   if (agents.isEmpty) return const {};
   // While the session reconnects, the owners last read stand with the
   // directory they belong to.
+  final status = ref.read(relaySessionProvider).status;
   if (status != SessionStatus.connected) {
     return identical(memo.ownersOf, agents) ? memo.owners! : const {};
   }
@@ -146,24 +129,10 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
     if (owner != null) owners[event.pubkey.toLowerCase()] = owner;
   }
   if (identical(agents, memo.agents)) {
-    final profiles = _newestProfiles(events);
     memo
       ..owners = owners
       ..ownersOf = agents
-      ..profiles = profiles;
-    // The user cache checks and stores them as it would its own batch, so
-    // a preload doesn't download them again, and an agent's verified owner
-    // outlasts its place in the directory. The owners don't wait for its
-    // check. One it can't store is fetched when someone needs it, as before.
-    if (ref.mounted && profiles.isNotEmpty) {
-      memo.admitted.addAll(profiles.keys);
-      unawaited(
-        ref
-            .read(userCacheProvider.notifier)
-            .admit(profiles.values.toList())
-            .catchError((Object _) => false),
-      );
-    }
+      ..profiles = _newestProfiles(events);
   }
   return owners;
 });

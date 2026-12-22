@@ -77,6 +77,7 @@ import '../channels/thread_follows/thread_follows_provider.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
+import '../../shared/verified_profiles/verified_profile_directory.dart';
 import 'activity_provider.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import 'dm_resurface.dart';
@@ -255,11 +256,11 @@ class ActivityPage extends HookConsumerWidget {
     // conversation the type filter keeps lists its channel, so a change of
     // filter reads none again. Under Anyone, rows own their rosters.
     final held = useRef(<String>{}).value;
-    // Channels of directory agents' rows whose rosters nothing reads yet.
+    // Channels of known agents' rows whose rosters nothing reads yet.
     final unread = useRef(<String>{}).value..clear();
-    // A row reads its channel's roster as it first shows. One a directory
-    // agent's row reads is kept without rebuilding this page, which watches
-    // it on its next build.
+    // A row reads its channel's roster as it first shows. One a known agent's
+    // row reads is kept without rebuilding this page, which watches it on its
+    // next build.
     final kept = useRef(<String, ProviderSubscription<Set<String>>>{}).value;
     void rosterOpened(String channelId) {
       if (!unread.remove(channelId)) return;
@@ -279,9 +280,9 @@ class ActivityPage extends HookConsumerWidget {
     bool isAgent(FeedItem e, {bool read = true, bool owner = true}) {
       final pk = e.pubkey.toLowerCase();
       final channelId = e.channelId;
-      // A channel's agent set always holds directory agents, so none is read
-      // for one; a roster its shown row already reads is kept, though.
-      if (agents.contains(pk)) {
+      // The directory or a cached owner already names these agents, so no
+      // roster is opened for one; one its shown row already reads is kept.
+      if (agents.contains(pk) || (owner && profiles[pk]?.ownerPubkey != null)) {
         if (channelId != null && read) {
           ref.exists(agentMentionPubkeysProvider(channelId))
               ? roster(channelId)
@@ -294,7 +295,7 @@ class ActivityPage extends HookConsumerWidget {
           : read
           ? roster(channelId)
           : channelAgents[channelId] ?? agents;
-      return known.contains(pk) || (owner && profiles[pk]?.ownerPubkey != null);
+      return known.contains(pk);
     }
 
     bool includesSender(FeedItem e) {
@@ -455,24 +456,37 @@ class ActivityPage extends HookConsumerWidget {
     );
 
     // Preload sender profiles for visible rows, and for every author while a
-    // sender filter needs their agent ownership, except, under People, agents
-    // a directory or roster already names.
-    final preloadPubkeys = {
+    // sender filter needs their agent ownership. Under People, agents a
+    // directory or roster names need no profile, and ones only a cached owner
+    // names are rechecked in the background, so no shown avatar waits on them.
+    final authors = [
       if (sender.value != 'Anyone')
-        for (final item in allItems)
-          for (final e in item.groupItems)
-            if (sender.value == 'Agents' ||
-                !isAgent(e, read: false, owner: false))
-              e.pubkey.toLowerCase(),
+        for (final item in allItems) ...item.groupItems,
+    ];
+    final recheckPubkeys = {
+      for (final e in authors)
+        if (sender.value == 'People' &&
+            isAgent(e, read: false) &&
+            !isAgent(e, read: false, owner: false))
+          e.pubkey.toLowerCase(),
+    }.toList()..sort();
+    final preloadPubkeys = {
+      for (final e in authors)
+        if (sender.value == 'Agents' || !isAgent(e, read: false))
+          e.pubkey.toLowerCase(),
       for (final item in visibleItems) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
         ...mentionedPubkeysFromTags(item.item.tags),
     }.toList()..sort();
-    final preloadPubkeysKey = preloadPubkeys.join('\u0000');
     useEffect(() {
-      ref.read(userCacheProvider.notifier).preload(preloadPubkeys);
+      final cache = ref.read(userCacheProvider.notifier);
+      cache.preload(preloadPubkeys);
+      if (recheckPubkeys.isEmpty) return null;
+      // Tracked, as a preload does, so the next launch still has the owner.
+      ref.read(verifiedProfilesProvider.notifier).track(recheckPubkeys);
+      cache.requestInBackground(recheckPubkeys);
       return null;
-    }, [preloadPubkeysKey]);
+    }, [preloadPubkeys.join('\u0000'), recheckPubkeys.join('\u0000')]);
 
     // A filtered row holds only part of its conversation. Its synced thread
     // or channel marker is one watermark, so advance it through every event

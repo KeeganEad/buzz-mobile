@@ -35,15 +35,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Timer? _batchTimer;
   Completer<bool>? _batchCompleter;
 
-  /// Restored from the snapshot, or [recheck]ed, and not yet checked with
-  /// the relay this scope.
+  /// Restored from the snapshot and not yet checked with the relay this scope.
   final Set<String> _unrevalidated = {};
-
-  /// When [recheck] last marked each key, counted by [_rechecks]. An
-  /// [admit] still checking a profile when its key was marked, which then
-  /// stores it, keeps the key checked again and any lookup of it queued.
-  final Map<String, int> _rechecked = {};
-  int _rechecks = 0;
   final Set<String> _legacyProfiles = {};
 
   /// Lookups whose batch query is on the wire.
@@ -84,10 +77,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// conversation is named, so nothing then tracks more than main does. A surface that shows one of these names
   /// tracks it then ([trackSeen]), as it would have looked it up itself.
   final Set<String> _untracked = {};
-
-  /// Keys in [_untracked] the snapshot still saves: profiles it restored, or
-  /// that someone saw, before [admit] stored them again unseen.
-  final Set<String> _savedUntracked = {};
   bool _backgroundFlushing = false;
   Timer? _backgroundTimer;
 
@@ -103,7 +92,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _generation++;
     _profileEventOrders.clear();
     _unrevalidated.clear();
-    _rechecked.clear();
     _legacyProfiles.clear();
     _inFlight.clear();
     _absentSince.clear();
@@ -113,7 +101,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _background.clear();
     _backgroundInFlight.clear();
     _untracked.clear();
-    _savedUntracked.clear();
     // A rebuild closes the subscription, so the next link opens a new one.
     _reconnects = null;
     ref.onDispose(() {
@@ -148,8 +135,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           // A name only a background read stored, which nobody has seen,
           // is left out, so the next launch looks it up and tracks its
           // verified name on first view, as on main.
-          if (_latest[key] case final profile?
-              when !_untracked.contains(key) || _savedUntracked.contains(key))
+          if (_latest[key] case final profile? when !_untracked.contains(key))
             (
               profile: profile,
               createdAt: order.createdAt,
@@ -343,72 +329,29 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   /// Stores profiles another reader fetched with the batch filter, checked
-  /// and admitted as a batch's are, and counts as answered each key whose
-  /// verified event is the one now stored, so it isn't downloaded again.
-  /// Returns whether they were stored.
+  /// and admitted as a batch's are, and counts their keys as answered, so
+  /// they aren't downloaded again. Returns whether they were stored.
   Future<bool> admit(List<NostrEvent> events) async {
     if (events.isEmpty) return true;
     final generation = _generation;
-    final started = _rechecks;
-    final answered = <String>{};
-    final keys = {for (final event in events) event.pubkey.toLowerCase()};
-    // A profile the snapshot would save, such as one it restored, keeps
-    // its place there, though its verified name is still tracked on view.
-    final saved = {
-      for (final key in keys)
-        if (state.containsKey(key) && !_untracked.contains(key)) key,
-    };
+    final malformed = <String>{};
     if (!await _verifyAndMerge(
       events,
       generation,
       background: true,
-      verify: true,
-      answered: answered,
+      malformed: malformed,
     )) {
       return false;
     }
+    final keys = {for (final event in events) event.pubkey.toLowerCase()};
     _noteUntracked(keys);
-    _savedUntracked.addAll(saved.where(_untracked.contains));
-    // A key rechecked while this checked its profile is no answer: a lookup
-    // of it still goes out, and its stored profile is checked again.
-    final rechecked = {
-      for (final key in answered)
-        if ((_rechecked[key] ?? -1) >= started) key,
-    };
-    answered.removeAll(rechecked);
-    _rechecked.removeWhere((key, mark) => keys.contains(key) && mark < started);
-    // A foreground lookup of them that hasn't gone out is answered too, so
-    // it downloads none of them again and holds up no other avatar.
-    _pending.removeAll(answered);
-    // Its waiting batch, timed or queued behind one in flight, is done.
-    if (_pending.isEmpty && _batchCompleter != null) {
-      _batchTimer?.cancel();
-      _batchTimer = null;
-      _batchCompleter!.complete(true);
-      _batchCompleter = null;
-      _scheduleBackgroundBatch();
-    }
-    // A name whose record couldn't be read or verified, or was older than
-    // the stored one, is still looked up, or checked again if restored.
-    _unrevalidated
-      ..removeAll(answered)
-      ..addAll(rechecked);
-    _linkedUnanswered.removeAll(answered);
-    _retriedLive.removeAll(answered);
-    _background.removeAll(answered);
-    _backgroundPending.removeAll(answered);
+    // A restored name whose record couldn't be read is still checked again.
+    _unrevalidated.removeAll(keys.difference(malformed));
+    _linkedUnanswered.removeAll(keys);
+    _retriedLive.removeAll(keys);
+    _background.removeAll(keys);
+    _backgroundPending.removeAll(keys);
     return true;
-  }
-
-  /// Checks [keys] with the relay again when next asked for, as after a
-  /// restore, while their stored profiles still show.
-  void recheck(Iterable<String> keys) {
-    if (!ref.mounted) return;
-    for (final key in keys) {
-      final lower = key.toLowerCase();
-      _rechecked[lower] = _rechecks++;
-      if (state.containsKey(lower)) _unrevalidated.add(lower);
-    }
   }
 
   /// Stores a profile that was fetched or updated outside the batch loader.
@@ -538,7 +481,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     final keys = [for (final pubkey in pubkeys) pubkey.toLowerCase()];
     var seenCached = false;
     for (final key in keys) {
-      _savedUntracked.remove(key);
       if (_untracked.remove(key) && _latest.containsKey(key)) {
         seenCached = true;
       }
@@ -674,7 +616,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       var remaining = pubkeys.length;
       for (final batch in _profileQueryBatches(pubkeys)) {
         if (!_isCurrent(generation)) break;
-        final started = _rechecks;
         final events = await session.fetchHistory(
           NostrFilters.profilesBatch(batch),
         );
@@ -688,17 +629,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           break;
         }
         // Confirmed by the relay, whether or not it still has a profile; a
-        // restored name whose record couldn't be read is checked again, and
-        // so is one rechecked after this page went out, as in [admit].
-        final rechecked = {
-          for (final key in batch)
-            if ((_rechecked[key] ?? -1) >= started) key,
-        };
-        _unrevalidated
-          ..removeAll(batch.where((key) => !malformed.contains(key)))
-          ..addAll(rechecked);
-        _rechecked.removeWhere(
-          (key, mark) => batch.contains(key) && mark < started,
+        // restored name whose record couldn't be read is checked again.
+        _unrevalidated.removeAll(
+          batch.where((key) => !malformed.contains(key)),
         );
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
@@ -715,10 +648,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           if (_absentSince.length > _maxAbsent) {
             final evicted = _absentSince.keys.first;
             _absentSince.remove(evicted);
-            if (!state.containsKey(evicted)) {
-              _untracked.remove(evicted);
-              _savedUntracked.remove(evicted);
-            }
+            if (!state.containsKey(evicted)) _untracked.remove(evicted);
           }
         }
         remaining -= batch.length;
@@ -778,9 +708,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     List<NostrEvent> events,
     int generation, {
     bool background = false,
-    bool verify = false,
     Set<String>? malformed,
-    Set<String>? answered,
   }) {
     // Both refresh and preload share one worker slot. Keep this queue across
     // community changes so an old worker cannot overlap a new community's job.
@@ -794,40 +722,28 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       if (!_isCurrent(generation)) return false;
       // Match live-cache admission before parsing. In particular, a malformed
       // stale profile must not fail a refresh that previously ignored it.
-      // [admit] checks every event, so only one that verifies answers its key.
       final pending = [
         for (final event in events)
           if (event.kind == 0 &&
-              (verify ||
-                  _admits(
-                    event.pubkey.toLowerCase(),
-                    event.createdAt,
-                    event.id,
-                    evidence: carriesOwnerAttestation(event),
-                  )))
+              _admits(
+                event.pubkey.toLowerCase(),
+                event.createdAt,
+                event.id,
+                evidence: carriesOwnerAttestation(event),
+              ))
             event,
       ];
       if (pending.isEmpty) return true;
-      // Profiles another reader fetched ([admit]) also leave out one whose
-      // id or signature fails, so the profile stored before it stays.
-      final parse = ref.read(
-        verify
-            ? admittedProfileParserProvider
-            : profileEventBatchParserProvider,
-      );
+      final parse = ref.read(profileEventBatchParserProvider);
       List<ParsedProfileEvent> profiles;
-      var skipped = verify;
       try {
         profiles = await parse(pending);
       } catch (_) {
-        if (!background || verify) rethrow;
+        if (!background) rethrow;
         // A lookup nobody waits on keeps the peers of a malformed profile:
         // the batch is parsed again in one call that leaves out what fails.
         if (!_isCurrent(generation)) return false;
         profiles = await parseProfileEventBatchSkippingMalformed(pending);
-        skipped = true;
-      }
-      if (skipped) {
         final parsed = {for (final p in profiles) p.profile.pubkey};
         malformed?.addAll(
           pending
@@ -837,11 +753,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       }
       if (!_isCurrent(generation)) return false;
       _mergeParsedProfiles(profiles);
-      answered?.addAll([
-        for (final p in profiles)
-          if (_profileEventOrders[p.profile.pubkey]?.eventId == p.eventId)
-            p.profile.pubkey,
-      ]);
       return true;
     });
     // Callers receive the original error; only the sequencing tail recovers so
@@ -934,13 +845,6 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 final profileEventBatchParserProvider =
     Provider<Future<List<ParsedProfileEvent>> Function(List<NostrEvent>)>(
       (ref) => parseProfileEventBatch,
-    );
-
-/// [admit]'s parser: it checks each event's id and signature, and its owner
-/// attestation's conditions, off the UI isolate.
-final admittedProfileParserProvider =
-    Provider<Future<List<ParsedProfileEvent>> Function(List<NostrEvent>)>(
-      (ref) => parseVerifiedProfileEventBatch,
     );
 
 final userCacheProvider =

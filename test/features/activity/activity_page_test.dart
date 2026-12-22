@@ -36,6 +36,8 @@ import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/reminders/reminder_service.dart' as reminder;
+import 'package:buzz/shared/profile/profile_event_parser.dart';
+import 'package:buzz/shared/profile/profile_snapshot.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -1609,54 +1611,99 @@ void main() {
     expect(cache.preloaded, isNot(contains('owned_agent_pk')));
   });
 
-  testWidgets('People rechecks an author hidden only by a saved owner, and '
-      'shows them once the newer profile drops it', (tester) async {
+  testWidgets('People rechecks authors only a restored owner hides after the '
+      'avatars shown load, shows one whose newer profile drops the owner, and '
+      'saves the others for the next launch', (tester) async {
     final sender = ValueNotifier('People');
     addTearDown(sender.dispose);
-    final cache = _RevalidatingUserCacheNotifier(
-      {
-        ...testUsers,
-        'hinted_pk': const UserProfile(
-          pubkey: 'hinted_pk',
-          displayName: 'Hint',
-          ownerPubkey: 'owner_pk',
-        ),
-      },
-      fresh: {
-        'hinted_pk': const UserProfile(
-          pubkey: 'hinted_pk',
-          displayName: 'Hint',
-        ),
-      },
+    final person = 'a' * 64;
+    final dropped = 'b' * 64;
+    final owned = 'c' * 64;
+    FeedItem mention(String id, String pubkey) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey: pubkey,
+      content: 'body $id',
+      createdAt: now - 100,
+      channelId: 'ch1',
+      channelName: 'general',
+      tags: const [],
+      category: 'mention',
     );
-    await tester.pumpWidget(
-      await buildTestable(
-        feed: HomeFeedResponse(
-          mentions: [
-            FeedItem(
-              id: 'h1',
-              kind: 9,
-              pubkey: 'hinted_pk',
-              content: 'body h1',
-              createdAt: now - 100,
-              channelId: 'ch1',
-              channelName: 'general',
-              tags: const [],
-              category: 'mention',
-            ),
-          ],
-          needsAction: const [],
-          activity: const [],
-          agentActivity: const [],
+    // The relay's profile of [dropped] is newer than the saved one and names
+    // no owner.
+    final session = _ProfileSession({
+      for (final pubkey in [person, dropped])
+        pubkey: NostrEvent(
+          id: 'v2',
+          pubkey: pubkey,
+          createdAt: 2,
+          kind: 0,
+          tags: const [],
+          content: jsonEncode({'name': 'Fresh'}),
+          sig: 'sig',
         ),
-        senderFilter: sender,
-        userCache: () => cache,
+    });
+    final page = await buildTestable(
+      feed: HomeFeedResponse(
+        mentions: [
+          mention('p1', person),
+          mention('d1', dropped),
+          mention('o1', owned),
+        ],
+        needsAction: const [],
+        activity: const [],
+        agentActivity: const [],
       ),
+      senderFilter: sender,
+      userCache: UserCacheNotifier.new,
+      overrides: [
+        relayConfigProvider.overrideWith(_SignedInConfig.new),
+        relaySessionProvider.overrideWith(() => session),
+        // Fake async can't run the parser's isolate.
+        profileEventBatchParserProvider.overrideWithValue(
+          (events) async => [for (final e in events) parseProfileEvent(e)],
+        ),
+        channelMembersProvider(
+          'ch1',
+        ).overrideWith((ref) async => const <ChannelMember>[]),
+      ],
     );
+    final storage = ProfileSnapshotStorage(
+      await SharedPreferences.getInstance(),
+    );
+    final me = nostr.Keys(_SignedInConfig.secret).public;
+    await storage.write(storage.capture(me, _SignedInConfig.relay), [
+      for (final pubkey in [dropped, owned])
+        (
+          profile: UserProfile(
+            pubkey: pubkey,
+            displayName: 'Saved',
+            ownerPubkey: me,
+          ),
+          createdAt: 1,
+          eventId: 'v1',
+        ),
+    ]);
+
+    await tester.pumpWidget(page);
+    await tester.pump();
+    expect(find.textContaining('body p1'), findsOneWidget);
+    expect(find.textContaining('body d1'), findsNothing);
     await tester.pumpAndSettle();
 
-    expect(cache.preloaded, contains('hinted_pk'));
-    expect(find.textContaining('body h1'), findsOneWidget);
+    expect(session.asked.first, [person]);
+    expect(session.asked.skip(1), [
+      unorderedEquals([dropped, owned]),
+    ]);
+    expect(find.textContaining('body d1'), findsOneWidget);
+    expect(find.textContaining('body o1'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect([
+      for (final saved in storage.read(me, _SignedInConfig.relay))
+        saved.profile.pubkey,
+    ], containsAll([dropped, owned]));
   });
 
   testWidgets('Unread heading precedes unread rows and read rows follow', (
@@ -2569,6 +2616,71 @@ void main() {
     expect(rosterReads, {'ch1': 1, 'ch2': 1});
     expect(find.textContaining('body d1'), findsOneWidget);
     expect(find.textContaining('body b1'), findsOneWidget);
+  });
+
+  testWidgets('People opens no roster for an agent only a cached owner names, '
+      'and rechecks it behind the avatars shown', (tester) async {
+    final sender = ValueNotifier('People');
+    addTearDown(sender.dispose);
+    final cache = _RecordingUserCacheNotifier({
+      ...testUsers,
+      'owned_pk': const UserProfile(
+        pubkey: 'owned_pk',
+        displayName: 'Owned',
+        ownerPubkey: 'owner_pk',
+      ),
+    });
+    FeedItem mention(String id, String pubkey, String channelId) => FeedItem(
+      id: id,
+      kind: 9,
+      pubkey: pubkey,
+      content: 'body $id',
+      createdAt: now - 100,
+      channelId: channelId,
+      channelName: 'general',
+      tags: const [],
+      category: 'mention',
+    );
+    final rosterReads = <String, int>{};
+    await tester.pumpWidget(
+      await buildTestable(
+        feed: HomeFeedResponse(
+          mentions: [
+            mention('o1', 'owned_pk', 'ch1'),
+            mention('p1', 'bob_pk', 'ch2'),
+          ],
+          needsAction: const [],
+          activity: const [],
+          agentActivity: const [],
+        ),
+        senderFilter: sender,
+        userCache: () => cache,
+        overrides: [
+          for (final id in ['ch1', 'ch2'])
+            channelMembersProvider(id).overrideWith((ref) async {
+              rosterReads.update(id, (n) => n + 1, ifAbsent: () => 1);
+              return const <ChannelMember>[];
+            }),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('body p1'), findsOneWidget);
+    expect(find.textContaining('body o1'), findsNothing);
+    expect(rosterReads, {'ch2': 1});
+    expect(cache.preloaded, contains('bob_pk'));
+    expect(cache.preloaded, isNot(contains('owned_pk')));
+    expect(cache.rechecked, {'owned_pk'});
+
+    // Agents shows o1, whose roster is then read once and stays watched
+    // through People and back.
+    for (final next in ['Agents', 'People', 'Agents']) {
+      sender.value = next;
+      await tester.pumpAndSettle();
+    }
+    expect(rosterReads, {'ch1': 1, 'ch2': 1});
+    expect(find.textContaining('body o1'), findsOneWidget);
   });
 
   testWidgets('Threads releases a roster People read for a mention it '
@@ -3541,23 +3653,48 @@ class _FakeUserCacheNotifier extends UserCacheNotifier {
 class _RecordingUserCacheNotifier extends _FakeUserCacheNotifier {
   _RecordingUserCacheNotifier(super._users);
   final preloaded = <String>{};
+  final rechecked = <String>{};
 
   @override
   Future<bool> preload(List<String> pubkeys) async {
     preloaded.addAll(pubkeys);
     return true;
   }
-}
-
-class _RevalidatingUserCacheNotifier extends _RecordingUserCacheNotifier {
-  _RevalidatingUserCacheNotifier(super._users, {required this.fresh});
-  final Map<String, UserProfile> fresh;
 
   @override
-  Future<bool> preload(List<String> pubkeys) async {
-    await super.preload(pubkeys);
-    state = {...state, for (final pk in pubkeys) pk: ?fresh[pk]};
-    return true;
+  void requestInBackground(Iterable<String> pubkeys) =>
+      rechecked.addAll(pubkeys);
+}
+
+class _SignedInConfig extends RelayConfigNotifier {
+  static const relay = 'https://relay.test';
+  static final secret = '1' * 64;
+
+  @override
+  RelayConfig build() => RelayConfig(
+    baseUrl: relay,
+    nsec: nostr.Nip19.encode(prefix: nostr.Nip19Prefix.nsec, data: secret),
+  );
+}
+
+/// Answers profile queries from [profiles], noting the authors of each.
+class _ProfileSession extends RelaySessionNotifier {
+  _ProfileSession(this.profiles);
+  final Map<String, NostrEvent> profiles;
+  final asked = <List<String>>[];
+
+  @override
+  SessionState build() =>
+      const SessionState(status: SessionStatus.disconnected);
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (!filter.kinds.contains(0)) return const [];
+    asked.add(filter.authors ?? const []);
+    return [for (final author in asked.last) ?profiles[author]];
   }
 }
 

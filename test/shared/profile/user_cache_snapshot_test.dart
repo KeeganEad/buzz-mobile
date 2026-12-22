@@ -49,22 +49,12 @@ void main() {
     prefs = await SharedPreferences.getInstance();
   });
 
-  /// Admission checks signatures only with [verifyAdmits]: most profiles
-  /// here are unsigned.
-  ProviderContainer cacheScope(
-    _ProfileSession session, {
-    bool verifyAdmits = false,
-    Future<List<ParsedProfileEvent>> Function(List<NostrEvent>)? admits,
-  }) {
+  ProviderContainer cacheScope(_ProfileSession session) {
     final container = ProviderContainer(
       overrides: [
         savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(_Config.new),
         relaySessionProvider.overrideWith(() => session),
-        if (!verifyAdmits || admits != null)
-          admittedProfileParserProvider.overrideWithValue(
-            admits ?? parseProfileEventBatchSkippingMalformed,
-          ),
       ],
     );
     addTearDown(container.dispose);
@@ -149,112 +139,6 @@ void main() {
     await storage.remove(pubkey, _relay);
     final launch4 = cacheScope(_ProfileSession([]));
     expect(launch4.read(userCacheProvider), isEmpty);
-  });
-
-  test('a directory profile that fails its id or signature replaces no '
-      'stored profile or owner evidence', () async {
-    final agent = derivePublicKeyHex(_agentSecret);
-    final owner = derivePublicKeyHex(_ownerSecret);
-    final attested = _signedProfile(name: 'Helper', createdAt: 10);
-    final update = _signedProfile(name: 'Renamed', createdAt: 20);
-    final held = Completer<List<NostrEvent>>();
-    final scope = cacheScope(
-      _ProfileSession([held.future]),
-      verifyAdmits: true,
-    );
-    final cache = scope.read(userCacheProvider.notifier);
-    final forgeries = [
-      // Changed content under the signed id.
-      NostrEvent(
-        id: update.id,
-        pubkey: agent,
-        createdAt: 20,
-        kind: 0,
-        tags: update.tags,
-        content: jsonEncode({'name': 'Forged'}),
-        sig: update.sig,
-      ),
-      // The right id, another event's signature.
-      NostrEvent(
-        id: update.id,
-        pubkey: agent,
-        createdAt: 20,
-        kind: 0,
-        tags: update.tags,
-        content: update.content,
-        sig: attested.sig,
-      ),
-    ];
-    // A forged profile answers no lookup of its key.
-    cache.requestInBackground([agent]);
-    expect(await cache.admit([forgeries.first]), isTrue);
-    expect(cache.state.containsKey(agent), isFalse);
-    expect(cache.needsLinkedLookup(agent), isTrue);
-
-    expect(await cache.admit([attested]), isTrue);
-    expect(cache.state[agent]?.ownerPubkey, owner);
-    expect(scope.read(verifiedProfileOwnerProvider(agent)), owner);
-    for (final forged in forgeries) {
-      expect(await cache.admit([forged]), isTrue);
-      expect(cache.state[agent]?.displayName, 'Helper');
-      expect(cache.state[agent]?.ownerEvidence?.id, attested.id);
-      expect(scope.read(verifiedProfileOwnerProvider(agent)), owner);
-    }
-
-    // A signed profile whose attestation conditions fail names no owner.
-    expect(
-      await cache.admit([
-        _signedProfile(name: 'Late', createdAt: 30, conditions: 'created_at<5'),
-      ]),
-      isTrue,
-    );
-    expect(cache.state[agent]?.displayName, 'Late');
-    expect(cache.state[agent]?.ownerPubkey, isNull);
-  });
-
-  test('an older directory profile cancels no queued revalidation of a '
-      'restored owner missing its signed copy', () async {
-    final agent = derivePublicKeyHex(_agentSecret);
-    final owner = derivePublicKeyHex(_ownerSecret);
-    final attested = _signedProfile(name: 'Helper', createdAt: 10);
-    await prefs.setString(
-      ProfileSnapshotStorage.key(pubkeyFromNsec(_nsec)!, _relay),
-      jsonEncode({
-        'v': 1,
-        'profiles': [
-          {
-            'pubkey': agent,
-            'event_id': attested.id,
-            'created_at': attested.createdAt,
-            'display_name': 'Helper',
-            'owner': owner,
-          },
-        ],
-      }),
-    );
-    final held = Completer<List<NostrEvent>>();
-    final session = _ProfileSession([held.future]);
-    final scope = cacheScope(
-      session,
-      // Checks at once, so admission ends before the batch timer fires.
-      admits: (events) async => [
-        for (final e in events) parseProfileEvent(e, verified: true),
-      ],
-    );
-    final cache = scope.read(userCacheProvider.notifier);
-    final preloaded = cache.preload([agent]);
-    expect(
-      await cache.admit([_signedProfile(name: 'Old', createdAt: 5)]),
-      isTrue,
-    );
-    expect(cache.state[agent]?.displayName, 'Helper');
-
-    expect(await preloaded, isTrue);
-    // The revalidation still goes out, and fills in the signed copy.
-    held.complete([attested]);
-    await _settled(scope, (p) => p[agent]?.ownerEvidence != null);
-    expect(session.requests, 1);
-    expect(scope.read(verifiedProfileOwnerProvider(agent)), owner);
   });
 
   test('signed owner evidence persists, backfills and is replaced', () async {
@@ -575,50 +459,6 @@ void main() {
     );
   });
 
-  test('a restored profile a background read stores again, unchanged and '
-      'unseen, stays saved for the next launch', () async {
-    final known = 'e' * 64;
-    final other = 'f' * 64;
-    NostrEvent named(String pubkey, String name) => NostrEvent(
-      id: 'p-$pubkey',
-      pubkey: pubkey,
-      createdAt: 1,
-      kind: 0,
-      tags: const [],
-      content: jsonEncode({'name': name}),
-      sig: 'sig',
-    );
-    final launch1 = cacheScope(_ProfileSession([]));
-    final cache1 = launch1.read(userCacheProvider.notifier);
-    expect(await cache1.admit([named(known, 'Known')]), isTrue);
-    cache1.trackSeen([known]);
-    launch1.dispose();
-    await pumpEventQueue();
-
-    // The directory admits the same profile while nobody views it, with a
-    // new one, so the snapshot is written again.
-    final launch2 = cacheScope(_ProfileSession([]));
-    final cache2 = launch2.read(userCacheProvider.notifier);
-    expect(launch2.read(userCacheProvider)[known]?.displayName, 'Known');
-    expect(
-      await cache2.admit([named(known, 'Known'), named(other, 'Other')]),
-      isTrue,
-    );
-    // A link that first shows it tracks its verified name, with no kind 0
-    // read.
-    expect(cache2.needsLinkedLookup(known), isFalse);
-    expect(cache2.needsSeenTracking(known), isTrue);
-    expect(cache2.needsSeenTracking(other), isTrue);
-    // Still unseen when this launch writes the snapshot.
-    launch2.dispose();
-    await pumpEventQueue();
-
-    final launch3 = cacheScope(_ProfileSession([]));
-    final restored = launch3.read(userCacheProvider);
-    expect(restored[known]?.displayName, 'Known');
-    expect(restored.containsKey(other), isFalse);
-  });
-
   test('a kind:0 that declares is_agent without an owner keeps the flag '
       'through parsing and the snapshot', () async {
     final storage = ProfileSnapshotStorage(prefs);
@@ -809,12 +649,9 @@ NostrEvent _signedProfile({
   required int createdAt,
   int pad = 0,
   int banner = 0,
-  String conditions = '',
 }) {
   final agent = derivePublicKeyHex(_agentSecret);
-  final digest = crypto.sha256.convert(
-    utf8.encode('nostr:agent-auth:$agent:$conditions'),
-  );
+  final digest = crypto.sha256.convert(utf8.encode('nostr:agent-auth:$agent:'));
   return NostrEvent.fromJson(
     signNostrEvent(
       kind: 0,
@@ -829,7 +666,7 @@ NostrEvent _signedProfile({
         [
           'auth',
           derivePublicKeyHex(_ownerSecret),
-          conditions,
+          '',
           signSchnorrHex(secretKey: _ownerSecret, messageHex: '$digest'),
         ],
       ],
