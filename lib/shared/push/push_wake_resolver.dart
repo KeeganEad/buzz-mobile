@@ -18,7 +18,8 @@ import '../relay/relay_session.dart' show buildNip98AuthHeader;
 import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
-import 'push_subscription.dart' show buzzPushRecoversGroupMentions;
+import 'push_subscription.dart'
+    show buzzPushEligibleKinds, buzzPushRecoversGroupMentions;
 import 'push_wake_avatars.dart';
 import 'push_wake_eligibility.dart';
 import 'shown_message_store.dart';
@@ -453,8 +454,11 @@ class _WakeRun {
 /// The read a wake makes for a lease that opted into group push: mentions of
 /// [reader] since [since], those that tag it with `p` and those that tag a
 /// group it is in with `g` (NIP-LM, `buzz:mentions-groups`). The relay takes
-/// it only alone in a request.
+/// it only alone in a request, and refuses it without `kinds`. A `g` tag
+/// mentions a group on every kind a lease wakes for, so the relay takes them
+/// all.
 Map<String, dynamic> pushWakeMentionsFilter(String reader, int since) => {
+  'kinds': buzzPushEligibleKinds,
   '#t': const ['buzz:mentions', 'buzz:mentions-groups'],
   '#p': [reader],
   'since': since,
@@ -668,27 +672,24 @@ Future<void> _resolveCommunity(
   }
   // A lease that opted into group push is woken for mentions of a group I'm
   // in, which name no `p`, so no subscription's fetch finds them. They come
-  // from a read of mentions of me, made alongside the fetch and reaching a
-  // little further back, and preview eligibility below keeps only those the
+  // from a read of mentions of me, made alongside the fetch and reaching
+  // further back, and preview eligibility below keeps only those the
   // relay woke this phone for. A read that fails, is refused or is slow is no
   // events, so the wake goes on as it would without it.
   //
-  // The newest group mention accounted for is kept in a record of its own. In
-  // the messages' record it would move their next fetch: back, to messages
-  // too old to show, or past ones a failed page left unread.
+  // The read always covers every message that can still cause a wake, so
+  // nothing shown meanwhile moves it past a group mention an earlier read
+  // failed to find. Nor does a group mention move the messages' next fetch:
+  // it could go back, to messages too old to show, or past ones a failed page
+  // left unread.
   final groups = buzzPushRecoversGroupMentions(community.pushSubscriptionState);
-  final groupRecord = '${community.id}#groups';
   Future<List<NostrEvent>> fetchMentions() async {
     if (!groups) return const [];
     try {
-      final start = switch (await store.newestShown(groupRecord)) {
-        (:final at, baseline: _) when at.isAfter(from) => at,
-        _ => from,
-      };
       return await query([
         pushWakeMentionsFilter(
           mine,
-          start.millisecondsSinceEpoch ~/ 1000 -
+          from.millisecondsSinceEpoch ~/ 1000 -
               shownGroupMentionReorderWindow.inSeconds,
         ),
       ], timeout: timeouts.request);
@@ -829,7 +830,6 @@ Future<void> _resolveCommunity(
     final claimed = run.claimed[community.id] = <PushWakeNotification>[];
     final senders = <String, String>{};
     var complete = fetch.complete;
-    ({String id, DateTime at})? groupMention;
     for (final (:event, :category, :window) in selected) {
       // Stop at the deadline. Messages not yet claimed stay unclaimed, so the
       // next wake gets them, and the ones already claimed are still returned.
@@ -862,10 +862,6 @@ Future<void> _resolveCommunity(
         // so a claim the wake has stopped waiting for is still counted.
         run.claiming.remove(community.id);
       }
-      // Oldest first, so the last one is the newest.
-      if (groupOnly.contains(event.id)) {
-        groupMention = (id: event.id, at: createdAt);
-      }
       if (!won) continue;
       final body = notificationBody(event.content);
       // A message with no text (only markup) has nothing to show, but it is
@@ -895,14 +891,6 @@ Future<void> _resolveCommunity(
           ),
         ),
       );
-    }
-    if (groupMention case (:final id, :final at)) {
-      try {
-        // A claim never moves the newest time back, however late this wake is.
-        await store.claim(groupRecord, id, at);
-      } on Object {
-        // The next mentions read only starts earlier.
-      }
     }
     // Names are presentation, and only the messages that will show need
     // them. A failed or slow lookup leaves a short key as the title instead of

@@ -11,10 +11,13 @@ import 'package:path_provider/path_provider.dart';
 /// window the iOS notification cache uses (`presentationReorderWindow`).
 const shownMessageReorderWindow = Duration(minutes: 15);
 
-/// [shownMessageReorderWindow] for a mention of a group I'm in. NIP-LM asks a
-/// client that reads group mentions to go back at least 1,000 seconds: the
-/// relay's 15 minutes, and a margin for the time a message takes to be stored.
-const shownGroupMentionReorderWindow = Duration(seconds: 1000);
+/// [shownMessageReorderWindow] for a mention of a group I'm in: the hour the
+/// relay keeps a wake deliverable (`pushWakeDeliveryWindow`), so a mention a
+/// failed read missed is still found after newer messages have been shown,
+/// and the 1,000 seconds more that NIP-LM asks of a client that reads group
+/// mentions (the relay's 15 minutes, and the time a message takes to be
+/// stored).
+const shownGroupMentionReorderWindow = Duration(hours: 1, seconds: 1000);
 
 /// How far before the newest shown message the record keeps what was shown:
 /// the widest window any claim uses, so nothing a fetch can still return has

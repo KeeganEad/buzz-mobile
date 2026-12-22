@@ -57,14 +57,19 @@ void main() {
     expect(shown.title, 'Friend');
     expect(shown.body, 'the team');
     expect(shown.conversationTitle, '#${room.name}');
-    // One read, alone, and further back than the message fetch: a community
-    // with no record looks back one window for each.
+    // One read, alone, and further back than the message fetch: over the hour
+    // a wake can still be caused in, and 1,000 seconds more.
+    expect(
+      shownGroupMentionReorderWindow,
+      pushWakeDeliveryWindow + const Duration(seconds: 1000),
+    );
     final since =
         pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
         shownGroupMentionReorderWindow.inSeconds;
     expect(mentionReads(relay), [
       [
         {
+          'kinds': [9, 40002, 45001, 45003],
           '#t': ['buzz:mentions', 'buzz:mentions-groups'],
           '#p': [relay.me.pubkey],
           'since': since,
@@ -97,7 +102,7 @@ void main() {
     final first = await fixture.wake(timeouts: _timeouts);
     expect(first.notifications.map((n) => n.eventId), [newest.id]);
 
-    const past = Duration(seconds: 950);
+    const past = Duration(seconds: 4590);
     final late = relay.groupMention(room, friend, 'late team', age: past);
     // As on main, history: mentions by name, also beside a group, and DMs,
     // also ones that mention a group. The mentions read returns three.
@@ -119,7 +124,7 @@ void main() {
       room,
       friend,
       'old team',
-      age: const Duration(seconds: 1010),
+      age: const Duration(seconds: 4610),
     );
 
     final result = await fixture.wake(timeouts: _timeouts);
@@ -241,134 +246,68 @@ void main() {
     expect(next.notifications.map((n) => n.eventId), [direct.id]);
   });
 
-  test('the mentions read starts from the newest group mention shown, and the '
-      'message fetch does not', () async {
-    final relay = fixture.addCommunity()..groupsOptIn = true;
-    final store = DirectoryShownMessageStore(
-      Directory('${directory.path}/start'),
-      now: () => pushWakeClock,
-    );
-    await store.recordBaseline(
-      relay.community.id,
-      pushWakeClock.subtract(const Duration(hours: 3)),
-    );
-    final room = relay.channel();
-    final friend = relay.person('Friend');
-    int? mentionsSince() => mentionReads(relay).last.single['since'] as int?;
-    int at(Duration age) =>
-        pushWakeClock.subtract(age).millisecondsSinceEpoch ~/ 1000;
-
-    final group = relay.groupMention(
-      room,
-      friend,
-      'the team',
-      age: const Duration(minutes: 10),
-    );
-    final first = await fixture.wake(store: store, timeouts: _timeouts);
-    expect(first.notifications.map((n) => n.eventId), [group.id]);
-    expect(
-      mentionsSince(),
-      at(pushWakeDeliveryWindow + shownGroupMentionReorderWindow),
-    );
-
-    // An older one never moves it back, even when it is the only one the
-    // relay allows.
-    final older = relay.groupMention(
-      room,
-      friend,
-      'the team before',
-      age: const Duration(minutes: 20),
-    );
-    relay.queued = {older.id};
-    for (final expected in [
-      [older.id],
-      <String>[],
-    ]) {
-      final again = await fixture.wake(store: store, timeouts: _timeouts);
-      expect(again.notifications.map((n) => n.eventId), expected);
-      expect(
-        mentionsSince(),
-        at(const Duration(minutes: 10) + shownGroupMentionReorderWindow),
-      );
-    }
-    final message = relay.queries.firstWhere(
-      (query) => !query.any((f) => f.containsKey('#t')),
-    );
-    expect(
-      message.first['since'],
-      at(pushWakeDeliveryWindow + shownMessageReorderWindow),
-    );
-    final last = relay.queries.lastWhere(
-      (query) =>
-          query.any((f) => f.containsKey('since')) &&
-          !query.any((f) => f.containsKey('#t')),
-    );
-    expect(last.first['since'], message.first['since']);
-  });
-
-  test(
-    'a wake that finishes late never moves the mentions read back',
-    () async {
+  // Each leaves the group mention unfound or unproven, while the messages
+  // beside it show and move the message fetch on.
+  for (final (name, fail) in <(String, void Function(FakePushRelay, bool))>[
+    (
+      'mentions read',
+      (relay, on) =>
+          relay.mentionsResponse = on ? () => http.Response('', 503) : null,
+    ),
+    (
+      'eligibility check',
+      (relay, on) =>
+          relay.eligibleResponse = on ? () => http.Response('', 503) : null,
+    ),
+  ]) {
+    test('newer alerts never move the mentions read past a group mention a '
+        'failed $name missed', () async {
       final relay = fixture.addCommunity()..groupsOptIn = true;
-      final store = DirectoryShownMessageStore(
-        Directory('${directory.path}/overlap'),
-        now: () => pushWakeClock,
-      );
-      await store.recordBaseline(
-        relay.community.id,
-        pushWakeClock.subtract(const Duration(hours: 3)),
-      );
       final room = relay.channel();
       final friend = relay.person('Friend');
-      final older = relay.groupMention(
-        room,
-        friend,
-        'the team before',
-        age: const Duration(minutes: 50),
+      await fixture.openStore().recordBaseline(
+        relay.communityId,
+        pushWakeClock.subtract(const Duration(hours: 3)),
       );
-      final release = Completer<void>();
-      final held = HeldClaimShownMessageStore(store, older.id, release.future);
-      final late = fixture.wake(store: held, timeouts: _timeouts);
-      while (!held.entered) {
-        await Future<void>.delayed(Duration.zero);
-      }
-
-      // The next wake shows a newer mention while the first still claims.
-      final newer = relay.groupMention(
+      final missed = relay.groupMention(
         room,
         friend,
         'the team',
+        age: const Duration(minutes: 55),
+      );
+      fail(relay, true);
+      for (final minutes in [30, 0]) {
+        final you = relay.message(
+          room,
+          friend,
+          'you, $minutes minutes ago',
+          mention: relay.me,
+          age: Duration(minutes: minutes),
+        );
+        final shown = await fixture.wake(timeouts: _timeouts);
+        expect(shown.notifications.map((n) => n.eventId), contains(you.id));
+        expect(
+          shown.notifications.map((n) => n.eventId),
+          isNot(contains(missed.id)),
+        );
+      }
+      // Nor does a newer group mention.
+      fail(relay, false);
+      final newer = relay.groupMention(
+        room,
+        friend,
+        'the team again',
         age: Duration.zero,
       );
       relay.queued = {newer.id};
-      final next = await fixture.wake(
-        store: DirectoryShownMessageStore(
-          Directory('${directory.path}/overlap'),
-          now: () => pushWakeClock,
-        ),
-        timeouts: _timeouts,
-      );
+      final next = await fixture.wake(timeouts: _timeouts);
       expect(next.notifications.map((n) => n.eventId), [newer.id]);
-      release.complete();
-      expect((await late).notifications.map((n) => n.eventId), [older.id]);
-
-      // Unshown, and too far behind the newest one to be news.
       relay.queued = null;
-      relay.groupMention(
-        room,
-        friend,
-        'long ago',
-        age: const Duration(seconds: 2200),
-      );
-      final last = await fixture.wake(store: store, timeouts: _timeouts);
-      expect(last.notifications, isEmpty);
-      expect(
-        mentionReads(relay).last.single['since'],
-        pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
-            shownGroupMentionReorderWindow.inSeconds,
-      );
-    },
-  );
+      final last = await fixture.wake(timeouts: _timeouts);
+      expect(last.notifications.map((n) => n.eventId), [missed.id]);
+      expect((await fixture.wake(timeouts: _timeouts)).notifications, isEmpty);
+    });
+  }
 
   test('a group mention in a muted conversation is not shown', () async {
     final relay = fixture.addCommunity()..groupsOptIn = true;

@@ -104,6 +104,7 @@ extension BuzzPushNotificationResolverTests {
     XCTAssertEqual(
       NSDictionary(dictionary: read[0]),
       NSDictionary(dictionary: [
+        "kinds": [9, 40002, 45001, 45003],
         "#t": ["buzz:mentions", "buzz:mentions-groups"], "#p": [Self.ownPubkey],
         "since": Self.now - 3_600, "limit": 10,
       ]))

@@ -405,14 +405,25 @@ class FakePushRelay {
   static bool _isMentionsRead(Map<String, dynamic> filter) =>
       (filter['#t'] as List?)?.contains('buzz:mentions-groups') ?? false;
 
+  /// The kinds the relay's mentions read takes: NIP-LM's, and those whose `g`
+  /// tags mention groups.
+  static const _mentionsKinds = {
+    9, 40002, 40003, 40007, 45001, 45003, 46010, //
+  };
+
   /// The relay's read of mentions of me: events that tag me with `p` or a
   /// group I'm in with `g`. It takes only its own filter, alone, for the
-  /// signed-in reader.
+  /// signed-in reader, and refuses one that names no kinds or others.
   Future<http.Response> _mentions(List<Map<String, dynamic>> filters) async {
     final filter = filters.single;
     final limit = filter['limit'];
     final since = filter['since'];
-    if (filter.keys.toSet().difference({
+    final kinds = filter['kinds'];
+    if (kinds is! List ||
+        kinds.isEmpty ||
+        !_mentionsKinds.containsAll(kinds) ||
+        filter.keys.toSet().difference({
+          'kinds',
           '#t',
           '#p',
           'since',
@@ -434,7 +445,14 @@ class FakePushRelay {
               (t[0] == 'g' && myGroups.contains(t[1]))),
     );
     final answer =
-        events.where((e) => e.createdAt >= since && mentionsMe(e)).toList()
+        events
+            .where(
+              (e) =>
+                  e.createdAt >= since &&
+                  kinds.contains(e.kind) &&
+                  mentionsMe(e),
+            )
+            .toList()
           ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     await mentionsHold?.future;
     final response = mentionsResponse;

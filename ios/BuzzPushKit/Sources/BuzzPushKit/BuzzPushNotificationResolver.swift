@@ -345,10 +345,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
 
   /// The read for a lease that opted into group push: mentions of `reader` that tag it
   /// with `p` or a group it is in with `g` (NIP-LM, `buzz:mentions-groups`), alone in a
-  /// request. It looks back the hour the relay keeps a wake deliverable, so the message
+  /// request. The relay refuses it without `kinds`: they are those a lease wakes for, on all of
+  /// which a `g` tag mentions a group. It looks back the hour the relay keeps a wake deliverable, so the message
   /// that caused this push is in it, and takes the policies' query limit.
   static func mentionsFilter(reader: String, since now: Int) -> [String: Any] {
     [
+      "kinds": [9, 40002, 45001, 45003],
       "#t": ["buzz:mentions", "buzz:mentions-groups"], "#p": [reader],
       "since": now - 3_600, "limit": 10,
     ]

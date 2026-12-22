@@ -144,6 +144,7 @@ void main() {
   test('a group mention is claimed further back than an ordinary message, and '
       'the record keeps it that long', () async {
     const group = shownGroupMentionReorderWindow;
+    final reach = group.inSeconds;
     Future<bool> claim(int n, int seconds, {Duration? window}) => open().claim(
       'community',
       _id(n),
@@ -152,20 +153,20 @@ void main() {
     );
 
     // Shown while it was the newest, by a claim or in the app.
-    expect(await claim(1, 990, window: group), isTrue);
+    expect(await claim(1, reach - 10, window: group), isTrue);
     await open().recordShown(
       'community',
       _id(2),
-      now.subtract(const Duration(seconds: 980)),
+      now.subtract(Duration(seconds: reach - 20)),
     );
     expect(await claim(3, 0), isTrue);
     // The next wakes prune, and the read still returns both.
     await open().newestShown('community');
-    expect(await claim(1, 990, window: group), isFalse);
-    expect(await claim(2, 980, window: group), isFalse);
+    expect(await claim(1, reach - 10, window: group), isFalse);
+    expect(await claim(2, reach - 20, window: group), isFalse);
     // One not shown before is, but an ordinary message that old is history.
-    expect(await claim(4, 1000, window: group), isTrue);
-    expect(await claim(5, 1001, window: group), isFalse);
+    expect(await claim(4, reach, window: group), isTrue);
+    expect(await claim(5, reach + 1, window: group), isFalse);
     expect(await claim(6, 901), isFalse);
     expect(await claim(7, 900), isTrue);
   });
@@ -175,10 +176,10 @@ void main() {
     Future<bool> claim(int n, Duration age) =>
         store.claim('community', _id(n), now.subtract(age));
 
-    expect(await claim(1, const Duration(minutes: 20)), isTrue);
+    expect(await claim(1, const Duration(minutes: 90)), isTrue);
     expect(await claim(2, const Duration(minutes: 1)), isTrue);
     // The first marker is now older than the window and has been deleted.
-    expect(await claim(1, const Duration(minutes: 20)), isFalse);
+    expect(await claim(1, const Duration(minutes: 90)), isFalse);
 
     // A message dated in the future is kept as long as the fetch window can
     // still return it, not only as long as the present it was capped to.
@@ -338,7 +339,7 @@ void main() {
   });
 
   group('stale records', () {
-    final stale = now.subtract(const Duration(minutes: 30));
+    final stale = now.subtract(const Duration(hours: 2));
     Iterable<String> files() => [
       for (final entry in directory.listSync(recursive: true))
         if (entry is File) entry.uri.pathSegments.last,
