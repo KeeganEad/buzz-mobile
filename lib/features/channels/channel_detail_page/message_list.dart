@@ -791,10 +791,8 @@ class _MessageList extends HookConsumerWidget {
       target: (messageTarget, initialMessageId, initialThreadRootId),
       messageId: initialMessageId,
       index: reversedIndexOf(initialMessageId),
-      itemCount: displayEntries.length,
       opensThread: initialThreadRootId != null,
       controller: itemScrollController,
-      positions: itemPositionsListener,
       didJump: didJumpToInitialMessage,
       anchor: initialMessageAnchor,
       placement: initialMessagePlacement,
@@ -804,7 +802,6 @@ class _MessageList extends HookConsumerWidget {
       },
       viewportHeight: () => timelineViewportHeight.value,
       headerHeight: () => headerHeight.value,
-      bottomInset: timelineBottomInset,
       headerYielded: headerYielded,
     );
 

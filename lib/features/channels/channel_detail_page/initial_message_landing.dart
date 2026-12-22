@@ -26,11 +26,9 @@ _useInitialMessageRefs(Object? messageTarget) {
 ///
 /// The jump puts the next older row's bottom edge under the header, so it
 /// needs no measuring. Near the newest end the list stops at its end, leaving
-/// the message above the composer. Older than the oldest of the [itemCount]
-/// messages, a linked page always keeps the list's end slot (empty when no
-/// older history is loading or offered), so the row the list holds on to
-/// never goes away. When every message already fits between the header and
-/// the composer, nothing moves. Pages and live posts move the target's
+/// the message above the composer. The list keeps a slot before the oldest
+/// message even when no loader is showing, so the anchor cannot disappear.
+/// Pages and live posts move the target's
 /// [index], so it is re-placed until [anchor] is released. [onPlaced] runs
 /// with each placement.
 _Landing _useInitialMessageLanding(
@@ -38,17 +36,14 @@ _Landing _useInitialMessageLanding(
   required Object? target,
   required String? messageId,
   required int? index,
-  required int itemCount,
   required bool opensThread,
   required ItemScrollController controller,
-  required ItemPositionsListener positions,
   required ObjectRef<bool> didJump,
   required ObjectRef<int?> anchor,
   required ObjectRef<int> placement,
   required VoidCallback onPlaced,
   required double Function() viewportHeight,
   required double Function() headerHeight,
-  required double Function() bottomInset,
   required bool headerYielded,
 }) {
   // A landscape keyboard can hide the header, leaving only the status bar.
@@ -66,17 +61,6 @@ _Landing _useInitialMessageLanding(
       return top() + _landingTopMargin - fraction * height;
     };
   final physics = useMemoized(() => _LandingPhysics(clamps, resizeOffset));
-  // The oldest row's top is below the header, so nothing is out of view.
-  bool fitsOnScreen(double height) {
-    final laidOut = positions.itemPositions.value;
-    final oldest = laidOut.where((p) => p.index == itemCount - 1).firstOrNull;
-    final newest = laidOut.where((p) => p.index == 0).firstOrNull;
-    return newest != null &&
-        oldest != null &&
-        (oldest.itemTrailingEdge - newest.itemLeadingEdge) * height <=
-            height - top() - bottomInset() + 0.5;
-  }
-
   useEffect(() {
     final placed = anchor.value;
     if (opensThread ||
@@ -85,33 +69,29 @@ _Landing _useInitialMessageLanding(
       return null;
     }
     final generation = ++placement.value;
-    // The list publishes this frame's positions in a post-frame callback
-    // added after this one, so read them once those callbacks are done.
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => scheduleMicrotask(() {
-        if (generation != placement.value ||
-            !context.mounted ||
-            !controller.isAttached ||
-            (didJump.value && anchor.value == null)) {
-          return;
-        }
-        didJump.value = true;
-        anchor.value = index;
-        final height = viewportHeight();
-        topFraction.value = null;
-        if (height > 0 && !fitsOnScreen(height)) {
-          clamps.value = true;
-          WidgetsBinding.instance.addPostFrameCallback(
-            (_) => clamps.value = false,
-          );
-          final fraction = (top() + _landingTopMargin) / height;
-          topFraction.value = fraction;
-          controller.jumpTo(index: index + 1, alignment: 1 - fraction);
-        }
-        onPlaced();
-        landed.value = target;
-      }),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (generation != placement.value ||
+          !context.mounted ||
+          !controller.isAttached ||
+          (didJump.value && anchor.value == null)) {
+        return;
+      }
+      didJump.value = true;
+      anchor.value = index;
+      final height = viewportHeight();
+      topFraction.value = null;
+      if (height > 0) {
+        clamps.value = true;
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => clamps.value = false,
+        );
+        final fraction = (top() + _landingTopMargin) / height;
+        topFraction.value = fraction;
+        controller.jumpTo(index: index + 1, alignment: 1 - fraction);
+      }
+      onPlaced();
+      landed.value = target;
+    });
     return null;
   }, [target, index]);
   final highlight = useLandingHighlight(

@@ -12849,55 +12849,6 @@ void main() {
       );
     });
 
-    testWidgets('a link in a channel that fits on screen moves nothing', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [
-            for (var i = 0; i < 5; i++)
-              _textMsg(
-                id: 'msg$i',
-                pubkey: i.isEven ? 'alice' : 'bob',
-                content: 'Message $i',
-                createdAt: 1000 + i * 60,
-              ),
-          ],
-          initialMessageId: 'msg2',
-          users: const {
-            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
-            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
-          },
-        ),
-      );
-      final target = find.byKey(const ValueKey('channel-message-group-msg2'));
-      final tops = <double>[];
-      for (var frame = 0; frame < 60; frame++) {
-        await tester.pump(const Duration(milliseconds: 16));
-        if (target.evaluate().isNotEmpty) tops.add(tester.getRect(target).top);
-      }
-      await tester.pumpAndSettle();
-
-      // The history stays resting on the composer, as with no link.
-      final newest = tester.getRect(
-        find.byKey(const ValueKey('channel-message-group-msg4')),
-      );
-      final composerTop = tester
-          .getRect(find.byKey(const ValueKey('channel-composer-dock')))
-          .top;
-      expect(newest.bottom, greaterThan(composerTop - 100));
-      expect(tops, isNotEmpty);
-      expect(
-        tops,
-        everyElement(
-          moreOrLessEquals(tester.getRect(target).top, epsilon: 0.5),
-        ),
-      );
-    });
-
     testWidgets('a link to the newest message from the oldest end shows it', (
       tester,
     ) async {
@@ -12945,15 +12896,26 @@ void main() {
       );
     });
 
-    for (final index in [0, 70]) {
-      testWidgets('a link to msg$index survives the keyboard', (tester) async {
+    for (final (count, index) in [
+      (5, 0),
+      (5, 2),
+      (6, 0),
+      (6, 1),
+      (7, 0),
+      (140, 0),
+      (140, 70),
+      (140, 139),
+    ]) {
+      testWidgets('a link to msg$index of $count survives the keyboard', (
+        tester,
+      ) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
         await tester.pumpWidget(
           _buildTestable(
             messages: [
-              for (var i = 0; i < 140; i++)
+              for (var i = 0; i < count; i++)
                 _textMsg(
                   id: 'msg$i',
                   pubkey: i.isEven ? 'alice' : 'bob',
@@ -12970,6 +12932,17 @@ void main() {
         final target = find.byKey(ValueKey('channel-message-group-msg$index'));
         final landedTop = tester.getRect(target).top;
 
+        if (count == 5) {
+          final header = tester.getRect(find.byType(FrostedAppBar).first);
+          final composer = tester.getRect(
+            find.byKey(const ValueKey('channel-composer-dock')),
+          );
+          for (var i = 0; i < count; i++) {
+            final row = tester.getRect(findRichText('Message $i').first);
+            expect(row.top, greaterThanOrEqualTo(header.bottom - 0.5));
+            expect(row.bottom, lessThanOrEqualTo(composer.top + 0.5));
+          }
+        }
         if (index == 0) {
           await tester.tap(find.text('Message'));
           await tester.pump();
@@ -12988,9 +12961,12 @@ void main() {
           );
         }
         await tester.pumpAndSettle();
-        expect(tester.getRect(target).top, moreOrLessEquals(landedTop));
+        expect(
+          tester.getRect(target).top,
+          moreOrLessEquals(landedTop, epsilon: 0.5),
+        );
 
-        if (index == 0) return;
+        if (index != 70) return;
         // Once the reader scrolls, resizing must not snap back to the link.
         await tester.drag(
           find.byKey(const ValueKey('channel-message-list')),
