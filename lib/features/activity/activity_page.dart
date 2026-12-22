@@ -291,6 +291,7 @@ class ActivityPage extends HookConsumerWidget {
     // Group saved and feed events together, once. A whole-conversation mark
     // has no message target and must never borrow an unrelated post.
     final previews = <String, FeedItem>{};
+    final unavailable = <String>{};
     if (showManual && (marks.isNotEmpty || manualHistory.isNotEmpty)) {
       _collectManualPreviews(
         ref,
@@ -306,18 +307,13 @@ class ActivityPage extends HookConsumerWidget {
         legacy: legacy,
         manual: manual,
         previews: previews,
+        unavailable: unavailable,
       );
     }
-    if (attentionRows.isNotEmpty &&
-        (previews.isNotEmpty || manual.isNotEmpty)) {
-      _joinHomeReminders(
-        attentionRows,
-        soloMarks,
-        previews,
-        manual,
-        isDm,
-        legacy,
-      );
+    // Sender lookup follows the displayed event, independent of read scope.
+    final previewIds = previews.keys.toSet();
+    if (attentionRows.isNotEmpty && previews.isNotEmpty) {
+      _joinHomeReminders(attentionRows, soloMarks, previews, isDm);
     }
     final candidates = buildInboxItems([
       for (final row in allItems)
@@ -327,8 +323,7 @@ class ActivityPage extends HookConsumerWidget {
     ], isDmChannel: isDm);
     if (previews.isNotEmpty) {
       for (final row in candidates) {
-        // A mixed row uses normal group actions. Only reverse the single
-        // displayed preview when every other event is already read.
+        // Restore only the displayed preview when all other events are read.
         if (previews.containsKey(row.id) &&
             row.groupItems.every(
               (e) =>
@@ -373,6 +368,8 @@ class ActivityPage extends HookConsumerWidget {
     final retained = _retainActivityRows(
       opened.value,
       visibleItems,
+      previewIds,
+      unavailable,
       channelById,
       ref.read(channelsProvider.notifier),
     );
@@ -421,9 +418,9 @@ class ActivityPage extends HookConsumerWidget {
         for (final item in allItems)
           for (final e in item.groupItems) e.pubkey.toLowerCase(),
       for (final item in visibleItems)
-        if (!previewRows.containsKey(item)) item.item.pubkey.toLowerCase(),
+        if (!previewIds.contains(item.id)) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
-        if (!previewRows.containsKey(item))
+        if (!previewIds.contains(item.id))
           ...mentionedPubkeysFromTags(item.item.tags),
     }.toList()..sort();
     final preloadPubkeysKey = preloadPubkeys.join('\u0000');
@@ -586,15 +583,16 @@ class ActivityPage extends HookConsumerWidget {
           display == ActivitySort.unreadFirst &&
           !reduce &&
           currentVisit.value == opened) {
-        opened.value = {...opened.value, item.id: (item: item, action: action)};
+        opened.value = {
+          ...opened.value,
+          item.id: (
+            item: item,
+            action: action,
+            preview: previewIds.contains(item.id),
+          ),
+        };
       }
-      if (previewRows[item] case final event?) {
-        final key = msgContextKey(event.id);
-        if (ref.read(readStateProvider).isForcedUnread(key)) {
-          ref.read(readStateProvider.notifier).clearForcedUnread(key);
-        }
-        return;
-      }
+      if (_readMarkedGroup(ref, item, marks)) return;
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // Partial rows retain precise per-message marks.
@@ -801,7 +799,11 @@ class ActivityPage extends HookConsumerWidget {
                     currentVisit.value == opened) {
                   opened.value = {
                     ...opened.value,
-                    target.id: (item: item, action: null),
+                    target.id: (
+                      item: item,
+                      action: null,
+                      preview: previewIds.contains(item.id),
+                    ),
                   };
                 }
               }
@@ -887,11 +889,6 @@ class ActivityPage extends HookConsumerWidget {
         context,
         mark.channel,
         mark.key,
-        mark.target,
-        today,
-        myPk,
-        mark.channel.isSoloChat(legacy),
-        display == ActivitySort.chronological,
         clear,
         magnetic,
         index,
@@ -979,7 +976,8 @@ class ActivityPage extends HookConsumerWidget {
           currentPubkey: myPk,
           chronological: display == ActivitySort.chronological,
           isDone: read,
-          cachedIdentity: previewRows.containsKey(item),
+          cachedIdentity: previewIds.contains(item.id),
+          previewUnavailable: unavailable.contains(item.id),
           selected: splitIos ? matchesSelection(item) : null,
           onTap: () => unawaited(openItem(item)),
           onMarkRead: (action) => markItemRead(item, action),

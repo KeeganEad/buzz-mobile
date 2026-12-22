@@ -1,6 +1,6 @@
 part of '../activity_page.dart';
 
-typedef _ManualTarget = ({Channel channel, String key, FeedItem? target});
+typedef _ManualTarget = ({Channel channel, String key});
 
 /// Only explicit message keys supply content. Keep snapshots by message so
 /// clearing one mark can't displace another in the same conversation.
@@ -18,6 +18,7 @@ void _collectManualPreviews(
   required Iterable<String> legacy,
   required List<_ManualTarget> manual,
   required Map<String, FeedItem> previews,
+  required Set<String> unavailable,
 }) {
   final saved = ref.watch(markedMessagesProvider);
   final invalid = ref.watch(soloPreviewInvalidationsProvider.notifier);
@@ -42,7 +43,7 @@ void _collectManualPreviews(
     final key = entry.key;
     if (!key.startsWith('msg:')) {
       if (anyone && flaggedIds.contains(channel.id)) {
-        manual.add((channel: channel, key: key, target: null));
+        manual.add((channel: channel, key: key));
       }
       continue;
     }
@@ -51,7 +52,7 @@ void _collectManualPreviews(
     final event = saved[id] ?? feedById[id];
     if (event == null || event.channelId != channel.id) {
       if (anyone) {
-        manual.add((channel: channel, key: key, target: null));
+        manual.add((channel: channel, key: key));
       }
       continue;
     }
@@ -66,14 +67,17 @@ void _collectManualPreviews(
     final key = msgContextKey(id);
     final forced = marks[key] == channel.id;
     if (!forced && localUnread.containsKey(id)) continue;
-    if (!forced && (stale(id) || (!anyone && feedById.containsKey(id)))) {
+    if (!forced && !anyone && feedById.containsKey(id) && !stale(id)) {
       continue;
     }
     covered.add(id);
     if (!matchesSender(event)) continue;
     relevant.add(id);
     if (stale(id)) {
-      manual.add((channel: channel, key: key, target: event));
+      if (forced) {
+        unavailable.add(id);
+        previews[id] = _unavailable(event, channel, channel.isSoloChat(legacy));
+      }
       continue;
     }
     previews[id] = FeedItem(
@@ -170,11 +174,6 @@ Widget _manualFallback(
   BuildContext context,
   Channel channel,
   String key,
-  FeedItem? target,
-  DateTime today,
-  String? viewer,
-  bool solo,
-  bool chronological,
   VoidCallback clear,
   MagneticStack stack,
   int position,
@@ -184,34 +183,9 @@ Widget _manualFallback(
     context,
     ConversationTarget(
       channel: channel,
-      messageId:
-          target?.id ?? (key.startsWith('msg:') ? key.substring(4) : null),
-      threadRootId: target?.threadHeadId,
+      messageId: key.startsWith('msg:') ? key.substring(4) : null,
     ),
   );
-  if (target != null) {
-    // Keep the destination and identity, but do not render stale text,
-    // attachments or actions based on the superseded message.
-    final safe = _unavailable(target, channel, solo);
-    return _InboxRow(
-      stack: stack,
-      position: position,
-      section: 'Unread',
-      segmentRadius: radius,
-      item: buildInboxItems([safe], isDmChannel: (_) => channel.isDm).single,
-      today: today,
-      channel: channel,
-      currentPubkey: viewer,
-      chronological: chronological,
-      isDone: false,
-      cachedIdentity: true,
-      previewUnavailable: true,
-      selected: null,
-      onTap: open,
-      onMarkRead: (_) => clear(),
-      onMarkUnread: () {},
-    );
-  }
   return InboxReadSwipe(
     stack: stack,
     position: position,
@@ -251,9 +225,7 @@ void _joinHomeReminders(
   Set<InboxItem> rows,
   Map<InboxItem, Map<String, int>> soloMarks,
   Map<String, FeedItem> previews,
-  List<_ManualTarget> manual,
   bool Function(String) isDm,
-  Iterable<String> legacy,
 ) {
   String group(FeedItem e) {
     final id = e.channelId;
@@ -276,17 +248,6 @@ void _joinHomeReminders(
   }
 
   previews.removeWhere((_, event) => attach(event));
-  manual.removeWhere(
-    (mark) =>
-        mark.target != null &&
-        attach(
-          _unavailable(
-            mark.target!,
-            mark.channel,
-            mark.channel.isSoloChat(legacy),
-          ),
-        ),
-  );
   for (final entry in additions.entries) {
     rows.remove(entry.key);
     rows.addAll(
@@ -296,4 +257,37 @@ void _joinHomeReminders(
       ], isDmChannel: isDm),
     );
   }
+}
+
+/// A reminder on a thread opener must never advance the whole channel.
+/// Clear visible forces together, then read only genuinely new events.
+bool _readMarkedGroup(
+  WidgetRef ref,
+  InboxItem row,
+  Map<String, String> displayedMarks,
+) {
+  final state = ref.read(readStateProvider);
+  if (!row.groupItems.any(
+    (e) =>
+        displayedMarks.containsKey(msgContextKey(e.id)) ||
+        state.isForcedUnread(msgContextKey(e.id)),
+  )) {
+    return false;
+  }
+  final ids = groupedInboxItemIds(row);
+  final unread = {
+    for (final event in row.groupItems)
+      if (!displayedMarks.containsKey(msgContextKey(event.id)) &&
+          !state.isForcedUnread(msgContextKey(event.id)) &&
+          !isInboxEventRead(
+            event,
+            markerOf: (id) => state.effectiveTimestamp(id),
+          ))
+        event.id: event.createdAt,
+  };
+  ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
+  final reads = ref.read(readStateProvider.notifier);
+  reads.clearCovered(displayed: ids);
+  if (unread.isNotEmpty) reads.markMessagesRead(unread);
+  return true;
 }

@@ -16,6 +16,7 @@ import '../../shared/clipboard_utils.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/activity/feed_item.dart';
 import '../../shared/activity/marked_messages.dart';
+import '../../shared/activity/solo_preview_invalidations.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
@@ -105,6 +106,10 @@ Future<void> showMessageActions({
   // A new message can rebuild the long-pressed row away while the sheet is
   // up, so reactions go through the page rather than the row.
   final pageContainer = ProviderScope.containerOf(context, listen: false);
+  // The menu owns this snapshot even if the timeline changes underneath it.
+  final previewRevision = pageContainer
+      .read(soloPreviewInvalidationsProvider.notifier)
+      .revision(message.id);
   final pickerContext = Navigator.of(context).context;
   final stillCurrent = captureReactionCommunity(pageContainer);
   unawaited(HapticFeedback.mediumImpact());
@@ -160,6 +165,7 @@ Future<void> showMessageActions({
                   SizedBox(height: message.isSystem ? Grid.xxs : Grid.xs),
                   if (!message.isSystem) ...[
                     _MessageQuickActionsRow(
+                      previewRevision: previewRevision,
                       message: message,
                       channelId: channelId,
                       allMessages: allMessages,
@@ -654,7 +660,12 @@ class _MarkReadUnreadTile extends ConsumerWidget {
   final TimelineMessage message;
   final String channelId;
 
-  const _MarkReadUnreadTile({required this.message, required this.channelId});
+  final int previewRevision;
+  const _MarkReadUnreadTile({
+    required this.previewRevision,
+    required this.message,
+    required this.channelId,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -736,6 +747,7 @@ class _MarkReadUnreadTile extends ConsumerWidget {
                         ? 'mention'
                         : 'channel',
                   ),
+                  revision: previewRevision,
                 );
           }
         }
@@ -805,7 +817,9 @@ class _MessageQuickActionsRow extends ConsumerWidget {
   /// for the thread push and the copy-link snackbar.
   final BuildContext pageContext;
 
+  final int previewRevision;
   const _MessageQuickActionsRow({
+    required this.previewRevision,
     required this.message,
     required this.channelId,
     required this.allMessages,
@@ -826,7 +840,11 @@ class _MessageQuickActionsRow extends ConsumerWidget {
     final tiles = <Widget>[
       if (!ownMessage &&
           ref.watch(readStateProvider.select((state) => state.isReady)))
-        _MarkReadUnreadTile(message: message, channelId: channelId),
+        _MarkReadUnreadTile(
+          previewRevision: previewRevision,
+          message: message,
+          channelId: channelId,
+        ),
       if (messages != null && startsThreads)
         _MessageQuickActionTile(
           icon: BuzzIcons.messageSquareReply,

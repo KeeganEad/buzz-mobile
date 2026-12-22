@@ -24,15 +24,15 @@ class MarkedMessages extends Notifier<Map<String, FeedItem>> {
     return const {};
   }
 
-  void remember(FeedItem item) {
+  void remember(FeedItem item, {int? revision}) {
     final next = {...state}..remove(item.id);
     if (next.length >= 128) {
       _savedAt.remove(next.keys.first);
       next.remove(next.keys.first);
     }
-    _savedAt[item.id] = ref
-        .read(soloPreviewInvalidationsProvider.notifier)
-        .revision(item.id);
+    _savedAt[item.id] =
+        revision ??
+        ref.read(soloPreviewInvalidationsProvider.notifier).revision(item.id);
     state = next..[item.id] = item;
   }
 }

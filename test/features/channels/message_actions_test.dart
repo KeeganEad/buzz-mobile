@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:buzz/shared/emoji/emoji_data_provider.dart';
 
 import 'package:buzz/shared/activity/marked_messages.dart';
+import 'package:buzz/shared/activity/solo_preview_invalidations.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
@@ -850,6 +851,10 @@ void main() {
       );
 
       expect(find.text('Mark unread'), findsOneWidget);
+      final changes = ProviderScope.containerOf(
+        tester.element(find.text('open')),
+      ).read(soloPreviewInvalidationsProvider.notifier);
+      changes.add(['msg-1']);
       await tester.tap(find.text('Mark unread'));
       await tester.pumpAndSettle();
 
@@ -861,6 +866,10 @@ void main() {
       expect(
         scope.read(markedMessagesProvider)['msg-1']?.content,
         _message().content,
+      );
+      expect(
+        scope.read(markedMessagesProvider.notifier).current('msg-1', changes),
+        isFalse,
       );
       expect(notifier.markedUnread, ['msg:msg-1']);
       expect(notifier.state.forcedUnreadContexts, {'msg:msg-1': _channelId});

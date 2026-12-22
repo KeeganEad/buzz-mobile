@@ -224,7 +224,10 @@ void main() {
         ),
         home: withPane
             ? AdaptiveConversationDestination(
-                child: ActivityPage(tabReselection: tabReselection),
+                child: ActivityPage(
+                  tabReselection: tabReselection,
+                  manualChannels: manualChannels,
+                ),
               )
             : ActivityPage(
                 tabReselection: tabReselection,
@@ -390,6 +393,90 @@ void main() {
         newer.id,
       );
     });
+  }
+  for (final scenario in ['root', 'replies', 'selected']) {
+    testWidgets(
+      'saved thread reminder keeps read scope and fresh text: $scenario',
+      (tester) async {
+        final selected = scenario == 'selected';
+        if (selected) {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(1100, 800);
+          addTearDown(tester.view.reset);
+        }
+        final root = scenario == 'root';
+        FeedItem post(String id, int age) => FeedItem(
+          id: id,
+          kind: 9,
+          pubkey: testMention.pubkey,
+          content: 'Body $id',
+          createdAt: now - age,
+          channelId: 'ch1',
+          channelName: 'general',
+          tags: id == threadIdRoot1 || id == 'older'
+              ? const []
+              : testThreadReply.tags,
+          category: 'mention',
+        );
+        final first = post(root ? threadIdRoot1 : 'first', 20);
+        final last = post('last', 10);
+        final older = post('older', 30);
+        await tester.pumpWidget(
+          await buildTestable(
+            withPane: selected,
+            manualChannels: Provider<List<Channel>>((_) => []),
+            readContexts: {
+              msgContextKey(first.id): first.createdAt,
+              msgContextKey(last.id): last.createdAt,
+            },
+            feed: HomeFeedResponse(
+              mentions: [
+                if (root) ...[older, last],
+              ],
+              activity: [],
+              agentActivity: [],
+              needsAction: [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        );
+        final reads = scope.read(readStateProvider.notifier);
+        for (final event in [first, if (scenario == 'replies') last]) {
+          scope.read(markedMessagesProvider.notifier).remember(event);
+          reads.markContextUnread(msgContextKey(event.id), channelId: 'ch1');
+        }
+        await tester.pumpAndSettle();
+        Finder row(String id) => find.byKey(ValueKey('inbox-row-$id'));
+        if (selected) {
+          await tester.tap(row(first.id));
+          await tester.pumpAndSettle();
+          reads.clearForcedUnread(msgContextKey(first.id));
+          await tester.pumpAndSettle();
+          expect(find.textContaining(first.content), findsOneWidget);
+          scope.read(soloPreviewInvalidationsProvider.notifier).add([first.id]);
+          await tester.pumpAndSettle();
+          expect(find.textContaining(first.content), findsNothing);
+          return;
+        }
+        expect(row(last.id), findsOneWidget);
+        if (!root) {
+          expect(scope.exists(channelMembersProvider('ch1')), isFalse);
+          scope.read(soloPreviewInvalidationsProvider.notifier).add([first.id]);
+          await tester.pumpAndSettle();
+          expect(row(first.id), findsNothing);
+          expect(row(last.id), findsOneWidget);
+        }
+        await tester.drag(row(last.id), const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        final state = scope.read(readStateProvider);
+        expect(state.forcedUnreadContexts, isEmpty);
+        expect(state.effectiveTimestamp('ch1') ?? 0, lessThan(older.createdAt));
+        if (root) expect(_unreadRow(older.id), findsOneWidget);
+      },
+    );
   }
   for (final kind in ['mention', 'thread', 'channel', 'DM']) {
     testWidgets(

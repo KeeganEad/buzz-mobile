@@ -3,21 +3,27 @@ part of '../activity_page.dart';
 enum _ReadAction { swipe, menu }
 
 /// A selection is held until the next tap. Explicit reads leave immediately.
-typedef _HeldActivity = ({InboxItem item, _ReadAction? action});
+typedef _HeldActivity = ({InboxItem item, _ReadAction? action, bool preview});
 
 Map<InboxItem, _HeldActivity> _retainActivityRows(
   Map<String, _HeldActivity> opened,
   List<InboxItem> visibleItems,
+  Set<String> previewIds,
+  Set<String> unavailable,
   Map<String, Channel> channelById,
   ChannelsNotifier directory,
 ) {
   if (opened.isEmpty) return const {};
   // Never retain the preview of a message known to have been deleted.
   opened.removeWhere(
-    (_, held) => held.item.groupItems.any(
-      (event) =>
-          directory.isUnreadDeleted(event.id, channelId: event.channelId),
-    ),
+    (_, held) =>
+        (held.preview &&
+            (!previewIds.contains(held.item.id) ||
+                unavailable.contains(held.item.id))) ||
+        held.item.groupItems.any(
+          (event) =>
+              directory.isUnreadDeleted(event.id, channelId: event.channelId),
+        ),
   );
   // Prefer current content when an unread group merges into history.
   final live = {
