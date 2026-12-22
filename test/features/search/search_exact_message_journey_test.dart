@@ -55,6 +55,7 @@ void main() {
     (120, 'both oldest'),
     (120, 'newer'),
     (120, 'jump'),
+    (120, 'touched jump'),
     (120, 'oldest retry'),
     (320, 'oldest hidden'),
     (320, 'oldest hidden held Latest'),
@@ -62,6 +63,8 @@ void main() {
     (320, 'oldest hidden reverse drag'),
     (320, 'oldest hidden reverse tap'),
     (570, 'oldest hidden held thread'),
+    (570, 'oldest hidden Latest during'),
+    (320, 'oldest hidden Latest touched during'),
     (570, 'oldest hidden capped'),
     (570, 'oldest hidden reverse drag'),
     (570, 'oldest hidden reverse tap'),
@@ -391,6 +394,33 @@ void main() {
               );
             }
 
+            if (leave.contains('Latest') && held != null) {
+              await tester.pump(const Duration(milliseconds: 16));
+              // The departing rows still fit when the held page lands.
+              await tester.tap(
+                find.byKey(const ValueKey('channel-jump-to-latest')),
+              );
+              if (leave.contains('touched')) {
+                // A touch can cancel the scroll before it reports its end.
+                await tester.pump(const Duration(milliseconds: 16));
+                await tester.tapAt(const Offset(190, 230));
+                await tester.dragFrom(
+                  const Offset(190, 230),
+                  const Offset(0, 80),
+                );
+                held.complete();
+                await tester.pumpAndSettle();
+                // The drag still spends its own five pages.
+                expect(reads(), 7);
+                expect(find.text('Load earlier messages'), findsOneWidget);
+                return;
+              }
+              held.complete();
+              await tester.pumpAndSettle();
+              expect(find.text('later 40').hitTestable(), findsOneWidget);
+              expect(reads(), 2);
+              return;
+            }
             if (leave.endsWith('Page Up')) {
               final context = tester.element(button);
               final position = Scrollable.of(context).position;
@@ -550,6 +580,28 @@ void main() {
           expect(find.text(initial.content), findsOneWidget);
           expect(find.text('Load earlier messages'), findsNothing);
           expect(reads(), leave == 'both oldest' ? 4 : 2);
+          if (leave == 'touched jump') {
+            await tester.tap(
+              find.byKey(const ValueKey('channel-jump-to-latest')),
+            );
+            await tester.pump(const Duration(milliseconds: 16));
+            final touch = await tester.startGesture(const Offset(190, 230));
+            for (var i = 0; i < 3; i++) {
+              await tester.pump(const Duration(milliseconds: 16));
+            }
+            await touch.up();
+            await tester.pumpAndSettle();
+            for (var i = 0; i < 12 && reads() == 2; i++) {
+              await tester.dragFrom(
+                const Offset(190, 155),
+                const Offset(0, 300),
+              );
+              await tester.pumpAndSettle();
+            }
+            expect(reads(), 3);
+            expect(noticeReads(), 3);
+            return;
+          }
           final boundary = rows[7].id;
           if (pending == null) await open(closed: true);
           if (leave == 'latest') {
@@ -569,6 +621,8 @@ void main() {
             if (leave.contains('oldest')) {
               // The oldest row on screen keeps the ordinary fill.
               expect(reads(), 4);
+              // The first hit's deferred notices are read with the next page.
+              expect(noticeReads(), leave == 'both oldest' ? 4 : 3);
               return;
             }
             expect(reads(), 2);

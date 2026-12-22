@@ -612,7 +612,11 @@ class _MessageList extends HookConsumerWidget {
               : !shown && fetch
               ? _OlderSlot.waiting
               : null;
-          if (!shown || navigatingOldest.value) return;
+          if (!shown ||
+              navigatingOldest.value ||
+              (searchHit && isAutoScrolling.value && !paging.olderDemand)) {
+            return;
+          }
           if (!fetch || isLoadingOlder.value) {
             if (paging.scrollingOlder) {
               // At a clamped edge a drag can join a preload before it lands.
