@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/reduce_motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -22,11 +23,6 @@ const landingHighlightFadeOut = Duration(milliseconds: 1200);
 
 /// Tint strength at its peak, over the theme's primary color.
 const landingHighlightOpacity = 0.24;
-
-/// Reduce Motion, from Android's animation setting or iOS's own.
-bool _reducesMotion(BuildContext context) =>
-    MediaQuery.disableAnimationsOf(context) ||
-    View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
 
 /// A row's tint while no landing highlights it: colorless, so it paints
 /// nothing. Shared and stopped, so idle rows hold no ticker or listener.
@@ -50,7 +46,7 @@ LandingHighlightState useLandingHighlight(
   required bool ready,
 }) {
   final routeAnimation = ModalRoute.of(context)?.animation;
-  final reducedMotion = _reducesMotion(context);
+  final reducedMotion = reduceMotionOf(context);
   final vsync = useSingleTickerProvider();
   final tinted = useState<String?>(null);
   final animation = useRef<_LandingAnimation?>(null);
@@ -61,6 +57,7 @@ LandingHighlightState useLandingHighlight(
   );
   useEffect(() {
     if (messageId == null || !ready) return null;
+    // Sample the setting for this arrival. Changing it must not replay a tint.
     var disposed = false;
     Timer? dismissTimer;
 
@@ -116,7 +113,7 @@ LandingHighlightState useLandingHighlight(
       // A retarget back to this message must not show the old tint's frame.
       animation.value?.controller.value = 0;
     };
-  }, [messageId, ready, reducedMotion, routeAnimation]);
+  }, [messageId, ready, routeAnimation]);
   final created = animation.value;
   final color = context.colors.primary;
   final tint = useMemoized<Animation<Decoration>>(

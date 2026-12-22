@@ -13689,44 +13689,57 @@ void main() {
       ('Android', const MediaQueryData(disableAnimations: true)),
       ('iOS', null),
     ]) {
-      testWidgets('with $name Reduce Motion the tint goes the frame it ends', (
-        tester,
-      ) async {
-        if (data == null) {
-          tester.platformDispatcher.accessibilityFeaturesTestValue =
-              const FakeAccessibilityFeatures(reduceMotion: true);
-          addTearDown(
-            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      testWidgets(
+        'with $name Reduce Motion the tint goes the frame it ends',
+        (tester) async {
+          if (data == null) {
+            tester.platformDispatcher.accessibilityFeaturesTestValue =
+                const FakeAccessibilityFeatures(reduceMotion: true);
+            addTearDown(
+              tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+            );
+          }
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [
+                for (var i = 0; i < 40; i++)
+                  _textMsg(
+                    id: 'msg$i',
+                    pubkey: 'alice',
+                    content: 'Message $i',
+                    createdAt: 1000 + i,
+                  ),
+              ],
+              initialMessageId: 'msg5',
+              disableAnimations: data != null,
+              users: const {
+                'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              },
+            ),
           );
-        }
-        await tester.pumpWidget(
-          _buildTestable(
-            messages: [
-              for (var i = 0; i < 40; i++)
-                _textMsg(
-                  id: 'msg$i',
-                  pubkey: 'alice',
-                  content: 'Message $i',
-                  createdAt: 1000 + i,
-                ),
-            ],
-            initialMessageId: 'msg5',
-            disableAnimations: data != null,
-            users: const {
-              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
-            },
-          ),
-        );
-        await tester.pumpAndSettle();
-        final target = find.byKey(const ValueKey('channel-message-group-msg5'));
-        expect(
-          _landingDecoration(tester, target).color!.a,
-          closeTo(landingHighlightOpacity, 0.001),
-        );
+          await tester.pumpAndSettle();
+          final target = find.byKey(
+            const ValueKey('channel-message-group-msg5'),
+          );
+          expect(
+            _landingDecoration(tester, target).color!.a,
+            closeTo(landingHighlightOpacity, 0.001),
+          );
 
-        await tester.pump(landingHighlightHold);
-        expect(_landingDecoration(tester, target).color?.a ?? 0, 0);
-      });
+          await tester.pump(landingHighlightHold);
+          expect(_landingDecoration(tester, target).color?.a ?? 0, 0);
+          if (data == null) {
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
+            tester.view.viewInsets = const FakeViewPadding(bottom: 100);
+            addTearDown(tester.view.resetViewInsets);
+            await tester.pumpAndSettle();
+            expect(_landingDecoration(tester, target).color?.a ?? 0, 0);
+          }
+        },
+        variant: TargetPlatformVariant.only(
+          data == null ? TargetPlatform.iOS : TargetPlatform.android,
+        ),
+      );
     }
 
     testWidgets(
