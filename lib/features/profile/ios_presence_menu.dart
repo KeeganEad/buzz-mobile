@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 class IosPresenceMenu extends StatefulWidget {
   const IosPresenceMenu({
     super.key,
+    this.openOnEntry = false,
     required this.presence,
     required this.label,
     required this.foreground,
@@ -14,6 +15,7 @@ class IosPresenceMenu extends StatefulWidget {
     required this.onSelected,
   });
 
+  final bool openOnEntry;
   final String presence;
   final String label;
   final Color foreground;
@@ -29,6 +31,7 @@ class _IosPresenceMenuState extends State<IosPresenceMenu> {
   ModalRoute<Object?>? _route;
   bool _routeSettled = false;
   bool _nativeVisible = false;
+  bool _openedOnEntry = false;
 
   // iOS composites Flutter content painted after a platform view outside
   // every native view rect into the background, beneath earlier overlays.
@@ -153,12 +156,16 @@ class _IosPresenceMenuState extends State<IosPresenceMenu> {
   Widget _nativeMenu(BuildContext context) => UiKitView(
     key: const ValueKey('settings-presence-menu'),
     viewType: 'buzz/presence_menu',
-    creationParams: _configuration(context),
+    creationParams: {
+      ..._configuration(context),
+      'openOnEntry': widget.openOnEntry && !_openedOnEntry,
+    },
     creationParamsCodec: const StandardMessageCodec(),
     onPlatformViewCreated: (id) {
       if (!mounted || !_routeSettled) return;
       final channel = MethodChannel('buzz/presence_menu/$id');
       _channel = channel;
+      _openedOnEntry = true;
       setState(() => _nativeVisible = true);
       channel.setMethodCallHandler((call) async {
         if (!mounted || call.method != 'selected') return;

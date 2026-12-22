@@ -403,6 +403,58 @@ void main() {
     expect(find.text('Open search'), findsOneWidget);
   });
 
+  testWidgets('Android Search centers the magnifier in a field-height square', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          searchProvider.overrideWith(
+            () => _FakeSearchNotifier(const SearchState.initial()),
+          ),
+          recentSearchesProvider.overrideWith(
+            () => _FakeRecentSearchesNotifier(const ['design']),
+          ),
+          profileProvider.overrideWith(() => _FakeProfileNotifier()),
+        ],
+        child: const SearchPage(embedded: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = tester.getRect(
+      find.byKey(const Key('search-field-container')),
+    );
+    final icon = tester.getCenter(find.byKey(const Key('search-moving-icon')));
+    final slot = tester.getRect(find.byKey(const Key('search-leading-slot')));
+    expect(slot.size, Size.square(field.height));
+    expect(slot.left, field.left);
+    expect(icon, slot.center);
+    expect(icon.dy, field.center.dy);
+    expect(tester.getCenter(find.text('Search').first).dy, closeTo(icon.dy, 2));
+    expect(
+      tester.getRect(find.text('Search').first).left,
+      closeTo(slot.right, .01),
+    );
+    final input = find.byKey(const Key('search-field'));
+    final box = find.byKey(const Key('search-field-container'));
+    await tester.tap(input);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 110));
+    expect(
+      tester.getSize(box).width,
+      inExclusiveRange(field.width - field.height, field.width),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'design');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    await tester.tap(find.byTooltip('Dismiss keyboard'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(box), field);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('iPhone Search aligns with the Messages toolbar and chips', (
     tester,
   ) async {

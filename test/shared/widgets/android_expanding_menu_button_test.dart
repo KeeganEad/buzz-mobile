@@ -29,6 +29,79 @@ RawImage? _snapshot(WidgetTester tester) => tester
     .firstOrNull;
 
 void main() {
+  for (final reduced in [true, false]) {
+    for (final exit in ['outside', 'close', 'action']) {
+      testWidgets(
+        'FAB remains painted through $exit dismissal (reduced: $reduced)',
+        (tester) async {
+          var calls = 0;
+          const key = ValueKey('compose-trigger');
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.light(),
+              home: Builder(
+                builder: (context) => MediaQuery(
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(disableAnimations: reduced),
+                  child: Scaffold(
+                    body: Center(
+                      child: AndroidExpandingMenuButton(
+                        key: key,
+                        floating: true,
+                        fabMenu: true,
+                        width: 56,
+                        height: 56,
+                        trigger: const Icon(Icons.add),
+                        actions: [
+                          (
+                            label: 'New chat',
+                            symbol: 'message.circle',
+                            onPressed: () {
+                              calls++;
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.tap(find.byKey(key));
+          await tester.pumpAndSettle();
+          final close = find.byKey(const ValueKey('fab-menu-close'));
+          expect(close, findsOneWidget);
+          if (exit == 'outside') {
+            await tester.tapAt(const Offset(5, 5));
+          } else {
+            await tester.tap(exit == 'close' ? close : find.text('New chat'));
+          }
+          for (var i = 0; i < 20; i++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            final opacity = tester.widget<Opacity>(
+              find
+                  .descendant(
+                    of: find.byKey(key),
+                    matching: find.byType(Opacity),
+                  )
+                  .first,
+            );
+            expect(
+              close.evaluate().isNotEmpty || opacity.opacity == 1,
+              isTrue,
+              reason: 'FAB missing at frame $i',
+            );
+          }
+          await tester.pumpAndSettle();
+          expect(close, findsNothing);
+          expect(calls, exit == 'action' ? 1 : 0);
+        },
+      );
+    }
+  }
+
   for (final reducedMotion in [false, true]) {
     testWidgets('New hands off to its blurred menu without a blank frame '
         '(reduced motion: $reducedMotion)', (tester) async {

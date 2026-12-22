@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -26,9 +27,17 @@ const _maxEarlyPerSubject = 4;
 /// are merged into the next new one until it fills a batch.
 const _maxPartialBatches = 4;
 
+/// Subjects one [VerifiedProfilesNotifier.confirmedExport] lists at most.
+const verifiedProfileExportLimit = 256;
+
 class _Batch {
-  _Batch(this.subjects, this.interest);
+  _Batch(this.subjects, this.interest, this.factEpoch);
   final List<String> subjects;
+
+  /// The notifier's fact epoch when the subscription opened. Its snapshot
+  /// confirms nothing for the notification extension if the epoch moved
+  /// before EOSE, as when the extension's sign-in changed mid-response.
+  final int factEpoch;
 
   /// The newest interest when the batch opened. A subject whose interest is
   /// newer was evicted and tracked again since, which dropped its `_checked`
@@ -53,6 +62,11 @@ class _Batch {
   /// Subjects that were checked when the retry began, checked again at the
   /// replay's EOSE.
   final Set<String> resume = {};
+
+  /// The relay sent something before EOSE that the snapshot could not use,
+  /// such as an oversized or malformed event. Its silence about a subject then
+  /// proves nothing to the notification extension.
+  bool tainted = false;
   void Function()? unsubscribe;
 
   /// Retires this batch so the next sync can reopen it.
@@ -79,10 +93,41 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   late final Map<String, int> _wanted = newInterestMap();
   final Map<String, NostrEvent> _heads = {};
   final Set<String> _checked = {};
+
+  /// What the relay itself confirmed for the notification extension, per
+  /// subject: the exact signed head it sent, or a clean absence, and when.
+  /// Recorded only from an accepted live head or a complete, non-retried
+  /// response whose head still wins; never rebuilt from [_heads] or
+  /// [_checked], so a truncated response, a retry's replay, a publish or a
+  /// discovery refresh cannot renew a name. A newer head seen any other way
+  /// moves its subject's fact without renewing it ([_advance]).
+  final Map<String, _ExportFact> _facts = {};
+
+  /// Bumped whenever recorded facts stop applying: a community or signer
+  /// change, a disable, or a new [bindExportSession]. A proof or discovery
+  /// read begun under an older epoch records nothing.
+  int _factEpoch = 0;
+
+  /// The notification sign-in set by [bindExportSession].
+  String? _exportBinding;
+
+  /// What [_exportBinding] was last confirmed, if anything, kept when a
+  /// community change forgets its facts before the exporter has moved on, so
+  /// that [bindExportSession] can still hand it over.
+  ({String binding, VerifiedProfileExport? export})? _farewell;
   final Map<String, _Batch> _batches = {};
   VerifiedProfileAuthority? _authority;
   bool _enabled = false;
   bool _discoveryFresh = false;
+
+  /// The relay's HTTPS origin when the fresh discovery came from it, else
+  /// null. Only such a discovery can confirm the signer, or that the feature
+  /// is off, to the notification extension.
+  String? _discoveryOrigin;
+
+  /// When a discovery from [_discoveryOrigin] last confirmed the signer, or
+  /// that the feature is off, in Unix milliseconds.
+  int? _authorityConfirmedAt;
   bool _connected = false;
   bool _discoveryInFlight = false;
   Completer<void>? _discoveryDone;
@@ -105,12 +150,17 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     final status = ref.watch(
       relaySessionProvider.select((session) => session.status),
     );
-    if (_scope != null && _scope != scope) _resetCommunity();
+    if (_scope != null && _scope != scope) {
+      _keepFarewell();
+      _resetCommunity();
+    }
     _scope = scope;
     final generation = ++_generation;
     _connected = status == SessionStatus.connected;
     _stopBatches();
     _discoveryFresh = false;
+    _discoveryOrigin = null;
+    _authorityConfirmedAt = null;
     _discoveryInFlight = false;
     ref.onDispose(() {
       _generation++;
@@ -127,6 +177,7 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   void _resetCommunity() {
     _wanted.clear();
     _heads.clear();
+    _clearFacts();
     _authority = null;
     _enabled = false;
   }
@@ -164,12 +215,14 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     }
     final authority = _enabled ? _authority : null;
     if (authority == null) return searchedPeople(events, null);
+    final epoch = _factEpoch;
     final proven = Set<NostrEvent>.identity()..addAll(await _prove(heads));
     if (generation == _generation && authority == _authority && ref.mounted) {
       track([
         for (final head in proven) ?verifiedProfileSubject(head, authority),
       ]);
-      _accept(proven.toList(), authority);
+      final replaced = _accept(proven.toList(), authority);
+      if (epoch == _factEpoch) _advance(replaced);
       _publish();
     }
     return searchedPeople([
@@ -206,6 +259,7 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
       for (final oldest in _wanted.keys.take(overflow).toList()) {
         _wanted.remove(oldest);
         _checked.remove(oldest);
+        _facts.remove(oldest);
       }
       _trimCachedHeads();
       added = true;
@@ -257,20 +311,34 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     final done = _discoveryDone = Completer<void>();
     try {
       final base = Uri.parse(ref.read(relayConfigProvider).baseUrl);
-      final document = await ref.read(verifiedProfileDiscoveryFetchProvider)();
+      final epoch = _factEpoch;
+      final discovery = await ref.read(verifiedProfileDiscoveryFetchProvider)();
       if (generation != _generation) return;
-      ref.read(gifCapabilityProvider(base)).update(document);
-      final result = parseVerifiedProfileDiscovery(document);
+      ref.read(gifCapabilityProvider(base)).update(discovery.document);
+      final result = parseVerifiedProfileDiscovery(discovery.document);
       _discoveryFresh = true;
+      // A redirect elsewhere, or a transport that hides the final URL, still
+      // serves the UI but tells the notification extension nothing, and so
+      // does a read begun before the extension's sign-in changed.
+      if (epoch == _factEpoch && discovery.isFromHttpsOrigin(base)) {
+        _discoveryOrigin = base.origin;
+        _authorityConfirmedAt = clock.now().millisecondsSinceEpoch;
+      } else {
+        _discoveryOrigin = null;
+        _authorityConfirmedAt = null;
+      }
       switch (result) {
         case VerifiedProfilesDisabled():
-          // Hide marks but keep the historical records.
+          // Hide marks but keep the historical records. Nothing confirmed
+          // before the disable may be shared once the feature returns.
           _enabled = false;
           _stopBatches();
+          _clearFacts();
         case VerifiedProfilesEnabled(:final authority):
           if (_authority != null && _authority!.pubkey != authority.pubkey) {
             _stopBatches();
             _heads.clear();
+            _clearFacts();
           }
           _authority = authority;
           _enabled = true;
@@ -280,7 +348,11 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     } catch (error) {
       // Failed or malformed discovery is not a disable: keep the last state,
       // but it is no longer fresh.
-      if (generation == _generation) _discoveryFresh = false;
+      if (generation == _generation) {
+        _discoveryFresh = false;
+        _discoveryOrigin = null;
+        _authorityConfirmedAt = null;
+      }
       debugPrint('[VerifiedProfiles] discovery failed: $error');
     } finally {
       if (identical(_discoveryDone, done)) _discoveryDone = null;
@@ -385,7 +457,7 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     VerifiedProfileAuthority authority,
     int generation,
   ) async {
-    final batch = _Batch(chunk, _interest);
+    final batch = _Batch(chunk, _interest, _factEpoch);
     _batches[id] = batch;
     void fail() {
       if (!batch.active) return;
@@ -440,7 +512,10 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
   ) {
     if (!batch.active || generation != _generation) return;
     final subject = verifiedProfileSubject(event, authority);
-    if (subject == null || !batch.subjects.contains(subject)) return;
+    if (subject == null || !batch.subjects.contains(subject)) {
+      if (!batch.ready) batch.tainted = true;
+      return;
+    }
     if (!batch.ready) {
       if (batch.early.length >= batch.subjects.length * _maxEarlyPerSubject) {
         debugPrint('[VerifiedProfiles] too many events before EOSE');
@@ -456,12 +531,18 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
       batch.pending[subject] = event;
     }
     if (queued) return;
+    final epoch = _factEpoch;
     _enqueue(batch, generation, () async {
       final events = batch.pending.values.toList();
       batch.pending.clear();
       final proven = await _prove(events);
       if (_live(batch, generation)) {
-        _accept(proven, authority);
+        // A newer signed head on the open subscription is the relay's current
+        // one, even mid-retry, so a withdrawal is shared at once.
+        final replaced = _accept(proven, authority);
+        if (epoch == _factEpoch) {
+          _record({for (final subject in replaced) subject: _heads[subject]});
+        }
         _publish();
       }
     });
@@ -495,6 +576,8 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
       final retries = batch.retries;
       _enqueue(batch, generation, () async {
         if (batch.retries != retries) return;
+        // The replay resumed after the events already delivered, so it can
+        // restore the marks but not renew a confirmation or prove absence.
         _checked.addAll(resume);
         _publish();
       });
@@ -507,10 +590,14 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     batch.early.clear();
     final candidates = batch.candidates;
     final retries = batch.retries;
+    final tainted = batch.tainted;
+    final epoch = batch.factEpoch;
     _enqueue(batch, generation, () async {
       final proven = await _prove(early);
       if (!_live(batch, generation)) return;
-      _accept(proven, authority);
+      final replaced = _accept(proven, authority);
+      // Even a response that proves nothing shows these heads are newer.
+      if (epoch == _factEpoch) _advance(replaced);
       // A retry while proof ran left these subjects for the replay or the
       // replacement subscription to reconcile.
       if (batch.retries != retries) {
@@ -531,6 +618,11 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
         if (!complete && !seen.contains(subject)) continue;
         _checked.add(subject);
         if (!seen.contains(subject)) _heads.remove(subject);
+      }
+      if (complete && epoch == _factEpoch) {
+        _record(
+          _responseFacts(batch.subjects, early, proven, authority, tainted),
+        );
       }
       _publish();
     });
@@ -561,12 +653,191 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     ];
   }
 
-  void _accept(List<NostrEvent> events, VerifiedProfileAuthority authority) {
+  /// Keeps each event that supersedes its subject's head, and returns the
+  /// subjects whose head it replaced.
+  Set<String> _accept(
+    List<NostrEvent> events,
+    VerifiedProfileAuthority authority,
+  ) {
+    final replaced = <String>{};
     for (final event in events) {
       final subject = verifiedProfileSubject(event, authority);
       if (subject == null || !_wanted.containsKey(subject)) continue;
-      if (supersedes(event, _heads[subject])) _heads[subject] = event;
+      if (supersedes(event, _heads[subject])) {
+        _heads[subject] = event;
+        replaced.add(subject);
+      }
     }
+    return replaced;
+  }
+
+  /// What a complete, non-retried response proves to the notification
+  /// extension. A subject's newest proven event in it is a fact only while it
+  /// is still the winning head: an older head the relay sent must not undo a
+  /// withdrawal the app already holds. Absence is a fact only for a subject
+  /// with no candidate at all, and only if every candidate passed proof and
+  /// nothing else in the response was [tainted].
+  Map<String, NostrEvent?> _responseFacts(
+    List<String> subjects,
+    List<NostrEvent> candidates,
+    List<NostrEvent> proven,
+    VerifiedProfileAuthority authority,
+    bool tainted,
+  ) {
+    final sent = <String, NostrEvent>{};
+    for (final event in proven) {
+      final subject = verifiedProfileSubject(event, authority)!;
+      if (supersedes(event, sent[subject])) sent[subject] = event;
+    }
+    final clean = !tainted && proven.length == candidates.length;
+    final named = {
+      for (final event in candidates) ?verifiedProfileSubject(event, authority),
+    };
+    final facts = <String, NostrEvent?>{};
+    for (final subject in subjects) {
+      final head = sent[subject];
+      if (head != null) {
+        if (_heads[subject]?.id == head.id) facts[subject] = head;
+      } else if (clean && !named.contains(subject)) {
+        facts[subject] = null;
+      }
+    }
+    return facts;
+  }
+
+  void _record(Map<String, NostrEvent?> facts) {
+    final now = clock.now().millisecondsSinceEpoch;
+    for (final MapEntry(key: subject, value: head) in facts.entries) {
+      if (_wanted.containsKey(subject)) {
+        _facts[subject] = _ExportFact(head, now);
+      }
+    }
+  }
+
+  /// Moves the facts of [replaced] subjects to their newer heads, keeping
+  /// when each was confirmed. A search or an unproven response shows a newer
+  /// head but not that it is the relay's current one, so it renews nothing:
+  /// the extension still learns of the change, which hides a withdrawn or
+  /// renamed name at once. A new name shows with the next confirmation newer
+  /// than the one the extension holds, which can be a renewal not yet sent.
+  void _advance(Set<String> replaced) {
+    for (final subject in replaced) {
+      if (_facts[subject] case final fact?) {
+        _facts[subject] = _ExportFact(_heads[subject], fact.observedAt);
+      }
+    }
+  }
+
+  void _clearFacts() {
+    _factEpoch++;
+    _facts.clear();
+  }
+
+  /// Ties what [confirmedExport] lists to one notification sign-in: the
+  /// exporter's local community and session, or null before the extension
+  /// has confirmed one. A different [binding] forgets every recorded fact and
+  /// the discovery observation, and drops proofs and reads already in
+  /// flight, so nothing seen under one sign-in is shared under another. The
+  /// next confirmation and discovery refresh supply new ones; no request is
+  /// made for them.
+  ///
+  /// Returns what the previous sign-in was last confirmed, if anything, even
+  /// when a community change has already forgotten it. The extension keeps
+  /// showing another community's names, so the exporter delivers this to
+  /// that sign-in, which nothing confirmed later can reach.
+  VerifiedProfileExport? bindExportSession(String? binding) {
+    if (binding == _exportBinding) {
+      // The sign-in carries on, so facts confirmed since are its own.
+      _farewell = null;
+      return null;
+    }
+    final previous = _exportBinding;
+    final kept = _farewell;
+    _farewell = null;
+    final farewell = previous == null
+        ? null
+        : kept != null && kept.binding == previous
+        ? kept.export
+        : _export();
+    _exportBinding = binding;
+    _clearFacts();
+    _discoveryOrigin = null;
+    _authorityConfirmedAt = null;
+    return farewell;
+  }
+
+  /// Keeps what the bound sign-in was last confirmed, before a community
+  /// change forgets it, for [bindExportSession] to hand over. Facts confirmed
+  /// after the change belong to the new community, so they are never handed
+  /// over instead, and a second change keeps the first export.
+  void _keepFarewell() {
+    final binding = _exportBinding;
+    if (binding == null || _farewell?.binding == binding) return;
+    _farewell = (binding: binding, export: _export());
+  }
+
+  /// What the relay confirmed for [expected]'s community on the current
+  /// connection, for the iOS notification extension. Null when nothing is
+  /// confirmed: discovery is not fresh or did not come from the relay's own
+  /// HTTPS origin, or [expected] is not this notifier's community.
+  ///
+  /// Each subject listed carries the exact head, or clean absence, the relay
+  /// confirmed and when it did. A timeout, retry, truncated response or failed
+  /// discovery adds nothing, which means no new information, never a
+  /// withdrawal. The most recently tracked subjects come first, at most
+  /// [limit]. A [limit] of zero reads only the signer, without visiting a
+  /// subject, so it is cheap to ask on every revision.
+  VerifiedProfileExport? confirmedExport(
+    RelayConfig expected, {
+    int limit = verifiedProfileExportLimit,
+  }) => _scope == (expected.baseUrl, expected.nsec)
+      ? _export(limit: limit)
+      : null;
+
+  /// [confirmedExport] for this notifier's own community.
+  VerifiedProfileExport? _export({int limit = verifiedProfileExportLimit}) {
+    final origin = _discoveryOrigin;
+    final authorityConfirmedAt = _authorityConfirmedAt;
+    if (!_discoveryFresh || origin == null || authorityConfirmedAt == null) {
+      return null;
+    }
+    final authority = _enabled ? _authority : null;
+    if (authority == null) {
+      return VerifiedProfileExport.disabled(
+        discoveryOrigin: origin,
+        authorityConfirmedAt: authorityConfirmedAt,
+      );
+    }
+    final confirmations = <VerifiedProfileConfirmation>[];
+    if (limit > 0 && _facts.isNotEmpty) {
+      // [track] sets a key's interest once, when it is inserted, so the
+      // interest map is in interest order and walking it backwards lists the
+      // most recently tracked subjects first, with no sort. One pass over at
+      // most [_wantedLimit] keys.
+      final wanted = _wanted.keys.toList(growable: false);
+      for (
+        var i = wanted.length - 1;
+        i >= 0 && confirmations.length < limit;
+        i--
+      ) {
+        final subject = wanted[i];
+        if (_facts[subject] case final fact?) {
+          confirmations.add(
+            VerifiedProfileConfirmation(
+              pubkey: subject,
+              head: fact.head,
+              confirmedAt: fact.observedAt,
+            ),
+          );
+        }
+      }
+    }
+    return VerifiedProfileExport(
+      authority: authority.pubkey,
+      discoveryOrigin: origin,
+      authorityConfirmedAt: authorityConfirmedAt,
+      confirmations: confirmations,
+    );
   }
 
   /// Validates one head. Tests override this to count parses.
@@ -615,7 +886,74 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     if (!ref.mounted) return;
     final next = _snapshot();
     if (!mapEquals(state, next)) state = next;
+    // A confirmation can change the export without changing the map, as when
+    // a subject that never had a record is confirmed absent.
+    ref.read(verifiedProfileExportRevisionProvider.notifier).bump();
   }
+}
+
+/// The exact head, or clean absence (null), the relay confirmed for one
+/// subject, and when, in Unix milliseconds.
+class _ExportFact {
+  _ExportFact(this.head, this.observedAt);
+
+  final NostrEvent? head;
+  final int observedAt;
+}
+
+/// One subject's verified-profile state as the relay last confirmed it.
+@immutable
+class VerifiedProfileConfirmation {
+  const VerifiedProfileConfirmation({
+    required this.pubkey,
+    required this.head,
+    required this.confirmedAt,
+  });
+
+  /// The subject's lowercase hex pubkey.
+  final String pubkey;
+
+  /// The proven head, active or withdrawn, or null when the relay confirmed
+  /// it holds none.
+  final NostrEvent? head;
+
+  /// When the relay last confirmed [head], in Unix milliseconds.
+  final int confirmedAt;
+}
+
+/// Verified-profile state the relay confirmed, from
+/// [VerifiedProfilesNotifier.confirmedExport].
+@immutable
+class VerifiedProfileExport {
+  const VerifiedProfileExport({
+    required String this.authority,
+    required this.discoveryOrigin,
+    required this.authorityConfirmedAt,
+    required this.confirmations,
+  });
+
+  /// Discovery from the relay's own origin confirmed it offers no verified
+  /// profiles.
+  const VerifiedProfileExport.disabled({
+    required this.discoveryOrigin,
+    required this.authorityConfirmedAt,
+  }) : authority = null,
+       confirmations = const [];
+
+  /// The relay's verified-profile signer, or null when [disabled].
+  final String? authority;
+
+  /// The HTTPS origin the confirming discovery came from.
+  final String discoveryOrigin;
+
+  /// When that discovery confirmed [authority], or [disabled], in Unix
+  /// milliseconds.
+  final int authorityConfirmedAt;
+
+  /// Most recently tracked subjects first.
+  final List<VerifiedProfileConfirmation> confirmations;
+
+  bool get disabled => authority == null;
 }
 
 /// A head's parse, kept while the head and authority stand. Only `checked`
@@ -645,6 +983,21 @@ class _ParsedHead {
 final verifiedProfilesProvider =
     NotifierProvider<VerifiedProfilesNotifier, Map<String, VerifiedProfile>>(
       VerifiedProfilesNotifier.new,
+    );
+
+/// Bumped whenever [VerifiedProfilesNotifier.confirmedExport] may have
+/// changed. Listeners read the export again; an unchanged one is cheap to
+/// compare.
+class VerifiedProfileExportRevision extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void bump() => state++;
+}
+
+final verifiedProfileExportRevisionProvider =
+    NotifierProvider<VerifiedProfileExportRevision, int>(
+      VerifiedProfileExportRevision.new,
     );
 
 /// Discovery can enable names before the first verified profile arrives.

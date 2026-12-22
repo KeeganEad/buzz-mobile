@@ -55,9 +55,15 @@ final class NotificationService: UNNotificationServiceExtension {
       notificationCache: notificationCache,
       avatarLoader: notificationAvatarLoader,
       assertionIssuer: Self.assertionIssuer,
+      verifiedNames: verifiedNameReader,
       tally: tally
     )
   }
+
+  /// Names the app has already verified, offered to each notification without a lookup.
+  private lazy var verifiedNameReader: (any BuzzVerifiedNameReading)? = appGroupIdentifier
+    .flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+    .map { BuzzVerifiedNameStore(containerURL: $0) }
 
   /// One push being handled, for its outcome record.
   private struct Wake {

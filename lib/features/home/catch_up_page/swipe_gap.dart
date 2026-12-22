@@ -7,42 +7,46 @@ class _SwipedCard {
   final double height;
 }
 
-/// The space a swiped card left above the card that followed it.
+/// A null follower places the gap after the list, or above the caught-up view.
 class _SwipeGap {
   const _SwipeGap({required this.below, required this.height});
-  final String below;
+  final String? below;
   final double height;
 }
 
-/// Pads [child] by what is left of [gap] while the feed's [closing] runs, so
-/// the cards below a removed card slide up. Rows without a gap listen to
-/// nothing, and keep the same shape so a card is not remounted.
-class _SwipeGapAbove extends StatelessWidget {
-  const _SwipeGapAbove({
-    required super.key,
-    required this.gap,
-    required this.closing,
-    required this.child,
-  });
-  final _SwipeGap? gap;
+/// The card has already left horizontally. Fade only its confirmation as
+/// the remaining cards (or the caught-up heading) slide up into its place.
+class _ClosingSwipe extends StatelessWidget {
+  const _ClosingSwipe({required this.height, required this.closing});
+
+  final double height;
   final Animation<double> closing;
-  final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final gap = this.gap;
-    return AnimatedBuilder(
-      animation: gap == null ? kAlwaysCompleteAnimation : closing,
-      child: child,
-      builder: (context, child) => Padding(
-        padding: EdgeInsets.only(
-          top: gap == null
-              ? 0
-              : gap.height *
-                    (1 - Curves.easeInOutCubic.transform(closing.value)),
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: closing,
+    child: ExcludeSemantics(
+      child: IgnorePointer(child: InboxReadSwipe.completedRead(context)),
+    ),
+    builder: (context, child) {
+      final t = closing.value;
+      if (t == 1) return const SizedBox.shrink();
+      return SizedBox(
+        height: height * (1 - UnreadExit.collapseCurve.transform(t)),
+        child: Opacity(
+          opacity: 1 - UnreadExit.fadeCurve.transform(t),
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(
+              end: Grid.sm,
+              bottom: Grid.half,
+            ),
+            child: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: child,
+            ),
+          ),
         ),
-        child: child,
-      ),
-    );
-  }
+      );
+    },
+  );
 }

@@ -1,4 +1,4 @@
-import 'package:buzz/features/channels/composer_geometry.dart';
+import 'package:buzz/shared/widgets/composer_geometry.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 

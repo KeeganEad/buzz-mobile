@@ -41,6 +41,7 @@ class _NotificationsSection extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final unavailable = useValueListenable(pushUnavailableReason) != null;
     if (!_useNotificationsVisible(ref, selected: true)) {
       return const SizedBox.shrink();
     }
@@ -113,18 +114,18 @@ class _NotificationsSection extends HookConsumerWidget {
             subtitle: 'You can keep using Buzz. Tap to retry notifications.',
             onTap: () => retryBuzzPushSetup(ref),
           ),
-        ValueListenableBuilder<String?>(
-          valueListenable: pushUnavailableReason,
-          builder: (context, reason, _) => reason == null
-              ? const SizedBox.shrink()
-              : const AppListRow(
-                  key: ValueKey('push-unavailable'),
-                  title: 'Push is unavailable on this phone',
-                  subtitle:
-                      'You can keep using Buzz. New messages appear when you '
-                      'open the app.',
-                ),
-        ),
+        if (unavailable)
+          const AppListRow(
+            key: ValueKey('push-unavailable'),
+            title: 'Push is unavailable on this phone',
+            subtitle:
+                'You can keep using Buzz. New messages appear when you '
+                'open the app.',
+          )
+        else if (!expressiveToolbar)
+          // The grouped list keeps the separator above the switch. Android
+          // needs only visible rows to determine its outer corners.
+          const SizedBox.shrink(),
         MergeSemantics(
           key: const ValueKey('push-notifications-setting'),
           child: Stack(

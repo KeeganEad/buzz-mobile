@@ -1314,6 +1314,8 @@ void main() {
           find.byType(Scrollable).last,
           const Offset(0, -200),
         );
+        await Scrollable.ensureVisible(tester.element(row), alignment: .5);
+        await tester.pumpAndSettle();
         await tester.tap(row);
         await tester.pumpAndSettle();
         if (confirm != null) {

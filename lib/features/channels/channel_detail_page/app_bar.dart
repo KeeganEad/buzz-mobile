@@ -18,6 +18,7 @@ double _twoLineAppBarTitleContentHeight(BuildContext context) {
 
 class _ConversationAppBarTitle extends StatelessWidget {
   const _ConversationAppBarTitle({
+    required this.isChat,
     required this.channel,
     required this.label,
     required this.subtitle,
@@ -26,6 +27,7 @@ class _ConversationAppBarTitle extends StatelessWidget {
     this.avatars = const [],
   });
 
+  final bool isChat;
   final Channel channel;
   final List<IosNavigationAction> avatars;
   final String label;
@@ -35,7 +37,25 @@ class _ConversationAppBarTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final stacked =
+        ConversationRailBackScope.enabledOf(context) ||
+        usesPhoneConversationHeader(context);
     final prefix = channel.isDm ? 'dm' : 'channel';
+    if (stacked && avatars.isNotEmpty) {
+      return PhoneConversationHeader(
+        isChat: isChat,
+        avatars: avatars,
+        label: label,
+        prefix: prefix,
+        onTap: onTap,
+        semanticLabel: !channel.isDm && channel.visibility == 'private'
+            ? '$label, Private channel'
+            : label,
+        badge: channel.isEphemeral
+            ? _HeaderEphemeralBadge(channel: channel)
+            : null,
+      );
+    }
     final liftedAnimatedPortrait =
         defaultTargetPlatform == TargetPlatform.iOS &&
         avatars.length == 1 &&
@@ -44,7 +64,9 @@ class _ConversationAppBarTitle extends StatelessWidget {
           avatars.first.avatarIsAgent,
         );
     final compactCapsule =
-        defaultTargetPlatform == TargetPlatform.android && avatars.isNotEmpty;
+        defaultTargetPlatform == TargetPlatform.android &&
+        avatars.isNotEmpty &&
+        !stacked;
     if (compactCapsule) {
       return Semantics(
         button: true,
@@ -71,26 +93,9 @@ class _ConversationAppBarTitle extends StatelessWidget {
                         key: ValueKey('$prefix-header-text-stack'),
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          ExcludeSemantics(
-                            child: SizedBox.square(
-                              key: const ValueKey('dm-header-avatar'),
-                              dimension: 36,
-                              child: FittedBox(
-                                child: DmHeaderCluster(
-                                  count: avatars.length,
-                                  builder: (i, size) => Transform.scale(
-                                    scale: avatars[i].avatarIsAgent ? 0.9 : 1,
-                                    child: DmHeaderPortrait(
-                                      imageUrl: avatars[i].imageUrl,
-                                      size: size,
-                                      standalone: avatars.length == 1,
-                                      isAgent: avatars[i].avatarIsAgent,
-                                      initial: avatars[i].avatarInitial ?? '?',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
+                          conversationHeaderPortrait(
+                            avatars,
+                            portraitKey: const ValueKey('dm-header-avatar'),
                           ),
                           const SizedBox(width: 8),
                           Flexible(
@@ -157,6 +162,12 @@ class _ConversationAppBarTitle extends StatelessWidget {
                       child: Text(
                         label,
                         key: ValueKey('$prefix-header-name'),
+                        semanticsLabel:
+                            defaultTargetPlatform == TargetPlatform.android &&
+                                !channel.isDm &&
+                                channel.visibility == 'private'
+                            ? '$label, Private channel'
+                            : null,
                         textAlign: TextAlign.center,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -285,76 +296,11 @@ class _ConversationAppBarTitle extends StatelessWidget {
   }
 }
 
-// Both renderers subscribe to the same conversation identities.
-({String label, List<IosNavigationAction> avatars}) _watchDmHeader(
-  WidgetRef ref,
-  Channel channel,
-  String? currentPubkey,
-  Set<String> agentPubkeys, {
-  List<ChannelMember>? soloMembers,
-  bool personalChat = false,
-}) {
-  final normalizedCurrent = currentPubkey?.toLowerCase();
-  final members = !channel.isDm
-      ? (soloMembers?.map((member) => member.pubkey) ??
-            (personalChat ? [?currentPubkey] : const <String>[]))
-      : channel.participantPubkeys;
-  final normalized = members.map((key) => key.toLowerCase()).toSet().toList();
-  final others = normalized.where((key) => key != normalizedCurrent).toList();
-  final portraits =
-      (channel.isDm || personalChat
-              ? (others.isEmpty ? normalized : others)
-              : normalized)
-          .take(4)
-          .toList();
-  if (personalChat && portraits.isEmpty && normalizedCurrent != null) {
-    portraits.add(normalizedCurrent);
-  }
-  final avatars = <IosNavigationAction>[];
-  for (final key in portraits) {
-    final person = ref.watch(userCacheProvider.select((users) => users[key]));
-    if (person == null) ref.read(userCacheProvider.notifier).preload([key]);
-    avatars.add(
-      IosNavigationAction(
-        label: person?.label ?? key,
-        avatarIdentity: key,
-        avatarInitial:
-            person?.initial ?? (key.isEmpty ? '?' : key[0].toUpperCase()),
-        imageUrl: person?.avatarUrl,
-        avatarIsAgent:
-            agentPubkeys.contains(key) ||
-            (person?.isAgent ?? false) ||
-            (soloMembers?.any(
-                  (member) =>
-                      member.pubkey.toLowerCase() == key && member.isBot,
-                ) ??
-                false),
-      ),
-    );
-  }
-  if (avatars.isEmpty) {
-    avatars.add(
-      IosNavigationAction(
-        label: channel.name,
-        avatarInitial: dmAvatarInitial(channel, currentPubkey: currentPubkey),
-      ),
-    );
-  }
-  return (
-    avatars: avatars,
-    label: !channel.isDm
-        ? channel.name
-        : ref.watch(
-            identityNameSourcesProvider.select(
-              (names) => resolveDmChannelDisplayLabel(
-                channel,
-                currentPubkey: currentPubkey,
-                names: names,
-              ),
-            ),
-          ),
-  );
-}
+double _channelHeaderBottom(BuildContext context) =>
+    usesPhoneConversationHeader(context) ||
+        ConversationRailBackScope.enabledOf(context)
+    ? Grid.half
+    : conversationNavigationBottomPadding(context, detail: true);
 
 FrostedAppBar _useChannelAppBar(
   BuildContext context,
@@ -365,6 +311,7 @@ FrostedAppBar _useChannelAppBar(
   required ({String label, List<IosNavigationAction> avatars}) dmHeader,
   required double appBarTitleContentHeight,
   required bool refreshing,
+  required bool isChat,
   required List<NostrEvent>? huddleEvents,
   required String? voiceAgent,
   required Future<void> Function() openChannelDetails,
@@ -380,13 +327,30 @@ FrostedAppBar _useChannelAppBar(
   final retentionLabel = useEphemeralTooltipLabel(resolvedChannel);
 
   final androidHeader = Theme.of(context).platform == TargetPlatform.android;
-  final headerBottom = conversationNavigationBottomPadding(context);
+  final huddle = huddleEvents == null
+      ? null
+      : _huddleNavigationAction(
+          context,
+          ref,
+          resolvedChannel,
+          huddleEvents,
+          voiceAgent: voiceAgent,
+        );
+  final railHuddle = ConversationRailBackScope.useHuddle(
+    context,
+    huddle?.label,
+    huddle?.onPressed,
+  );
+  final headerBottom = _channelHeaderBottom(context);
   final headerInsets = duoContentInsetsOf(context);
   final implyLeading = ConversationPaneScope.showsBackOf(context);
   final headerTitleMaxWidth = conversationTitleMaxWidth(
     MediaQuery.sizeOf(context).width,
   );
-  final centerTitle = defaultTargetPlatform != TargetPlatform.android;
+  final centerTitle =
+      defaultTargetPlatform != TargetPlatform.android ||
+      usesPhoneConversationHeader(context) ||
+      ConversationRailBackScope.enabledOf(context);
   final headerIconColor = context.colors.primary;
   final openDetails = stableStreamChrome
       ? openLatestChannelDetails
@@ -397,7 +361,9 @@ FrostedAppBar _useChannelAppBar(
     nativePaneSoftEdge: true,
     nativeTitleInsets: headerInsets,
     alignWithStatusRegion: true,
+    stackedFoldTitle: ConversationRailBackScope.enabledOf(context),
     automaticallyImplyLeading: implyLeading,
+    hapticOnBack: androidHeader,
     alwaysFrosted: true,
     nativeViewSuppressed: messageActionBackdropActive,
     nativeTitle: dmHeader.label,
@@ -409,30 +375,25 @@ FrostedAppBar _useChannelAppBar(
     // the title capsule shows that it is not current yet.
     nativeTitleRefreshing: refreshing,
     onNativeTitlePressed: openDetails,
-    nativeActions: [
-      if (huddleEvents != null)
-        _huddleNavigationAction(
-          context,
-          ref,
-          resolvedChannel,
-          huddleEvents,
-          voiceAgent: voiceAgent,
-        ),
-    ],
+    nativeActions: [if (huddle != null && !railHuddle) huddle],
     iconColor: headerIconColor,
     titleContentHeight: appBarTitleContentHeight,
     titleStyle: channelTitleTextStyle,
     centerTitle: centerTitle,
     title: _ConversationAppBarTitle(
+      isChat: isChat,
       channel: resolvedChannel,
       avatars: dmHeader.avatars,
       label: dmHeader.label,
       subtitle: '',
       presence: null,
-      onTap: openDetails,
+      onTap: () {
+        if (androidHeader) unawaited(HapticFeedback.selectionClick());
+        unawaited(openDetails());
+      },
     ),
     actions: [
-      if (huddleEvents != null)
+      if (huddleEvents != null && !railHuddle)
         _HuddleButton(
           voiceAgent: voiceAgent,
           channel: resolvedChannel,
@@ -443,6 +404,7 @@ FrostedAppBar _useChannelAppBar(
   final stableHeader =
       useMemoized(() => stableStreamChrome ? buildHeader() : null, [
         stableStreamChrome,
+        isChat,
         androidHeader,
         headerBottom,
         headerInsets,

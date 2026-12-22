@@ -165,7 +165,9 @@ extension ReadStateOverrides on ReadStateManager {
     if (isOverrideDeferred(register, now: _now())) {
       final held = (channelId: channelId, register: register, local: local);
       // A repeated delivery holds nothing new.
+      final wasCurrent = snapshotRead;
       if (!_deferredOverrides.contains(held)) _deferredOverrides.add(held);
+      if (wasCurrent) onSnapshotChanged?.call();
       return;
     }
     final current = _overrides[channelId];
@@ -186,6 +188,7 @@ extension ReadStateOverrides on ReadStateManager {
       _mergeRegister(held.channelId, held.register, local: held.local);
     }
     if (_deferredOverrides.length == waiting.length) return false;
+    if (snapshotRead) onSnapshotChanged?.call();
     _persistLocalState();
     _onChanged();
     _schedulePublish();

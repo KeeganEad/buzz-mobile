@@ -35,8 +35,12 @@ class _LocationCard extends HookWidget {
       colors.onSurfaceVariant.withValues(alpha: dark ? .35 : .28),
       water,
     );
+    final androidOffice =
+        flat &&
+        Theme.of(context).platform == TargetPlatform.android &&
+        (coords != null || (city != null && !isProfileCountry(city)));
     final children = <Widget>[
-      if (!flat)
+      if (!flat || androidOffice)
         _ProfileRow(
           icon: Icons.public,
           label:
@@ -58,7 +62,7 @@ class _LocationCard extends HookWidget {
           image: true,
           child: ClipRect(
             child: AspectRatio(
-              aspectRatio: flat ? 1 : 160 / 60,
+              aspectRatio: flat && !androidOffice ? 1 : 160 / 60,
               child: LayoutBuilder(
                 builder: (context, box) {
                   final width = box.maxWidth;
@@ -219,6 +223,7 @@ class _LocationCard extends HookWidget {
           ),
         ),
     ];
+    if (androidOffice) return Column(children: children);
     if (flat) {
       final differenceLabel = local == null
           ? ''

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:buzz/features/profile/profile_sheet_layout.dart';
 import 'package:buzz/features/profile/status_mention.dart';
 import 'package:buzz/features/profile/user_profile_sheet.dart';
 import 'package:buzz/features/profile/user_status.dart';
@@ -364,10 +363,19 @@ void main() {
           await tester.pumpAndSettle();
           await tester.pump(const Duration(milliseconds: 100));
           expect(session.requests.where((key) => key == scout), hasLength(2));
+          final sheet = find.byType(DraggableScrollableSheet);
+          final surface = find
+              .ancestor(of: sheet, matching: find.byType(ColoredBox))
+              .first;
+          final panel = find
+              .descendant(of: sheet, matching: find.byType(Material))
+              .first;
+          expect(tester.getBottomRight(surface).dy, 640);
           expect(
-            tester.getBottomRight(find.byType(ProfileSheetLayout)).dy,
-            lessThanOrEqualTo(592),
+            tester.widget<ColoredBox>(surface).color,
+            tester.widget<Material>(panel).color,
           );
+          expect(tester.getBottomRight(sheet).dy, lessThanOrEqualTo(592));
         }
       },
       variant: TargetPlatformVariant.only(platform),

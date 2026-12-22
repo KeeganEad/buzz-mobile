@@ -210,6 +210,18 @@ void _threadActivityCases() {
     await tester.tap(find.text('Threads').last);
     await tester.pumpAndSettle();
     expect(find.text('The thread reply is here'), findsOneWidget);
+    // The viewer started this thread, so its row offers Unfollow.
+    await tester.longPress(find.byKey(ValueKey('inbox-row-$reply')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Unfollow thread'),
+      ),
+      findsOneWidget,
+    );
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey('inbox-row-$reply')));
     await tester.pumpAndSettle();
     // The row carries the reply and its thread into the conversation route.
@@ -567,6 +579,113 @@ void _threadActivityCases() {
     await _settle();
     expect(container.read(observedInboxItemsProvider), isEmpty);
     expect(container.read(unreadBadgeProvider), isNot(UnreadBadge.unread));
+  });
+
+  test('a failed mention read gives no place to a row the channel list saw '
+      'deleted, and keeps what a complete read would show', () async {
+    const dm = '33333333-3333-4333-8333-333333333333';
+    final base = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 1000;
+    NostrEvent mention(String id, String channel, int at) => NostrEvent(
+      id: id,
+      pubkey: 'alice',
+      createdAt: base + at,
+      kind: 9,
+      tags: [
+        ['h', channel],
+        const ['p', 'me'],
+      ],
+      content: 'Message $id',
+      sig: 'sig',
+    );
+    final people = [
+      for (var i = 0; i < 50; i++)
+        mention('person-${i.toString().padLeft(2, '0')}', _channelA, i),
+    ];
+    final session = _FakeRelaySession(
+      memberships: [
+        _membership(_channelA, 'me'),
+        _membership(dm, 'me', additionalPubkey: 'alice'),
+      ],
+      metadata: [
+        _meta(id: _channelA, name: 'general'),
+        _meta(
+          id: dm,
+          name: 'alice',
+          channelType: 'dm',
+          visibility: 'private',
+          participants: const ['me', 'alice'],
+        ),
+      ],
+      recentMessages: people,
+      enforceHistoryLimits: true,
+    );
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = _buildContainer(
+      session: session,
+      overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        authProvider.overrideWith(_SignedInAuth.new),
+        readStateProvider.overrideWith(_ReadyReadState.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    // The mentions were read, so the channel list holds no unread copies of
+    // them: only the feed shows them.
+    (container.read(readStateProvider.notifier) as _ReadyReadState).read({
+      _channelA: base + 50,
+    });
+    await container.read(channelsProvider.future);
+    await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
+    await container.read(activityProvider.future);
+    expect(container.read(observedActivityItemsProvider), isEmpty);
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    List<String> activityIds() => [
+      for (final row in container.read(inboxItemsProvider))
+        for (final item in row.groupItems) item.id,
+    ];
+    expect(activityIds(), hasLength(50));
+
+    // The channel list sees the newest mention deleted. The feed still holds
+    // it, and the Inbox hides it.
+    session.emit(
+      NostrEvent(
+        id: 'delete',
+        pubkey: 'alice',
+        createdAt: base + 60,
+        kind: EventKind.deletion,
+        tags: const [
+          ['h', _channelA],
+          ['e', 'person-49'],
+        ],
+        content: '',
+        sig: 'sig',
+      ),
+    );
+    await _settle();
+    final complete = [
+      'dm-mention',
+      for (var i = 48; i >= 0; i--) 'person-${i.toString().padLeft(2, '0')}',
+    ];
+
+    // The mention read fails while the DM read loads a newer DM mention.
+    session.recentMessages = [
+      for (final event in people)
+        if (event.id != 'person-49') event,
+      mention('dm-mention', dm, 70),
+    ];
+    session.mentionReadError = StateError('mention read unavailable');
+    final notifier = container.read(activityProvider.notifier);
+    await notifier.refresh();
+    expect(container.read(activityProvider).value!.complete, isFalse);
+    expect(activityIds(), complete);
+
+    // A complete read shows the same rows.
+    session.mentionReadError = null;
+    await notifier.refresh();
+    expect(container.read(activityProvider).value!.complete, isTrue);
+    expect(activityIds(), complete);
   });
 }
 

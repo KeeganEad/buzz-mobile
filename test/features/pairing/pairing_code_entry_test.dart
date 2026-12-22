@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:buzz/features/pairing/pairing_page.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -207,11 +208,14 @@ void main() {
     final cell = tester.widget<AnimatedContainer>(
       find.byKey(const Key('pairing-code-cell-0')),
     );
-    final errorColor = Theme.of(tester.element(field)).colorScheme.error;
-    expect(
-      ((cell.decoration as BoxDecoration).border as Border).top.color,
-      errorColor,
-    );
+    final colors = Theme.of(tester.element(field)).colorScheme;
+    final decoration = cell.decoration! as BoxDecoration;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      expect(decoration.border, isNull);
+      expect(decoration.color, colors.errorContainer);
+    } else {
+      expect((decoration.border! as Border).top.color, colors.error);
+    }
     expect(
       tester
           .widget<Text>(find.text('Check the desktop code and try again.'))
@@ -223,7 +227,7 @@ void main() {
     expect(find.text('Check the desktop code and try again.'), findsOneWidget);
     expect(notifier.confirmations, 0);
     expect(find.text('Protect your identity'), findsNothing);
-  });
+  }, variant: TargetPlatformVariant.mobile());
 
   testWidgets(
     'extra digits repeat error feedback even when the code stays full',

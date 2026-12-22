@@ -1,3 +1,4 @@
+import '../../../shared/theme/expressive.dart';
 import '../../../shared/widgets/unread_count_badge.dart';
 import '../../../shared/widgets/inventory_status_slot.dart';
 import '../channel_sections/section_show_more.dart';

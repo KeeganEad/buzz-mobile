@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -8,16 +9,20 @@ import 'package:buzz/features/channels/message_content/linked_message_author.dar
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/conversation_header.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show memberChannelsProvider;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
@@ -536,6 +541,7 @@ void main() {
     addTearDown(preview.close);
     var timelinePublishes = 0;
     var channelsPublishes = 0;
+    var memberChannelPublishes = 0;
     var composeBuilds = 0;
     var headerBuilds = 0;
     var messageListBuilds = 0;
@@ -550,9 +556,14 @@ void main() {
       channelsProvider,
       (_, _) => channelsPublishes++,
     );
+    final memberChannelsSub = container.listen(
+      memberChannelsProvider,
+      (_, _) => memberChannelPublishes++,
+    );
     addTearDown(() {
       timelineSub.close();
       channelsSub.close();
+      memberChannelsSub.close();
     });
 
     final previousRebuildHook = debugOnRebuildDirtyWidget;
@@ -835,11 +846,13 @@ void main() {
       final untouchedWidgetBefore = scenario.expectUntouchedRowReuse
           ? tester.widget(find.byKey(untouchedKey))
           : null;
+      final memberChannelsBefore = container.read(memberChannelsProvider);
 
       openerDeletionChanges = 0;
       previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
+      memberChannelPublishes = 0;
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
@@ -892,6 +905,17 @@ void main() {
           reason: '${scenario.name}: channelsProvider publishes',
         );
       }
+      expect(
+        memberChannelPublishes,
+        0,
+        reason:
+            '${scenario.name}: live bursts do not change channel membership',
+      );
+      expect(
+        identical(container.read(memberChannelsProvider), memberChannelsBefore),
+        isTrue,
+        reason: '${scenario.name}: memberChannelsProvider keeps map identity',
+      );
       expect(
         composeBuilds,
         lessThanOrEqualTo(scenario.maxComposeBuilds),
@@ -1005,9 +1029,19 @@ void main() {
     // at tap time and opens the thread; live replies then fold directly into
     // the open thread with zero additional relay queries and one publication
     // per burst (zero for a replay).
+    var portraitSelections = 0;
+    final previousSelection = debugOnSelectHeaderPortraits;
+    addTearDown(() => debugOnSelectHeaderPortraits = previousSelection);
+    debugOnSelectHeaderPortraits = () {
+      portraitSelections++;
+      previousSelection?.call();
+    };
     await tester.tap(find.text('14 replies'));
     await tester.pumpAndSettle();
     expect(find.byType(ThreadDetailPage), findsOneWidget);
+
+    expect(portraitSelections, greaterThan(0));
+    portraitSelections = 0;
 
     final threadArgs = ThreadRepliesArgs(
       channelId: _channelId,
@@ -1042,6 +1076,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('open-thread-reply-5'), findsOneWidget);
+    expect(
+      portraitSelections,
+      0,
+      reason: 'live replies must reuse the roster selection',
+    );
     expect(
       liveReplyPublications,
       1,
@@ -1285,6 +1324,58 @@ void main() {
       matching: find.byType(Scrollable),
     );
     final position = tester.state<ScrollableState>(viewport.first).position;
+
+    // In Android chat the footer follows scroll depth. Count builds while
+    // the gradient both grows and shrinks, before the Latest button appears.
+    final footer = find.byKey(const ValueKey('composer-footer-gradient'));
+    final restingHeight = tester.getSize(footer).height;
+    final fade = find.descendant(
+      of: footer,
+      matching: find.byType(CustomPaint),
+    );
+    final layer = tester.getSize(fade);
+    final previousHook = debugOnRebuildDirtyWidget;
+    var composerBuilds = 0;
+    final previousPaint = debugOnProfilePaint;
+    final surface = tester.renderObject(
+      find.byKey(const ValueKey('composer-surface')),
+    );
+    final title = tester.renderObject(
+      find.byKey(const ValueKey('channel-header-name')),
+    );
+    final painted = <RenderObject>{};
+    debugOnProfilePaint = (object) {
+      if (object == surface || object == title) painted.add(object);
+      previousPaint?.call(object);
+    };
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is ComposeBar) composerBuilds++;
+      previousHook?.call(element, builtOnce);
+    };
+    try {
+      for (final depth in [24.0, 48.0, 24.0, 0.0]) {
+        position.jumpTo(depth);
+        await tester.pump();
+        expect(tester.getSize(footer).height, restingHeight);
+        expect(tester.getSize(fade), layer);
+        expect(
+          tester.renderObject(fade),
+          paints..rect(
+            rect: Rect.fromLTRB(
+              0,
+              layer.height - restingHeight - depth,
+              layer.width,
+              layer.height,
+            ),
+          ),
+        );
+      }
+      expect(composerBuilds, 0);
+      expect(painted, isEmpty);
+    } finally {
+      debugOnProfilePaint = previousPaint;
+      debugOnRebuildDirtyWidget = previousHook;
+    }
 
     Map<Key, Widget> mountedRows() => {
       for (final element in find.byWidgetPredicate((widget) {
@@ -1613,6 +1704,62 @@ void main() {
       }
     },
   );
+
+  testWidgets('a retained update stays idle across an unrelated live burst', (
+    tester,
+  ) async {
+    final app = await AppJourney.start(
+      tester,
+      channels: {_channelId: 'general', _otherChannelId: 'launch'},
+      beforeLaunch: (_) => tester.view.physicalSize = const Size(1366, 1024),
+    );
+    const message = 'Review the plan';
+    app.teammatePosts(_channelId, message, mentionsMe: true);
+    await app.settle();
+    final updates = find.byType(CatchUpPage);
+    final preview = find.descendant(
+      of: updates,
+      matching: find.text(message, findRichText: true),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(updates),
+      listen: false,
+    );
+    expect(container.read(homeVisibleFeedProvider), hasLength(1));
+    await tester.tap(preview);
+    await app.settle();
+    expect(container.read(homeVisibleFeedProvider), isEmpty);
+    expect(preview, findsOneWidget);
+
+    // Count rebuilds on the page that owns the retained preview subscription.
+    var builds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is CatchUpPage) builds++;
+      previous?.call(element, builtOnce);
+    };
+    final burst = [
+      for (var i = 0; i < 10; i++)
+        app.teammatePosts(_otherChannelId, 'Launch step $i'),
+    ];
+    await app.settle();
+    final other = container
+        .read(channelsProvider)
+        .requireValue
+        .singleWhere((channel) => channel.id == _otherChannelId);
+    expect(
+      other.lastMessageAt,
+      DateTime.fromMillisecondsSinceEpoch(
+        burst.last.createdAt * 1000,
+        isUtc: true,
+      ),
+      reason: 'the directory must reflect the last arrival before measuring',
+    );
+    expect(builds, 0, reason: 'no deletion or change to the Updates feed');
+    expect(preview, findsOneWidget);
+    await app.quit();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('quiet agents: a live burst from a sender not known yet asks '
       'for its profile once, and the profile quiets the burst in one '

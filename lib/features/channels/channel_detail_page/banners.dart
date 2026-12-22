@@ -153,13 +153,20 @@ class _HeaderEphemeralBadge extends HookWidget {
     final display = useEphemeralChannelDisplay(channel);
     if (display == null) return const SizedBox.shrink();
 
+    // The Android details button already announces its own tooltip. Include the
+    // cleanup countdown in its label so neither disclosure masks the other.
+    final inline = defaultTargetPlatform == TargetPlatform.android;
     return Tooltip(
       message: display.tooltipLabel,
-      child: Icon(
-        BuzzIcons.clockFading,
-        key: const Key('chat-ephemeral-badge'),
-        size: 16,
-        color: context.colors.onSurfaceVariant,
+      excludeFromSemantics: inline,
+      child: Semantics(
+        label: inline ? display.tooltipLabel : null,
+        child: Icon(
+          BuzzIcons.clockFading,
+          key: const Key('chat-ephemeral-badge'),
+          size: 16,
+          color: context.colors.onSurfaceVariant,
+        ),
       ),
     );
   }
@@ -243,7 +250,9 @@ class _MessageSkeletonRow extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  SkeletonBar(width: authorWidths[index], height: 15),
+                  Flexible(
+                    child: SkeletonBar(width: authorWidths[index], height: 15),
+                  ),
                   const SizedBox(width: Grid.xxs),
                   const SkeletonBar(width: 40, height: 12),
                 ],

@@ -8,6 +8,7 @@ import 'package:buzz/features/profile/user_status_cache_provider.dart';
 import 'package:buzz/features/profile/user_status.dart';
 import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/features/profile/profile_sheet_layout.dart';
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -215,7 +216,7 @@ void main() {
         expected == null ? findsNothing : findsOneWidget,
       );
       expect(
-        find.text('Location'),
+        find.bySemanticsLabel('Local time'),
         expected == null ? findsNothing : findsOneWidget,
       );
       expect(
@@ -781,6 +782,34 @@ void main() {
     );
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
+    if (expressiveAndroid) {
+      final sheet = tester.widget<DraggableScrollableSheet>(
+        find.byType(DraggableScrollableSheet),
+      );
+      final controller = sheet.controller!;
+      final compact = controller.size;
+      final travel = controller.sizeToPixels(1 - compact);
+      final viewport = find.byType(SingleChildScrollView).first;
+      await tester.timedDrag(
+        viewport,
+        Offset(0, -travel * .65),
+        const Duration(milliseconds: 400),
+      );
+      final released = controller.size;
+      expect(released, inExclusiveRange(compact, 1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controller.size, inExclusiveRange(released, 1));
+      await tester.pumpAndSettle();
+      expect(controller.size, 1);
+      await tester.timedDrag(
+        viewport,
+        Offset(0, travel * .7),
+        const Duration(milliseconds: 400),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.size, closeTo(compact, .001));
+    }
     await tester.timedDrag(
       find.byType(SingleChildScrollView).first,
       const Offset(0, 96),
@@ -943,7 +972,12 @@ void main() {
       final view = tester.widget<SingleChildScrollView>(
         find.byType(SingleChildScrollView).first,
       );
-      expect(view.padding, const EdgeInsets.fromLTRB(24, 60, 32, 18));
+      expect(view.padding, const EdgeInsets.fromLTRB(24, 60, 32, 0));
+      final bottom = tester.getBottomLeft(find.byWidget(view)).dy;
+      expect(
+        bottom,
+        lessThanOrEqualTo(tester.getSize(find.byType(Scaffold)).height - 18),
+      );
     },
   );
 
@@ -1036,7 +1070,7 @@ void main() {
       expect(find.text('🌳 On a walk'), findsNothing);
       expect(tester.getSize(viewport).height, closeTo(baseline, .001));
       expect(
-        tester.getTopLeft(find.text('Personal info')).dy,
+        tester.getTopLeft(find.text('About')).dy,
         greaterThan(tester.getBottomLeft(viewport).dy),
       );
       final initialRect = tester.getRect(portrait);
@@ -1072,11 +1106,23 @@ void main() {
       expect(scroll.position.maxScrollExtent, greaterThan(0));
       scroll.jumpTo(0);
       await tester.pump();
-      final details = find.text('Personal info');
+      final details = find.text('About');
+      double headerOpacity() => tester
+          .widget<Opacity>(
+            find
+                .ancestor(
+                  of: find.byType(NavigationBackdrop),
+                  matching: find.byType(Opacity),
+                )
+                .first,
+          )
+          .opacity;
+      expect(headerOpacity(), 0);
       final detailsTop = tester.getTopLeft(details).dy;
       await tester.drag(viewport, const Offset(0, -180));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(details).dy, lessThan(detailsTop));
+      expect(headerOpacity(), greaterThan(0));
       final navigationName = find.byKey(
         const ValueKey('profile-navigation-name'),
       );

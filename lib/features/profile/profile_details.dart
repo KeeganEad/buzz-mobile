@@ -148,7 +148,8 @@ class ProfileDetailsCards extends StatelessWidget {
     final description = about.trim().isNotEmpty
         ? about.trim()
         : details.talkToMeAbout?.trim() ?? '';
-    if (Theme.of(context).platform == TargetPlatform.iOS) {
+    final platform = Theme.of(context).platform;
+    if (platform == TargetPlatform.iOS || platform == TargetPlatform.android) {
       final city = _displayLocation(details.city);
       final showOffice =
           details.coordinates != null ||
@@ -158,7 +159,10 @@ class ProfileDetailsCards extends StatelessWidget {
           if (field.value.trim().isNotEmpty) field.label: field,
       };
       final email = personal.remove('Email');
-      final handle = (ldap?.trim() ?? '').replaceFirst(RegExp(r'^@+'), '');
+      final account = platform == TargetPlatform.android
+          ? ldap ?? username
+          : ldap;
+      final handle = (account?.trim() ?? '').replaceFirst(RegExp(r'^@+'), '');
       final pronunciation = personal.remove('Pronunciation');
       final pronouns = personal.remove('Pronouns');
       final rows = <Widget>[];

@@ -264,7 +264,10 @@ void _messagesActivityJourney(
     // The chips are in the header, so the pins sit right below them.
     // Measure from a painted chip, not the bar's padding.
     final chips = find
-        .descendant(of: chipBar, matching: find.byType(FilterChip))
+        .descendant(
+          of: chipBar,
+          matching: find.byKey(const ValueKey('filter-selection')),
+        )
         .first;
     final pin = find.byTooltip('general');
     final artwork = find

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
+import 'package:buzz/shared/widgets/app_list_card.dart';
 import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -252,6 +253,15 @@ void main() {
             '${container.read(activeCommunityProvider)} / ${container.read(communityListProvider)}',
       );
       expect(session.leases.single['active'], isTrue);
+      final notificationCard = find.ancestor(
+        of: find.byKey(const ValueKey('push-notifications-setting')),
+        matching: find.byType(AppListCard),
+      );
+      expect(
+        find.descendant(of: notificationCard, matching: find.byType(Divider)),
+        findsOneWidget,
+        reason: 'iOS keeps the separator above the notification switch',
+      );
       // Capability discovery plus the active publication.
       expect(discoveries, 2);
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);

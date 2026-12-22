@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:file/memory.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -704,6 +705,40 @@ class _CommunityTests {
       );
     }
 
+    test(
+      'failed unread cache sweep still signs out and triggers revocation',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final files = _FailingSweep();
+        final community = Community.create(
+          name: 'Test',
+          relayUrl: 'https://test.example',
+          nsec: nostr.Keys.generate().nsec,
+        );
+        await communityStorage.save(community);
+        await communityStorage.saveActiveId(community.id);
+        container = createContainer(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            channelListSnapshotStorageProvider.overrideWithValue(
+              ChannelListSnapshotStorage(prefs, files: files),
+            ),
+          ],
+        );
+        await container.read(communityListProvider.future);
+        files.fail = true;
+        await container
+            .read(communityListProvider.notifier)
+            .removeCommunity(community.id);
+        expect(files.failures, greaterThan(0));
+        expect(await communityStorage.loadActiveId(), isNull);
+        expect(await communityStorage.loadAll(), isEmpty);
+        expect(journaledCommunityIds, [community.id]);
+        expect(revocationTriggers, 1);
+      },
+    );
+
     test('remote tombstone attempt cannot block local removal', () async {
       final remoteAttempt = Completer<void>();
       revocationTrigger = () {
@@ -981,5 +1016,19 @@ class _FailingLoadStorage extends CommunityStorage {
       throw StateError('keychain read failed');
     }
     return super.loadAll();
+  }
+}
+
+class _FailingSweep extends UnreadFiles {
+  _FailingSweep() : super(MemoryFileSystem().directory('/unread'));
+  bool fail = false;
+  int failures = 0;
+  @override
+  Future<void> removeOrphans(Set<String> keys) async {
+    if (fail) {
+      failures++;
+      throw const FileSystemException('failed scan');
+    }
+    await super.removeOrphans(keys);
   }
 }

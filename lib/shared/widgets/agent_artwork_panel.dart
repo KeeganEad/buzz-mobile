@@ -32,7 +32,9 @@ class AgentArtworkPanel extends StatelessWidget {
     final sampledPortrait =
         personProfile && Theme.of(context).brightness == Brightness.dark;
     final extendsThroughHeader =
-        personProfile && Theme.of(context).platform == TargetPlatform.iOS;
+        personProfile &&
+        (Theme.of(context).platform == TargetPlatform.iOS ||
+            Theme.of(context).platform == TargetPlatform.android);
     final baseBlur = personProfile ? 52.0 : 40.0;
     final blur = extendsThroughHeader && !sampledPortrait
         ? baseBlur * 1.56

@@ -12,8 +12,32 @@ const threadFollowsFullMessage =
 
 /// Synced thread follow choices on `thread-follows:<slot>` coordinates.
 extension ReadStateFollows on ReadStateManager {
-  /// The merged follow choices of every slot, by `<channel>:<root>` key.
-  Map<String, ThreadFollowChoice> get threadFollows {
+  /// The follow choices shown, by `<channel>:<root>` key: the newest of each
+  /// thread, from the relay's own copy or any slot.
+  Map<String, ThreadFollowChoice> get threadFollows =>
+      relayThreadFollowChoices(_relayFollows(), syncedThreadFollows);
+
+  /// The follow choices made on this device.
+  Map<String, ThreadFollowChoice> get ownThreadFollows =>
+      ThreadFollowsBlob(clientId: _clientId, entries: _ownFollows).choices;
+
+  /// The merged follow choices of every slot.
+  Map<String, ThreadFollowChoice> get syncedThreadFollows =>
+      _mergeSyncedFollows(ownThreadFollows);
+
+  /// The follow choices confirmed by the journal or an accepted own head,
+  /// merged with peer slots: what the relay follow sync may send.
+  SyncedFollows get savedThreadFollows {
+    final own = ThreadFollowsBlob(
+      clientId: _clientId,
+      entries: _savedOwnFollows,
+    ).choices;
+    return (all: _mergeSyncedFollows(own), own: own);
+  }
+
+  Map<String, ThreadFollowChoice> _mergeSyncedFollows(
+    Map<String, ThreadFollowChoice> own,
+  ) {
     final merged = <String, ThreadFollowChoice>{};
     void add(String key, ThreadFollowChoice choice) {
       final current = merged[key];
@@ -25,11 +49,34 @@ extension ReadStateFollows on ReadStateManager {
     for (final choices in _remoteFollows.values) {
       choices.forEach(add);
     }
-    ThreadFollowsBlob(
-      clientId: _clientId,
-      entries: _ownFollows,
-    ).choices.forEach(add);
+    own.forEach(add);
     return merged;
+  }
+
+  void _revertToSavedFollow(String key) {
+    final saved = _savedOwnFollows[key];
+    if (saved == null) {
+      _ownFollows.remove(key);
+    } else {
+      _ownFollows[key] = Map<String, Object?>.of(saved);
+    }
+    final savedEdit = _savedFollowEdits[key];
+    if (savedEdit == null) {
+      _followEdits.remove(key);
+    } else {
+      _followEdits[key] = savedEdit;
+    }
+  }
+
+  void _noteSavedFollowsChanged() {
+    if (_disposed) return;
+    final next = savedThreadFollows;
+    if (mapEquals(_lastNotifiedSavedFollows.all, next.all) &&
+        mapEquals(_lastNotifiedSavedFollows.own, next.own)) {
+      return;
+    }
+    _lastNotifiedSavedFollows = next;
+    _onSavedFollowsChanged?.call();
   }
 
   /// Whether follow state may be missing entries: no complete load yet, or
@@ -85,7 +132,15 @@ extension ReadStateFollows on ReadStateManager {
     }
     final previousSlots = List.of(_followSlots);
     final previousPlacement = _followPlacement;
-    _ownFollows[key] = {...?previous, 'follow': follow, 'at': _now()};
+    // Later than the choice it replaces, even one from a faster clock or this
+    // same second, so it wins the merge everywhere.
+    final replaced = max(
+      syncedThreadFollows[key]?.at ?? -1,
+      _relayFollows()[key]?.at ?? -1,
+    );
+    final at = min(4294967295, max(_now(), replaced + 1));
+    final entry = <String, Object?>{...?previous, 'follow': follow, 'at': at};
+    _ownFollows[key] = entry;
     _followEdits[key] = generation;
     if (!_packFollows()) {
       revert();
@@ -105,16 +160,27 @@ extension ReadStateFollows on ReadStateManager {
       return false;
     }
     _onChanged();
+    final Map<String, int> written;
     try {
-      await _persistLocalState();
+      written = await _persistFollowKeys();
     } catch (error) {
       // Undo only this tap; a newer tap on the key owns it now.
-      if (_followEdits[key] == generation) revert();
+      if (_followEdits[key] == generation) {
+        _revertToSavedFollow(key);
+        _noteSavedFollowsChanged();
+      }
       syncError = error;
       if (!_disposed) _onChanged();
       return false;
     }
     if (_disposed) return false;
+    if (written[key] == generation &&
+        _followEdits[key] != null &&
+        generation >= (_savedFollowEdits[key] ?? 0)) {
+      _savedOwnFollows[key] = Map<String, Object?>.of(entry);
+      _savedFollowEdits[key] = generation;
+    }
+    if (_followEdits[key] == generation) _noteSavedFollowsChanged();
     _schedulePublish();
     return true;
   }
@@ -124,7 +190,7 @@ extension ReadStateFollows on ReadStateManager {
   /// (imported, or already synced) so the caller can retire them.
   Future<Set<String>> importLegacyFollows(Map<String, bool> choices) async {
     if (_disposed || threadFollowsIncomplete) return const {};
-    final merged = threadFollows;
+    final merged = syncedThreadFollows;
     final candidates = <String>{};
     final imported = <String, int>{};
     final previousReserved = _lastReserved;
@@ -132,8 +198,7 @@ extension ReadStateFollows on ReadStateManager {
       for (final MapEntry(:key, value: generation) in imported.entries) {
         // Undo only imports no newer tap has replaced.
         if (_followEdits[key] != generation) continue;
-        _ownFollows.remove(key);
-        _followEdits.remove(key);
+        _revertToSavedFollow(key);
       }
     }
 
@@ -174,8 +239,18 @@ extension ReadStateFollows on ReadStateManager {
       return const {};
     }
     if (_disposed) return const {};
-    if (imported.isNotEmpty) _schedulePublish();
-    final present = threadFollows;
+    if (imported.isNotEmpty) {
+      for (final MapEntry(:key, value: generation) in imported.entries) {
+        if (written[key] == generation &&
+            generation >= (_savedFollowEdits[key] ?? 0)) {
+          _savedOwnFollows[key] = {'follow': choices[key]!, 'at': 0};
+          _savedFollowEdits[key] = generation;
+        }
+      }
+      _noteSavedFollowsChanged();
+      _schedulePublish();
+    }
+    final present = syncedThreadFollows;
     return {
       for (final key in candidates)
         if (present.containsKey(key) &&
@@ -235,7 +310,7 @@ extension ReadStateFollows on ReadStateManager {
     try {
       return placed(pack());
     } on StateError {
-      final merged = threadFollows;
+      final merged = syncedThreadFollows;
       final own = ThreadFollowsBlob(
         clientId: _clientId,
         entries: _ownFollows,
@@ -278,6 +353,7 @@ extension ReadStateFollows on ReadStateManager {
       _remoteFollows.remove(slot);
       _unreadableFollowSlots.remove(slot);
     }
+    _noteSavedFollowsChanged();
   }
 
   void _mergeFollowEvent(
@@ -352,6 +428,7 @@ extension ReadStateFollows on ReadStateManager {
     final captured = _followCaptured.remove(coordinate) ?? const {};
     for (final MapEntry(:key, value: generation) in captured.entries) {
       if (_followEdits[key] == generation) _followEdits.remove(key);
+      if (_savedFollowEdits[key] == generation) _savedFollowEdits.remove(key);
     }
     _pending.remove(coordinate);
   }
@@ -383,7 +460,15 @@ extension ReadStateFollows on ReadStateManager {
       (key, generation) =>
           generation <= event.createdAt && placed.contains(key),
     );
+    _savedFollowEdits.removeWhere(
+      (key, generation) =>
+          generation <= event.createdAt && placed.contains(key),
+    );
     for (final key in placed.toList()) {
+      if (!blob.entries.containsKey(key) &&
+          !_savedFollowEdits.containsKey(key)) {
+        _savedOwnFollows.remove(key);
+      }
       if (_followEdits.containsKey(key) || blob.entries.containsKey(key)) {
         continue;
       }
@@ -392,6 +477,9 @@ extension ReadStateFollows on ReadStateManager {
     }
     for (final MapEntry(:key, :value) in blob.entries.entries) {
       if (!_followEdits.containsKey(key)) _ownFollows[key] = value;
+      if (!_savedFollowEdits.containsKey(key)) {
+        _savedOwnFollows[key] = Map<String, Object?>.of(value);
+      }
       if (!_followPlacement.any((keys) => keys.contains(key))) {
         placed.add(key);
       }
@@ -409,6 +497,7 @@ extension ReadStateFollows on ReadStateManager {
     }
     _followExtra[slot] = Map.of(blob.extra);
     _followPublished[slot] = blob.encode();
+    _noteSavedFollowsChanged();
   }
 
   /// Peer follow heads and choices, cached in the journal for offline use.

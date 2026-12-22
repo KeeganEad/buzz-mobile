@@ -1,6 +1,9 @@
+import 'package:buzz/shared/widgets/header_menu_button.dart';
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/reduce_motion.dart';
 
 import 'dart:async';
+import 'dart:ui' show DisplayFeatureType;
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -24,6 +27,8 @@ import '../../shared/widgets/android_expanding_menu_button.dart';
 import 'package:flutter/material.dart';
 
 import '../../shared/widgets/pinned_activity_controls.dart';
+import '../../shared/widgets/inbox_page_offset.dart';
+import '../../shared/widgets/unread_exit.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/filter_chip_bar.dart';
 
@@ -55,6 +60,7 @@ import '../../shared/widgets/navigation_button_group.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/relay/relay.dart'
     show
+        myPubkeyProvider,
         mediaGetAuthServiceProvider,
         mediaHttpClientProvider,
         mediaDiskCacheProvider,
@@ -63,6 +69,8 @@ import '../profile/profile_provider.dart';
 import '../activity/activity_page.dart';
 import '../activity/inbox_item.dart' show InboxFilter;
 import '../channels/channels_page.dart';
+import '../../shared/widgets/composer_geometry.dart';
+import '../../shared/profile/user_cache_provider.dart';
 
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 
@@ -77,15 +85,18 @@ import '../../shared/widgets/covered_route_keyboard_insets.dart';
 part 'home_page/activity_segments.dart';
 part 'home_page/disturbance.dart';
 part 'home_page/bar_leaves.dart';
+part 'home_page/android_fold_rail.dart';
 part 'home_page/controls.dart';
+part 'home_page/profile_button.dart';
 part 'home_page/community_shortcuts.dart';
 part 'home_page/tab_memory.dart';
 part 'home_page/held_messages_layout.dart';
 part 'home_page/extension_room.dart';
 
-class HomePage extends HookConsumerWidget {
+class HomePage extends StatelessWidget {
   const HomePage({
     required this.settingsPageBuilder,
+    this.presenceSettingsPageBuilder,
     required this.onAgents,
     required this.openBestieConversation,
     this.agentsTabBuilder,
@@ -96,6 +107,7 @@ class HomePage extends HookConsumerWidget {
   });
 
   final WidgetBuilder settingsPageBuilder;
+  final WidgetBuilder? presenceSettingsPageBuilder;
   final ValueChanged<BuildContext> onAgents;
 
   /// Builds the Agents tab with the shared header's [leading] and [actions],
@@ -127,7 +139,10 @@ class HomePage extends HookConsumerWidget {
   final WidgetBuilder? communityInvitePageBuilder;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) =>
+      _StableDisplayFeatures.wrap(HookConsumer(builder: _buildHome));
+
+  Widget _buildHome(BuildContext context, WidgetRef ref, Widget? _) {
     useHomeFeedSnapshotCheckpoint(ref);
     final communityId = ref.watch(
       activeCommunityProvider.select((value) => value.value?.id),
@@ -140,21 +155,25 @@ class HomePage extends HookConsumerWidget {
     final searchConversations = _useConversationPane(paneKeys);
     final strip = FoldGeometry.of(context).strip;
     final wide = usesConversationPanes(context, strip: strip);
-    final sidebarWidth =
-        defaultTargetPlatform == TargetPlatform.iOS && strip != null
-        ? duoMessagesListWidth
-        : null;
-    // A phone's tab bar spans the window. Side by side, it belongs to the
-    // sidebar, so it never covers the conversation's composer.
     final ios = defaultTargetPlatform == TargetPlatform.iOS;
     final hasRail = ios && strip != null;
-    final window = MediaQuery.sizeOf(context);
+    // Android shares Duo's pane geometry but keeps the Pixel toolbar.
+    final androidSplit = expressiveAndroid && wide && strip == null;
+    final sidebarWidth = hasRail || androidSplit ? duoMessagesListWidth : null;
+    final railWidth = androidSplit ? _androidFoldRailWidth(context) : 0.0;
+    final androidRail = railWidth > 0;
+    final window = _workspaceSize(MediaQuery.sizeOf(context), railWidth);
     final fullWidthHome =
         ios &&
         wide &&
         window.width > window.height &&
         !hasRail &&
         bookDivisionOf(context) != null;
+
+    final tabletSplit =
+        ios && wide && !hasRail && bookDivisionOf(context) == null;
+    final splitInbox = (hasRail && wide) || tabletSplit;
+    final sharedSplit = splitInbox || androidSplit;
 
     final communitySurfaceProgress = useState(0.0);
     final voiceScope = ref.watch(meSyncProvider);
@@ -226,9 +245,13 @@ class HomePage extends HookConsumerWidget {
         agentsTabBuilder != null &&
         (ios || strip == null || wide);
     final phoneNavigation = strip == null && !wide;
-    final supportsInboxSlides = phoneNavigation || hasRail;
-    final searchTab = phoneNavigation || hasRail;
-    final showProfile = ios && phoneNavigation;
+    final supportsInboxSlides = phoneNavigation || sharedSplit || hasRail;
+    // iPad keeps the phone destinations in the list pane's own bar.
+    final searchTab = ios || phoneNavigation || androidSplit;
+    final showProfile =
+        (ios && !hasRail) ||
+        (androidSplit && !androidRail) ||
+        (phoneNavigation && defaultTargetPlatform == TargetPlatform.android);
     final searchSelected =
         selectedTab.value == MobileTab.search &&
         (searchTab || searchConversations.selectedId != null);
@@ -242,7 +265,7 @@ class HomePage extends HookConsumerWidget {
       MobileTab.home => fullWidthHome || (hasRail && !wide),
       MobileTab.messages => false,
     };
-    final emptySummary = hasRail && wide && homeSelected && !openedOnHome.value;
+    final emptySummary = splitInbox && homeSelected && !openedOnHome.value;
     final expandHome =
         searchSelected ||
         activitySelected ||
@@ -262,15 +285,17 @@ class HomePage extends HookConsumerWidget {
             ? activityConversations.selectedId == null
             : expandHome || conversations.selectedId == null);
     final tabBarReserve = phoneNavigation
-        ? mobileTabBarHeight + mobileTabBarBottomGap
+        ? floatingRowHeight +
+              (expressiveToolbar ? Grid.xs : mobileTabBarBottomGap)
         : 0.0;
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
     final barBottom = mobileTabBarBottom(context);
-    final barTop = barBottom + mobileTabBarHeight;
+    final barTop = barBottom + floatingRowHeight;
     // A chat under the bar treats it as a taller home indicator: its composer
     // rests above it and the keyboard slides over it. One fixed value, so
     // nothing in the chat relays out while the keyboard moves.
-    final conversationClearance = barTop + Grid.sm;
+    final conversationClearance =
+        barTop + (expressiveToolbar ? Grid.twelve : Grid.sm);
     final homeCommunityAvatar = useMemoized(GlobalKey.new);
     final messagesLayout = useRef<(double, double, EdgeInsets)?>(null);
     // Read by the memoized Messages page, which a tab switch doesn't rebuild.
@@ -351,7 +376,7 @@ class HomePage extends HookConsumerWidget {
       MobileTab.activity || MobileTab.agents || MobileTab.search => true,
       MobileTab.home =>
         expandsWorkspace(MobileTab.home) ||
-            ((!wide || hasRail) && !openedOnHome.value),
+            ((!wide || splitInbox) && !openedOnHome.value),
     };
     gate.value = (intent) => _mayDisturb(
       context,
@@ -372,6 +397,11 @@ class HomePage extends HookConsumerWidget {
           (homeSelected || activitySelected),
     );
 
+    final beforeSearch = useRef(MobileTab.messages);
+    final backFromSearch =
+        androidSplit &&
+        searchSelected &&
+        searchConversations.selectedId == null;
     // The only writer of the selected tab.
     bool changeTab(MobileTab tab) {
       if (!showSummary.value &&
@@ -401,11 +431,12 @@ class HomePage extends HookConsumerWidget {
         }
         settle(tab);
       }
-      if (hasRail && wide && homeSelected && openedOnHome.value) {
+      if (splitInbox && homeSelected && openedOnHome.value) {
         // This selection belongs to the Summary visit. Leave the route mounted
         // for Messages, including any work staged in its composer.
         openedOnHome.value = false;
       }
+      if (tab == MobileTab.search) beforeSearch.value = currentTab;
       selectedTab.value = tab;
       return true;
     }
@@ -442,38 +473,20 @@ class HomePage extends HookConsumerWidget {
       return true;
     }
 
-    // A tap on a tab: the tab bar, the rail, the native tab bar, the keyboard
-    // shortcut and the community menu's Agents. Tapping the tab under an open
-    // phone chat returns to that tab's root, as does leaving a chat opened
-    // from Home; that closes the chat, so any work in it keeps it.
-    void trySelectTab(MobileTab tab) {
-      if (chatShown && (tab == currentTab || openedOnHome.value)) {
-        if (!mayDisturb(_Show(conversations, null)) ||
-            !conversations.popCompactConversation()) {
-          return;
-        }
-      } else if (activityChatShown && tab == MobileTab.activity) {
-        if (mayDisturb(_Show(activityConversations, null))) {
-          activityConversations.popCompactConversation();
-        }
-        return;
-      } else if (searchSelected &&
-          tab == MobileTab.search &&
-          searchConversations.selectedId != null) {
-        if (wide) {
-          if (!mayDisturb(_Show(searchConversations, null))) return;
-          searchConversations.clear();
-          reselections[tab]!.value++;
-        } else {
-          searchConversations.popCompactConversation();
-        }
-      } else if (tab == currentTab) {
-        reselections[tab]!.value++;
-        return;
-      }
-      switchByGesture(tab);
-    }
-
+    final trySelectTab = _tabSelectionHandler(
+      currentTab: currentTab,
+      chatShown: chatShown,
+      activityChatShown: activityChatShown,
+      searchSelected: searchSelected,
+      wide: wide,
+      openedOnHome: openedOnHome,
+      conversations: conversations,
+      activityConversations: activityConversations,
+      searchConversations: searchConversations,
+      reselections: reselections,
+      mayDisturb: mayDisturb,
+      switchByGesture: switchByGesture,
+    );
     trySelectTabLater.value = trySelectTab;
     // A folded Android Duo has no tab bar: Home and Activity push over
     // Messages, and Agents opens as its own page.
@@ -485,10 +498,17 @@ class HomePage extends HookConsumerWidget {
     final railSlots = hasRail && wide
         ? _railControls + railDestinations.length
         : 0;
+    final inviteAction = canInvite && communityInvitePageBuilder != null
+        ? (
+            label: 'Invite',
+            symbol: 'person.badge.plus',
+            onPressed: () => openPage(communityInvitePageBuilder!),
+          )
+        : null;
     List<({String label, String symbol, VoidCallback onPressed})>
     communityActions(VoidCallback openSwitcher) => [
-      // An internal build reaches only its organization's community.
-      if (!OrganizationEnvironment.enabled)
+      // The internal Android picker lists saved organization identities only.
+      if (expressiveAndroid || !OrganizationEnvironment.enabled)
         (
           label: 'Switch community',
           symbol: 'arrow.left.arrow.right',
@@ -496,12 +516,7 @@ class HomePage extends HookConsumerWidget {
             if (mayDisturb(const _SwitchCommunity())) openSwitcher();
           },
         ),
-      if (canInvite && communityInvitePageBuilder != null)
-        (
-          label: 'Invite',
-          symbol: 'person.badge.plus',
-          onPressed: () => openPage(communityInvitePageBuilder!),
-        ),
+      if (!expressiveAndroid && inviteAction != null) inviteAction,
       (
         label: 'Agents',
         symbol: 'agent',
@@ -509,71 +524,32 @@ class HomePage extends HookConsumerWidget {
             ? openAgentsPage()
             : trySelectTabLater.value(MobileTab.agents),
       ),
+      if (expressiveAndroid && inviteAction != null) inviteAction,
       ..._extensionMenuActions(
         extensionDestinations,
         (it) => cover(() => unawaited(openExtensionDestination(context, it))),
       ),
-      if (!showProfile)
+      if (!showProfile && !androidRail)
         (label: 'Settings', symbol: 'gearshape', onPressed: openSettings),
     ];
-    final creationActions = [
-      (
-        label: 'New chat',
-        symbol: 'message.circle',
-        onPressed: covering(newChat.value),
-      ),
-      (
-        label: 'New channel',
-        symbol: 'number',
-        onPressed: covering(newChannel.value),
-      ),
-      (
-        label: 'New DM',
-        symbol: 'person.circle',
-        onPressed: covering(newDm.value),
-      ),
-      (
-        label: 'New workspace',
-        symbol: 'folder',
-        onPressed: covering(newWorkspace.value),
-      ),
-    ];
-    // The community avatar menu that leads every top-level page header.
-    Widget communityMenuButton([VoidCallback? openSwitcher]) =>
-        defaultTargetPlatform == TargetPlatform.iOS
-        ? IosMessageCreateButton(
-            actions: communityActions(
-              openSwitcher ?? () => communitySwitcher.value?.call(),
-            ),
-            dividerBefore: OrganizationEnvironment.enabled
-                ? const {}
-                : const {1},
-            avatarUrl: communityIcon,
-            avatarInitial: communityName.isEmpty
-                ? '?'
-                : communityName.characters.first.toUpperCase(),
-            accessibilityLabel: 'Community menu',
-            width: buzzNavigationActionSize,
-            height: buzzNavigationActionSize,
-            plain: false,
-          )
-        : AndroidExpandingMenuButton(
-            label: 'Community menu',
-            mayOpen: mayCover,
-            actions: communityActions(
-              openSwitcher ?? () => communitySwitcher.value?.call(),
-            ),
-            dividerBefore: OrganizationEnvironment.enabled
-                ? const {}
-                : const {1},
-            width: androidNavigationActionSize,
-            height: androidNavigationActionSize,
-            trigger: CommunityAvatar(
-              name: communityName,
-              relayUrl: community?.relayUrl,
-              size: buzzNavigationAvatarSize,
-            ),
-          );
+    final creationActions = _creationActions(
+      newChat: covering(newChat.value),
+      newChannel: covering(newChannel.value),
+      newDm: covering(newDm.value),
+      newWorkspace: covering(newWorkspace.value),
+    );
+    Widget communityMenuButton([VoidCallback? openSwitcher, Color? fill]) =>
+        _communityMenuButton(
+          context,
+          actions: communityActions(
+            openSwitcher ?? () => communitySwitcher.value?.call(),
+          ),
+          communityIcon: communityIcon,
+          communityName: communityName,
+          relayUrl: community?.relayUrl,
+          mayCover: mayCover,
+          fill: fill,
+        );
     final activityType = useValueNotifier(InboxFilter.all, [communityId]);
     final activitySort = useValueNotifier(ActivitySort.unreadFirst, [
       communityId,
@@ -616,9 +592,12 @@ class HomePage extends HookConsumerWidget {
         activitySort.value = ActivitySort.unreadFirst;
         trySelectTabLater.value(MobileTab.activity);
       },
-      segmentControl: tabless ? null : segmentControl(),
+      tabletHeader: tabletSplit,
+      segmentControl: tabless ? null : segmentControl(divider: !tabletSplit),
       fullWidth: fullWidthHome,
-      tabBarTopInset: strip == null || (wide && !hasRail)
+      tabBarTopInset: androidRail
+          ? safeBottom
+          : strip == null || (wide && !hasRail)
           ? mobileTabBarTop(context)
           : null,
       // Every other layout has New in its tab bar or rail.
@@ -663,7 +642,7 @@ class HomePage extends HookConsumerWidget {
           if (!tabless) {
             return [
               if (showProfile) profileButton(),
-              if (!phoneNavigation) searchButton(),
+              if (!searchTab) searchButton(),
             ];
           }
           // Activity is a tab and New sits beside the tabs elsewhere, so the
@@ -719,6 +698,7 @@ class HomePage extends HookConsumerWidget {
       wide,
       strip,
       hasRail,
+      androidRail,
       hasUnreadInbox,
       extensionDestinations,
       reducedMotion,
@@ -743,6 +723,7 @@ class HomePage extends HookConsumerWidget {
       wide,
       strip,
       hasRail,
+      androidRail,
       tabless,
       hasUnreadInbox,
       extensionDestinations,
@@ -759,12 +740,16 @@ class HomePage extends HookConsumerWidget {
         _bottomRoom(media, phoneNavigation ? barTop : media.viewPadding.bottom);
 
     // The tab bar beside a tablet's list, which the list's content clears.
-    final footer = wide && !hasRail
-        ? mobileTabBarHeight + mobileTabBarBottomGap
+    final footer = wide && !hasRail && !androidRail
+        ? floatingRowHeight +
+              (expressiveToolbar ? Grid.xs : mobileTabBarBottomGap)
         : 0.0;
-    // Messages gives the hidden Inbox only its list width. Keep the Duo
+    MediaQueryData overviewListMedia(MediaQueryData screen) =>
+        _withListFooter(overviewTabMedia(screen), footer);
+
+    // Messages gives the hidden Inbox only its list width. Keep the
     // Activity workspace split so its detail never slides in from x=0.
-    final activityWidth = hasRail && wide ? window.width : null;
+    final activityWidth = sharedSplit ? window.width : null;
     final pagingEnabled =
         showSummary.value &&
         supportsInboxSlides &&
@@ -811,7 +796,7 @@ class HomePage extends HookConsumerWidget {
           visible: homeSelected || activitySelected,
           activitySelected: activitySelected,
           progress: page,
-          split: hasRail && wide,
+          split: sharedSplit,
           children: [
             if (!ios && strip != null && !wide)
               const SizedBox.shrink()
@@ -834,7 +819,10 @@ class HomePage extends HookConsumerWidget {
                   child: OverflowBox(
                     minWidth: fullWidthHome ? window.width : null,
                     maxWidth: fullWidthHome ? window.width : null,
-                    child: retiring.value ? null : slide(0, homeFeed),
+                    // Isolate Summary accessibility nodes when the hidden inbox resizes.
+                    child: retiring.value
+                        ? null
+                        : slide(0, Semantics(container: true, child: homeFeed)),
                   ),
                 ),
               ),
@@ -867,29 +855,30 @@ class HomePage extends HookConsumerWidget {
                           ? conversationClearance
                           : 0,
                       child: MediaQueryOverride(
-                        transform: (screen) {
-                          final media = overviewTabMedia(screen);
-                          return media.copyWith(
-                            padding: media.padding.copyWith(
-                              bottom: media.padding.bottom + footer,
-                            ),
-                            viewPadding: media.viewPadding.copyWith(
-                              bottom: media.viewPadding.bottom + footer,
-                            ),
-                          );
-                        },
+                        transform: overviewListMedia,
                         child: slide(
                           1,
                           ActivityPage(
+                            visible: activitySelected,
                             attentionGroups: attentionGroupsProvider,
                             manualChannels: manualInboxChannelsProvider,
                             showClose: false,
-                            segmentControl: segmentControl(),
+                            stickyDates: tabletSplit,
+                            segmentControl: segmentControl(
+                              divider: !tabletSplit,
+                            ),
                             showSegments: showSummary.value,
                             typeFilter: activityType,
                             senderFilter: activitySender,
                             sortOrder: activitySort,
-                            leading: communityMenuButton(),
+                            leading: communityMenuButton(
+                              null,
+                              expressiveAndroid &&
+                                      context.theme.brightness ==
+                                          Brightness.light
+                                  ? context.colors.surface
+                                  : null,
+                            ),
                             actions: [
                               inboxOptions(
                                 activitySelected,
@@ -942,9 +931,12 @@ class HomePage extends HookConsumerWidget {
               detailBottomClearance: phoneNavigation
                   ? conversationClearance
                   : 0,
-              child: SearchPage(
-                embedded: true,
-                tabReselection: reselections[MobileTab.search],
+              child: MediaQueryOverride(
+                transform: overviewListMedia,
+                child: SearchPage(
+                  embedded: true,
+                  tabReselection: reselections[MobileTab.search],
+                ),
               ),
             ),
           )
@@ -955,29 +947,20 @@ class HomePage extends HookConsumerWidget {
     Widget navigationBar(Axis axis) => MessagesNavigationBar(
       axis: axis,
       stretch: axis == Axis.horizontal,
+      fillComposerWidth: expressiveToolbar && phoneNavigation,
       selectedTab: currentTab,
       activityUnread: hasUnreadInbox,
       activityDestination: activitySegment.value,
       showSearch: searchTab || searchSelected,
       selectTab: trySelectTab,
     );
-    // Center the tabs and New as a group, including any visible extensions.
-    Widget tabBarWithNew() => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
-      child: LayoutBuilder(
-        builder: (_, constraints) => _BottomTabRow(
-          tabs: navigationBar(Axis.horizontal),
-          extensions: ExtensionDestinationStrip(
-            destinations: extensionDestinations
-                .take(_barExtensionRoom(constraints.maxWidth))
-                .toList(),
-            size: mobileTabBarHeight,
-            floating: true,
-            canOpen: mayCover,
-          ),
-          newButton: newMessageButton,
-        ),
-      ),
+    Widget tabBarWithNew() => _bottomTabBar(
+      tabletSplit: tabletSplit,
+      compactAndroid: expressiveToolbar && phoneNavigation,
+      navigationBar: navigationBar,
+      extensionDestinations: extensionDestinations,
+      mayCover: mayCover,
+      newMessageButton: newMessageButton,
     );
     final workspace = DuoWorkspaceScaffold(
       navigationBuilder: (context, placement) => _homeRail(
@@ -998,7 +981,7 @@ class HomePage extends HookConsumerWidget {
             ? Padding(
                 padding: EdgeInsets.only(bottom: barBottom),
                 child: SizedBox(
-                  height: mobileTabBarHeight,
+                  height: floatingRowHeight,
                   // The bar stays with a chat and its threads, and steps aside
                   // for a sheet, viewer or other page opened over them.
                   child: ValueListenableBuilder(
@@ -1083,9 +1066,9 @@ class HomePage extends HookConsumerWidget {
                           ? voiceScope.cacheKey
                           : null,
                       wide: wide,
-                      hasRail: hasRail,
+                      hasRail: hasRail || androidRail,
                       phoneNavigation: phoneNavigation,
-                      activitySelected: activitySelected,
+                      listOwnsFooter: activitySelected || searchSelected,
                       activityChatShown: activityChatShown,
                       sidebarWidth: sidebarWidth,
                       barTop: barTop,
@@ -1127,6 +1110,11 @@ class HomePage extends HookConsumerWidget {
       enabled: wide,
       coverWithin: conversationPaneDetailCover,
       actionFor: (shortcut) => switch (shortcut) {
+        // Reselecting the tab itself clears the detail. A keyboard shortcut
+        // only asks the embedded field to take focus again.
+        AppShortcut.search when androidSplit && searchSelected => handles(
+          () => reselections[MobileTab.search]!.value++,
+        ),
         AppShortcut.search => handles(
           hasRail ? () => trySelectTab(MobileTab.search) : openSearch,
         ),
@@ -1155,6 +1143,9 @@ class HomePage extends HookConsumerWidget {
         AppShortcut.back
             when searchSelected && searchConversations.selectedId != null =>
           handles(searchConversations.maybePopConversation),
+        AppShortcut.back when backFromSearch => handles(
+          () => changeTab(beforeSearch.value),
+        ),
         AppShortcut.help => handles(
           covering(() => showKeyboardShortcutsHelp(context)),
         ),
@@ -1169,13 +1160,37 @@ class HomePage extends HookConsumerWidget {
       child: _InboxTouchGuard(
         child: DuoWorkspaceSplit(
           pane: emptySummary ? null : activePane,
+          androidSplit: androidSplit,
+          tablet: tabletSplit,
           strip: hasRail && wide ? strip : null,
           child: workspace,
         ),
       ),
     );
     return defaultTargetPlatform == TargetPlatform.android
-        ? MenuSnapshotBoundary(child: shortcuts)
+        ? MenuSnapshotBoundary(
+            child: _AndroidFoldWorkspace(
+              pane: activePane,
+              railWidth: railWidth,
+              chatOpen:
+                  messagesChatShown ||
+                  activityChatOpen ||
+                  (searchSelected && searchConversations.selectedId != null),
+              visible: communitySurfaceProgress.value == 0,
+              profile: profileButton,
+              tabs: navigationBar,
+              newButton: newMessageButton,
+              destinations: extensionDestinations,
+              mayCover: mayCover,
+              child: PopScope<Object?>(
+                canPop: !backFromSearch,
+                onPopInvokedWithResult: (didPop, _) {
+                  if (!didPop && backFromSearch) changeTab(beforeSearch.value);
+                },
+                child: shortcuts,
+              ),
+            ),
+          )
         : shortcuts;
   }
 }

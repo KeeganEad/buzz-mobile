@@ -103,6 +103,10 @@ class MessageMentionPill extends ConsumerWidget {
         ? chatCodeTint(chat.foreground, 0.18)
         : isSelf
         ? chat.outgoing
+        : neutral && InboxSelection.of(context)
+        ? context.theme.brightness == Brightness.dark
+              ? context.buzz.affordanceFloatingSelected
+              : InboxSelection.detailFill(context)
         : (context.colors.brightness == Brightness.dark
               ? Colors.white.withValues(alpha: 0.16)
               : Colors.black.withValues(alpha: 0.10));
