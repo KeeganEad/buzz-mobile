@@ -8,11 +8,11 @@ const _railControls = 1;
 
 /// How many extension destinations get a button in a tab bar [width] wide,
 /// beside New, while every tab keeps a full touch target.
-int _barExtensionRoom(double width) {
+int _barExtensionRoom(double width, double composeGap) {
   final spare =
       width -
-      mobileTabBarHeight -
-      Grid.xs -
+      floatingRowHeight -
+      composeGap -
       MessagesNavigationBar.minStretchedWidth;
   return math.max(0, (spare / (mobileTabBarHeight + Grid.xs)).floor());
 }

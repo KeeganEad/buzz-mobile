@@ -1,3 +1,9 @@
+import '../../shared/relay/thread_reference.dart' show isBroadcastReply;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
+import 'package:buzz/shared/theme/expressive.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
@@ -10,7 +16,7 @@ import 'package:duo_kit/duo_kit.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import 'bestie_transcription_status.dart';
 import '../../shared/widgets/duo_toolbar.dart';
-import 'composer_geometry.dart';
+import '../../shared/widgets/composer_geometry.dart';
 import 'message_author_visibility.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -102,12 +108,12 @@ import 'typing_motion_preview.dart';
 import 'huddle_agents_provider.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
-import 'unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
 import 'date_formatters.dart';
 import 'day_divider.dart';
-import 'dm_channel_labels.dart';
+import 'conversation_header.dart';
 import 'ephemeral_channel_display.dart';
 import '../../shared/emoji/emoji_picker.dart';
 import 'ime_metrics_settle_observer.dart';
@@ -147,6 +153,7 @@ import 'edit_authority.dart';
 
 part 'channel_detail_page/message_list.dart';
 part 'channel_detail_page/message_list_layout.dart';
+part 'channel_detail_page/reading_dwell.dart';
 part 'channel_detail_page/initial_thread_route.dart';
 part 'channel_detail_page/jump_to_oldest_unread_button.dart';
 part 'channel_detail_page/row_cache.dart';
@@ -188,7 +195,8 @@ double _conversationHeaderHeight(
 }) => frostedAppBarHeight(
   context,
   titleContentHeight: titleContentHeight,
-  bottomHeight: conversationNavigationBottomPadding(context),
+  bottomHeight: _channelHeaderBottom(context),
+  stackedFoldTitle: ConversationRailBackScope.enabledOf(context),
   alignWithStatusRegion: true,
 );
 
@@ -569,7 +577,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         !messagesNotifier.hasLoadedMessages &&
         !timeline.isShowingPreview;
     final appBarTitleContentHeight =
-        defaultTargetPlatform == TargetPlatform.android
+        usesPhoneConversationHeader(context) ||
+            ConversationRailBackScope.enabledOf(context)
+        ? phoneChatHeaderHeight
+        : defaultTargetPlatform == TargetPlatform.android
         ? max(
             48.0,
             _scaledTextHeight(context, context.textTheme.titleSmall!) + 8,
@@ -630,6 +641,45 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isAppInUse(useAppLifecycleState()) &&
         (ModalRoute.of(context)?.isCurrent ?? true) &&
         ConversationPaneScope.isActiveOf(context);
+    // The directory timestamp can precede the messages. Key the relay
+    // effect on the actual timeline anchor, including when a reply is last.
+    String? openAnchor() {
+      if (!BuzzV1ActivitySwitch.enabled || openReadTimestamp == null) {
+        return null;
+      }
+      if (resolvedChannel.isForum) {
+        return ref.watch(
+          forumPostsProvider(channel.id).select((state) {
+            final posts = state.value?.posts;
+            if (posts == null) return null;
+            return latestReadAnchor(
+              posts,
+              openReadTimestamp,
+              time: (post) => post.createdAt,
+              eligible: (post) => post.kind == EventKind.forumPost,
+            )?.eventId;
+          }),
+        );
+      }
+      return latestReadAnchor<NostrEvent>(
+        relayMessagesState.value ?? const <NostrEvent>[],
+        openReadTimestamp,
+        time: (e) => e.createdAt,
+        eligible: (e) =>
+            EventKind.channelMessageEventKinds.contains(e.kind) &&
+            (e.threadReference.parentId == null || isBroadcastReply(e.tags)),
+      )?.id;
+    }
+
+    final anchor = openAnchor();
+    useEffect(() {
+      if (!readStateReady || !openReadActive || anchor == null) return null;
+      return deferReadStateUpdate(context, () {
+        ref.read(buzzV1ActivityProvider.notifier).recordAutomaticMarks([
+          ReadIntent.markThrough(channel.id, anchor),
+        ]);
+      });
+    }, [channel.id, readStateReady, openReadActive, anchor]);
     useEffect(() {
       if (!readStateReady || !openReadActive || openReadTimestamp == null) {
         return null;
@@ -637,22 +687,18 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return deferReadStateUpdate(context, () {
         ref
             .read(readStateProvider.notifier)
-            .markContextRead(channel.id, openReadTimestamp);
+            .markContextRead(channel.id, openReadTimestamp, fromOpen: true);
         ref
             .read(channelsProvider.notifier)
             .clearObservedUnreadCoveredByRead(channel.id, openReadTimestamp);
       });
     }, [channel.id, readStateReady, openReadActive, openReadTimestamp]);
 
-    final headerMembers = ref.watch(
-      latestChannelMembersProvider(resolvedChannel.id),
-    );
-    final dmHeader = _watchDmHeader(
+    final dmHeader = useConversationHeader(
       ref,
       resolvedChannel,
       currentPubkey,
-      agentPubkeys,
-      soloMembers: headerMembers,
+      agentPubkeys: agentPubkeys,
       personalChat: personalChat,
     );
     // Picker changes rebuild the conversation while its modal route is open.
@@ -768,6 +814,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       context,
       ref,
       resolvedChannel: resolvedChannel,
+      isChat: personalChat || resolvedChannel.isDm || resolvedChannel.isSolo,
       stableStreamChrome: stableStreamChrome,
       messageActionBackdropActive: messageActionBackdropActive,
       dmHeader: dmHeader,
@@ -821,6 +868,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     );
 
     return FrostedScaffold(
+      conversationSheet: true,
       yieldHeaderToLandscapeKeyboard: showsComposer || resolvedChannel.isForum,
       extendHeaderUnderRail: true,
       foreground: stickyDateOverlay,

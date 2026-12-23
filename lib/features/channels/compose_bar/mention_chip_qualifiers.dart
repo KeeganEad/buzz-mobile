@@ -404,13 +404,9 @@ class _ChipNaming {
   ];
 }
 
-/// Display labels for chips whose name another candidate shares, by
-/// lowercase key: the picked name with the chooser's short key suffix
-/// (`Sam · a1b2`), from the same identity-name policy. [context] is the
-/// comparison context from [_chipNamingContext], which names the chips as
-/// the channel's members and the chips together would, so a single picked
-/// namesake is qualified, and so is a person picked from the directory who
-/// shares a member's name. The key never enters the text.
+/// Chip labels that differ from the draft text, including full names and
+/// namesake suffixes. Use the chooser's identity policy without changing
+/// the bound recipient or inserting presentation text into the draft.
 Map<String, String> _namedChipQualifiers(
   IdentityNameSources sources,
   List<MentionCandidate> context,
@@ -418,11 +414,13 @@ Map<String, String> _namedChipQualifiers(
 ) {
   mentionQualifierNamingPasses++;
   final names = mentionPickerNames(sources, context);
-  return {
-    for (final chip in chips)
-      if (names.resolve(chip.pubkey)?.qualifier case final suffix?)
-        chip.pubkey.toLowerCase(): '${chip.label} · $suffix',
-  };
+  final labels = <String, String>{};
+  for (final chip in chips) {
+    final key = chip.pubkey.toLowerCase();
+    final label = names.resolve(key)?.name;
+    if (label != null && label != chip.label) labels[key] = label;
+  }
+  return labels;
 }
 
 /// The chip labels for [chips] among [members], as the composer computes

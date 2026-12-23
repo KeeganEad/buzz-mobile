@@ -8,7 +8,7 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
-import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';

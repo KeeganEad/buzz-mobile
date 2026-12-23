@@ -1,6 +1,10 @@
+import '../../shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
 import '../../shared/widgets/buzz_switch.dart';
 import '../../shared/extensions/extension_registry.dart';
 import '../../shared/extensions/extension_visibility.dart';
+import '../../shared/settings/name_preference.dart';
+import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/settings/follow_up_behavior.dart';
 import '../../shared/widgets/buzz_setting_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -46,6 +50,7 @@ import '../../shared/widgets/bottom_up_page_route.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/immediate_page_route.dart';
 
+part 'settings_page/chat_settings.dart';
 part 'settings_page/profile_section.dart';
 part 'settings_page/status_section.dart';
 part 'settings_page/connection_section.dart';
@@ -150,7 +155,7 @@ class SettingsPage extends HookConsumerWidget {
           BuzzIcons.bell,
           _NotificationsSection(onSaveFailed: showNotificationError),
         ),
-      ('Chats', BuzzIcons.messageCircle, const _FollowUpSetting()),
+      ('Chats', BuzzIcons.messageCircle, const _ChatSettings()),
       if (hasKey || HostedEnvironment.enabled)
         (
           'Identity',
@@ -185,7 +190,7 @@ class SettingsPage extends HookConsumerWidget {
     final sections = groups.expand((group) => group);
     Widget detail(String name, Widget section) => Builder(
       builder: (detailContext) => FrostedScaffold(
-        useUtilitySurfaceTheme: true,
+        useUtilitySurfaceTheme: !expressiveToolbar,
         appBar: FrostedAppBar(
           nativeTitle: name,
           title: Text(name),
@@ -241,7 +246,9 @@ class SettingsPage extends HookConsumerWidget {
 
     // Keep feedback local even while Home is mounted during the transition.
     return Theme(
-      data: utilitySurfaceThemeData(Theme.of(context)),
+      data: expressiveToolbar
+          ? Theme.of(context)
+          : utilitySurfaceThemeData(Theme.of(context)),
       child: ScaffoldMessenger(
         child: AdaptiveConversationDestination(
           preferredListWidth: avatarFirst ? 375 : null,
@@ -254,7 +261,7 @@ class SettingsPage extends HookConsumerWidget {
           child: ScaffoldMessenger(
             key: listMessenger,
             child: FrostedScaffold(
-              useUtilitySurfaceTheme: true,
+              useUtilitySurfaceTheme: !expressiveToolbar,
               appBar: FrostedAppBar(
                 useNativeNavigation: !portrait,
                 alignWithStatusRegion: portrait,
@@ -308,19 +315,22 @@ class SettingsPage extends HookConsumerWidget {
                       verticalPadding: Grid.twelve,
                       children: [
                         for (final (name, icon, page) in group)
-                          AppListRow(
-                            icon: icon,
-                            title: name,
-                            trailing: const _RowChevron(),
-                            onTap: () {
-                              controller.open(
-                                name,
-                                (_) => page is ThemePickerPage
-                                    ? page
-                                    : detail(name, page),
-                                animate: !wide,
-                              );
-                            },
+                          Semantics(
+                            button: true,
+                            child: AppListRow(
+                              icon: icon,
+                              title: name,
+                              trailing: const _RowChevron(),
+                              onTap: () {
+                                controller.open(
+                                  name,
+                                  (_) => page is ThemePickerPage
+                                      ? page
+                                      : detail(name, page),
+                                  animate: !wide,
+                                );
+                              },
+                            ),
                           ),
                       ],
                     ),
@@ -417,33 +427,6 @@ class _RowChevron extends StatelessWidget {
       BuzzIcons.chevronRight,
       size: 18,
       color: context.colors.onSurfaceVariant,
-    );
-  }
-}
-
-class _FollowUpSetting extends ConsumerWidget {
-  const _FollowUpSetting();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final queued = ref.watch(followUpBehavior);
-    return AppListCard(
-      verticalPadding: Grid.twelve,
-      children: [
-        BuzzSettingMenu<bool>(
-          controlKey: const ValueKey('follow-up-behavior'),
-          grouped: true,
-          enabled: true,
-          label: 'Follow-up behavior',
-          value: queued,
-          valueLabel: queued ? 'Queue' : 'Send immediately',
-          options: const [
-            BuzzSettingMenuOption(label: 'Send immediately', value: false),
-            BuzzSettingMenuOption(label: 'Queue', value: true),
-          ],
-          onSelected: ref.read(followUpBehavior.notifier).setQueued,
-        ),
-      ],
     );
   }
 }

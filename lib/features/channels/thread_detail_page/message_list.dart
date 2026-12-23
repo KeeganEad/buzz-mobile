@@ -2,7 +2,8 @@ part of '../thread_detail_page.dart';
 
 class _ThreadMessageList extends HookWidget {
   final bool inlineHead;
-  final ValueChanged<DetailsExpansion> onExpansion;
+  final ObjectRef<DetailsExpansion?> expanding;
+  final bool Function() threadTailIsVisible;
   final VoidCallback detachFromTail;
   final ScrollPhysics tailPhysics;
   final DateHeaderScrollActivity dateScrollActivity;
@@ -41,7 +42,8 @@ class _ThreadMessageList extends HookWidget {
 
   const _ThreadMessageList({
     required this.inlineHead,
-    required this.onExpansion,
+    required this.expanding,
+    required this.threadTailIsVisible,
     required this.detachFromTail,
     required this.tailPhysics,
     required this.dateScrollActivity,
@@ -593,7 +595,12 @@ class _ThreadMessageList extends HookWidget {
       onNotification: dateScrollActivity.onNotification,
       child: NotificationListener<DetailsExpansion>(
         onNotification: (event) {
-          onExpansion(event);
+          expanding.value = event;
+          event.onSettled = () {
+            if (!context.mounted || expanding.value != event) return;
+            expanding.value = null;
+            if (!threadTailIsVisible()) detachFromTail();
+          };
           return true;
         },
         child: Listener(

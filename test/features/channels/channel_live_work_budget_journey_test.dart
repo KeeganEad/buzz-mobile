@@ -1,4 +1,15 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:convert';
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
+
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/http/app_http_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
+import '../../shared/relay/buzz_v1/fake_buzz_v1_relay.dart';
+import '../../shared/relay/buzz_v1/memory_activity_storage.dart';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -8,12 +19,15 @@ import 'package:buzz/features/channels/message_content/linked_message_author.dar
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/conversation_header.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/text_outbox_rows.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/features/home/catch_up_page.dart';
+import 'package:buzz/shared/http/data_saver.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
@@ -23,8 +37,12 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -543,6 +561,7 @@ void main() {
     addTearDown(preview.close);
     var timelinePublishes = 0;
     var channelsPublishes = 0;
+    var memberChannelPublishes = 0;
     var composeBuilds = 0;
     var headerBuilds = 0;
     var messageListBuilds = 0;
@@ -557,9 +576,14 @@ void main() {
       channelsProvider,
       (_, _) => channelsPublishes++,
     );
+    final memberChannelsSub = container.listen(
+      memberChannelsProvider,
+      (_, _) => memberChannelPublishes++,
+    );
     addTearDown(() {
       timelineSub.close();
       channelsSub.close();
+      memberChannelsSub.close();
     });
 
     final previousRebuildHook = debugOnRebuildDirtyWidget;
@@ -860,11 +884,13 @@ void main() {
       final untouchedWidgetBefore = scenario.expectUntouchedRowReuse
           ? tester.widget(find.byKey(untouchedKey))
           : null;
+      final memberChannelsBefore = container.read(memberChannelsProvider);
 
       openerDeletionChanges = 0;
       previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
+      memberChannelPublishes = 0;
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
@@ -917,6 +943,17 @@ void main() {
           reason: '${scenario.name}: channelsProvider publishes',
         );
       }
+      expect(
+        memberChannelPublishes,
+        0,
+        reason:
+            '${scenario.name}: live bursts do not change channel membership',
+      );
+      expect(
+        identical(container.read(memberChannelsProvider), memberChannelsBefore),
+        isTrue,
+        reason: '${scenario.name}: memberChannelsProvider keeps map identity',
+      );
       expect(
         composeBuilds,
         lessThanOrEqualTo(scenario.maxComposeBuilds),
@@ -1030,9 +1067,19 @@ void main() {
     // at tap time and opens the thread; live replies then fold directly into
     // the open thread with zero additional relay queries and one publication
     // per burst (zero for a replay).
+    var portraitSelections = 0;
+    final previousSelection = debugOnSelectHeaderPortraits;
+    addTearDown(() => debugOnSelectHeaderPortraits = previousSelection);
+    debugOnSelectHeaderPortraits = () {
+      portraitSelections++;
+      previousSelection?.call();
+    };
     await tester.tap(find.text('14 replies'));
     await tester.pumpAndSettle();
     expect(find.byType(ThreadDetailPage), findsOneWidget);
+
+    expect(portraitSelections, greaterThan(0));
+    portraitSelections = 0;
 
     final threadArgs = ThreadRepliesArgs(
       channelId: _channelId,
@@ -1067,6 +1114,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('open-thread-reply-5'), findsOneWidget);
+    expect(
+      portraitSelections,
+      0,
+      reason: 'live replies must reuse the roster selection',
+    );
     expect(
       liveReplyPublications,
       1,
@@ -1147,6 +1199,82 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('arrival while read-only'), findsOneWidget);
     expect(debugLatestOwnMessageChecks, ownMessageChecks);
+  });
+
+  testWidgets('a data saver answer rebuilds only the image previews that '
+      'choose a size from it', (tester) async {
+    var dataSaver = false;
+    const channel = MethodChannel('buzz/data_saver');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => dataSaver);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final url = 'https://relay.example/media/${'ab' * 32}.png';
+    // The preview subscribes while its download is pending; no decode needed.
+    final response = Completer<http.Response>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appLifecycleProvider.overrideWith(_Resumed.new),
+          mediaHttpClientProvider.overrideWithValue(
+            MockClient((_) => response.future),
+          ),
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(baseUrl: 'https://relay.example', nsec: null),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                MessageContent(
+                  content: '![photo]($url)',
+                  tags: [
+                    ['imeta', 'url $url', 'm image/png', 'dim 4000x3000'],
+                  ],
+                ),
+                const MessageContent(content: 'plain text row'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final notifier = ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold)),
+    ).read(dataSaverProvider.notifier);
+
+    final rebuilt = <Widget>[];
+    final previousRebuildHook = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildHook);
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      rebuilt.add(element.widget);
+      previousRebuildHook?.call(element, builtOnce);
+    };
+    int builds(String type) =>
+        rebuilt.where((w) => w.runtimeType.toString() == type).length;
+
+    await tester.runAsync(notifier.refresh);
+    await tester.pump();
+    expect(
+      builds('_MessageImagePreview'),
+      0,
+      reason: 'an unchanged answer rebuilds nothing',
+    );
+
+    dataSaver = true;
+    await tester.runAsync(notifier.refresh);
+    await tester.pump();
+    expect(builds('_MessageImagePreview'), 1);
+    expect(
+      rebuilt.whereType<MessageContent>(),
+      isEmpty,
+      reason: 'a changed answer rebuilds the image preview, not its rows',
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    response.complete(http.Response('', 404));
   });
 
   testWidgets('long scroll reuses LRU-cached rows past 400 and huddle end '
@@ -1310,6 +1438,58 @@ void main() {
       matching: find.byType(Scrollable),
     );
     final position = tester.state<ScrollableState>(viewport.first).position;
+
+    // In Android chat the footer follows scroll depth. Count builds while
+    // the gradient both grows and shrinks, before the Latest button appears.
+    final footer = find.byKey(const ValueKey('composer-footer-gradient'));
+    final restingHeight = tester.getSize(footer).height;
+    final fade = find.descendant(
+      of: footer,
+      matching: find.byType(CustomPaint),
+    );
+    final layer = tester.getSize(fade);
+    final previousHook = debugOnRebuildDirtyWidget;
+    var composerBuilds = 0;
+    final previousPaint = debugOnProfilePaint;
+    final surface = tester.renderObject(
+      find.byKey(const ValueKey('composer-surface')),
+    );
+    final title = tester.renderObject(
+      find.byKey(const ValueKey('channel-header-name')),
+    );
+    final painted = <RenderObject>{};
+    debugOnProfilePaint = (object) {
+      if (object == surface || object == title) painted.add(object);
+      previousPaint?.call(object);
+    };
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is ComposeBar) composerBuilds++;
+      previousHook?.call(element, builtOnce);
+    };
+    try {
+      for (final depth in [24.0, 48.0, 24.0, 0.0]) {
+        position.jumpTo(depth);
+        await tester.pump();
+        expect(tester.getSize(footer).height, restingHeight);
+        expect(tester.getSize(fade), layer);
+        expect(
+          tester.renderObject(fade),
+          paints..rect(
+            rect: Rect.fromLTRB(
+              0,
+              layer.height - restingHeight - depth,
+              layer.width,
+              layer.height,
+            ),
+          ),
+        );
+      }
+      expect(composerBuilds, 0);
+      expect(painted, isEmpty);
+    } finally {
+      debugOnProfilePaint = previousPaint;
+      debugOnRebuildDirtyWidget = previousHook;
+    }
 
     Map<Key, Widget> mountedRows() => {
       for (final element in find.byWidgetPredicate((widget) {
@@ -1639,6 +1819,132 @@ void main() {
     },
   );
 
+  testWidgets('completed unread carryover does no work for a live burst', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final decode = debugRunBuzzV1Decode;
+    BuzzV1ActivitySwitch.debugEnabledOverride = true;
+    debugRunBuzzV1Decode = <T>(T Function() work) async => work();
+    addTearDown(() {
+      BuzzV1ActivitySwitch.debugEnabledOverride = null;
+      debugRunBuzzV1Decode = decode;
+    });
+    late FakeBuzzV1Relay activity;
+    late String nsec;
+    final flags = MemoryActivityFlagStorage();
+    final app = await AppJourney.start(
+      tester,
+      channels: {_channelId: 'general'},
+      beforeLaunch: (app) {
+        nsec = app.relay.keys.nsec;
+        activity = FakeBuzzV1Relay(pubkey: app.relay.pubkey)
+          ..put(channelRow(_channelId, at: 1));
+      },
+      overrides: [
+        communityListProvider.overrideWith(() => _ActivityMembership(nsec)),
+        buzzV1DiscoveryProvider.overrideWithValue(
+          (origin, {canSend}) async => (
+            activity: true,
+            carryState: false,
+            followSync: false,
+            signalAuthor: null,
+          ),
+        ),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
+        buzzV1ActivityStorageProvider.overrideWithValue(
+          (_) => MemoryActivityStorage(),
+        ),
+        buzzV1ActivityFlagsProvider.overrideWithValue((_) => flags),
+        hostedHttpClientFactoryProvider.overrideWithValue(
+          ({
+            HttpTraffic traffic = HttpTraffic.api,
+            bool Function()? canSend,
+            bool Function()? canPost,
+          }) => activity.client,
+        ),
+      ],
+    );
+    await app.openTab('Messages');
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp).first),
+    );
+    final reader = container.listen(buzzV1ActivityProvider, (_, _) {});
+    addTearDown(reader.close);
+    await app.settle();
+    expect(flags.flags?.carried, isTrue);
+    final requests = activity.requests.length;
+    final saves = flags.saves;
+    final sender = nostr.Keys.generate();
+    final posts = AgentPosts(app);
+    for (var i = 0; i < 10; i++) {
+      posts.by(sender, _channelId, 'update $i');
+    }
+    await app.settle();
+    expect(app.badges, {'general': 'Unread'});
+    expect(container.exists(buzzV1CarryChangesProvider), isFalse);
+    expect(activity.requests, hasLength(requests));
+    expect(flags.saves, saves);
+    await app.quit();
+  });
+
+  testWidgets('a retained update stays idle across an unrelated live burst', (
+    tester,
+  ) async {
+    final app = await AppJourney.start(
+      tester,
+      channels: {_channelId: 'general', _otherChannelId: 'launch'},
+      beforeLaunch: (_) => tester.view.physicalSize = const Size(1366, 1024),
+    );
+    const message = 'Review the plan';
+    app.teammatePosts(_channelId, message, mentionsMe: true);
+    await app.settle();
+    final updates = find.byType(CatchUpPage);
+    final preview = find.descendant(
+      of: updates,
+      matching: find.text(message, findRichText: true),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(updates),
+      listen: false,
+    );
+    expect(container.read(homeVisibleFeedProvider), hasLength(1));
+    await tester.tap(preview);
+    await app.settle();
+    expect(container.read(homeVisibleFeedProvider), isEmpty);
+    expect(preview, findsOneWidget);
+
+    // Count rebuilds on the page that owns the retained preview subscription.
+    var builds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is CatchUpPage) builds++;
+      previous?.call(element, builtOnce);
+    };
+    final burst = [
+      for (var i = 0; i < 10; i++)
+        app.teammatePosts(_otherChannelId, 'Launch step $i'),
+    ];
+    await app.settle();
+    final other = container
+        .read(channelsProvider)
+        .requireValue
+        .singleWhere((channel) => channel.id == _otherChannelId);
+    expect(
+      other.lastMessageAt,
+      DateTime.fromMillisecondsSinceEpoch(
+        burst.last.createdAt * 1000,
+        isUtc: true,
+      ),
+      reason: 'the directory must reflect the last arrival before measuring',
+    );
+    expect(builds, 0, reason: 'no deletion or change to the Updates feed');
+    expect(preview, findsOneWidget);
+    await app.quit();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('quiet agents: a live burst from a sender not known yet asks '
       'for its profile once, and the profile quiets the burst in one '
       'channel-state publish', (tester) async {
@@ -1753,5 +2059,14 @@ class _LinkChannels extends ChannelsNotifier {
       createdAt: DateTime(2025),
       memberCount: 1,
     ),
+  ];
+}
+
+class _ActivityMembership extends CommunityListNotifier {
+  _ActivityMembership(this.nsec);
+  final String nsec;
+  @override
+  Future<List<Community>> build() async => [
+    Community.create(name: 'Test', relayUrl: 'https://relay.test', nsec: nsec),
   ];
 }

@@ -11,6 +11,7 @@ import 'hosted_app_gate.dart';
 import 'onboarding_app_entry.dart';
 import 'organization_app_entry.dart';
 import 'shared/share/signed_out_share_notice.dart';
+import 'shared/http/data_saver.dart';
 import 'shared/hosted/organization_environment.dart';
 import 'shared/widgets/ios_navigation_metrics.dart';
 import 'shared/widgets/orphaned_keyboard_guard.dart';
@@ -54,6 +55,7 @@ import 'features/settings/settings_page.dart';
 import 'shared/auth/auth.dart';
 import 'shared/deeplink/pending_deep_link_provider.dart';
 import 'shared/emoji/emoji_burst.dart';
+import 'shared/push/verified_names_push_export.dart';
 import 'shared/relay/relay.dart';
 import 'shared/diagnostics/diagnostic_navigation_observer.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
@@ -449,6 +451,8 @@ class App extends HookConsumerWidget {
       // every route, including an open chat.
       ref.listen(observerRelayProvider, (_, _) {});
       ref.listen(appLifecycleProvider, (_, _) {});
+      // Answered before the timeline asks which image sizes to load.
+      ref.listen(dataSaverProvider, (_, _) {});
       ref.listen(userStatusCacheProvider, (_, _) {});
       // Presence heartbeats run only while something holds this provider.
       ref.listen(presenceProvider, (_, _) {});
@@ -458,6 +462,8 @@ class App extends HookConsumerWidget {
       ref.listen(inboxUnreadProvider, (_, _) {});
       // Preserve initial read seeding even while Solo is hidden.
       ref.listen(meUnreadChannelIdsProvider, (_, _) {});
+      // Lets the notification extension name a sender by verified name.
+      ref.listen(verifiedNamesPushExportProvider, (_, _) {});
     }
 
     // Start listening for buzz:// links immediately (even pre-auth) so a
@@ -525,6 +531,8 @@ class App extends HookConsumerWidget {
                     ? const QuickSendHost()
                     : null,
                 settingsPageBuilder: _buildSettingsPage,
+                presenceSettingsPageBuilder: (_) =>
+                    const _SettingsPageContent(openPresence: true),
                 communityInvitePageBuilder: (_) => const CommunityInvitePage(),
               ),
             ),
@@ -622,12 +630,13 @@ class App extends HookConsumerWidget {
 Widget _buildSettingsPage(BuildContext context) => const _SettingsPageContent();
 
 class _SettingsPageContent extends ConsumerWidget {
-  const _SettingsPageContent();
+  const _SettingsPageContent({this.openPresence = false});
+  final bool openPresence;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SettingsPage(
-      profileHeader: const SettingsProfileHeader(),
+      profileHeader: SettingsProfileHeader(openPresence: openPresence),
       profileEditPageBuilder: (_) =>
           const ProfileEditPage(startInPhotoEditor: true),
       onSetStatus: (context) => showSetStatusSheet(

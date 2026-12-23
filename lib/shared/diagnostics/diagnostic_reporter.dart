@@ -19,6 +19,9 @@ abstract interface class DiagnosticReporter {
   /// Counts one networking event, with how long it took when known.
   void countNetworkEvent(NetworkEvent event);
 
+  /// Counts what one push wake ended as, with how long it took.
+  void countPushWake(PushWakeCount wake);
+
   /// Adds one entry to the trail attached to later reports.
   void leaveBreadcrumb(DiagnosticBreadcrumb breadcrumb);
 
@@ -159,6 +162,70 @@ class NetworkEvent {
   final Duration? duration;
 }
 
+/// What a push wake ended as.
+enum PushWakeOutcome {
+  /// A notification with the message's own text.
+  shown,
+
+  /// A notification with fixed text, for a [PushWakeReason].
+  generic,
+}
+
+/// Why a push wake showed fixed text instead of a message.
+enum PushWakeReason {
+  /// The system's time limit ended the wake before a message was ready.
+  expired,
+
+  /// No community could be asked: none configured, or its key unreadable.
+  notQueried,
+
+  /// At least one relay gave no usable answer, and nothing was found
+  /// elsewhere.
+  relayFailed,
+
+  /// Every relay answered, with nothing not already shown.
+  nothingNew,
+
+  /// A message was picked but could not be shown.
+  unshowable,
+
+  /// The sign-in or age setting no longer allowed showing it.
+  restricted,
+}
+
+/// How a relay's answer failed, for [PushWakeReason.relayFailed].
+enum PushWakeFailure {
+  timeout,
+
+  /// The relay refused the request's sign-in.
+  authRefused,
+  other,
+}
+
+/// How long before the app counted it a push wake happened. The count is
+/// stamped when the app sends it, so this says how far that is from the wake.
+enum PushWakeAge { underAnHour, underADay, older }
+
+/// One counted push wake. Holds no community, relay, message or person.
+class PushWakeCount {
+  const PushWakeCount({
+    required this.outcome,
+    this.reason,
+    this.failure,
+    required this.age,
+    required this.duration,
+  }) : assert((outcome == PushWakeOutcome.generic) == (reason != null)),
+       assert(failure == null || reason == PushWakeReason.relayFailed);
+
+  final PushWakeOutcome outcome;
+  final PushWakeReason? reason;
+  final PushWakeFailure? failure;
+  final PushWakeAge age;
+
+  /// From the push arriving to the notification being handed to the system.
+  final Duration duration;
+}
+
 /// A screen the person can be on, from a fixed list the app writes. Only
 /// these names ever leave the device for navigation, never a channel or
 /// community name, an ID, or anything else a route could carry.
@@ -232,6 +299,9 @@ class NoopDiagnosticReporter implements DiagnosticReporter {
   void countNetworkEvent(NetworkEvent event) {}
 
   @override
+  void countPushWake(PushWakeCount wake) {}
+
+  @override
   void leaveBreadcrumb(DiagnosticBreadcrumb breadcrumb) {}
 
   @override
@@ -283,6 +353,10 @@ class SignerDiagnosticReporter implements DiagnosticReporter {
   void countNetworkEvent(NetworkEvent event) {
     if (_current) reporter.countNetworkEvent(event);
   }
+
+  /// A wake belongs to the phone, not to the signed work.
+  @override
+  void countPushWake(PushWakeCount wake) => reporter.countPushWake(wake);
 
   @override
   void leaveBreadcrumb(DiagnosticBreadcrumb breadcrumb) {

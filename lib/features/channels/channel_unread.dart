@@ -1,7 +1,7 @@
 import '../../shared/read_state/read_state_provider.dart';
 import 'channel.dart';
 import 'channels_provider.dart';
-import 'unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 
 /// Shared channel highlights, including reply and individual-message read marks.
 /// Every unread event highlights the channel, as Solo chats need.
@@ -56,9 +56,8 @@ _computeHighlights({
   if (!readState.isReady) return highlights;
 
   final forcedChannelIds = readState.locallyForcedChannelIds;
-  final latestObservedByChannel = channelsNotifier.latestObservedByChannel;
-  final observedEventsByChannel =
-      channelsNotifier.observedUnreadEventsByChannel;
+  final latestObservedByChannel = channelsNotifier.latestForDisplay;
+  final observedEventsByChannel = channelsNotifier.unreadForDisplayAndMarkRead;
   // Lists rebuild far more often than unread evidence changes, and a backlog
   // can hold a thousand events per channel: reuse each channel's outcome
   // until its events or the read state change.
@@ -202,4 +201,29 @@ class _HighlightMemo {
     }
     return separateAttention ? _separate : _combined;
   }
+}
+
+/// Evaluate a private recovery window without changing Home's highlight memo.
+({bool rowUnread, bool attention}) recoveredHighlights(
+  Channel channel,
+  ReadStateState readState,
+  Map<String, ObservedUnreadEvent>? events,
+) {
+  if (events == null || events.isEmpty || !readState.isReady) {
+    return (rowUnread: false, attention: false);
+  }
+  final flags = _channelHighlights(
+    channel: channel,
+    readState: readState,
+    forced: false,
+    latestObserved: events.values
+        .map((e) => e.createdAt)
+        .reduce((a, b) => a > b ? a : b),
+    observedEvents: events,
+    separateAttention: true,
+  );
+  return (
+    rowUnread: flags & _rowUnread != 0,
+    attention: flags & _attention != 0,
+  );
 }

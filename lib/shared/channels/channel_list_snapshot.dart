@@ -8,6 +8,10 @@ import '../relay/relay_provider.dart' show RelayConfig;
 import '../theme/community_theme_preference.dart';
 import '../theme/theme_provider.dart';
 
+import 'unread_files.dart';
+
+export 'unread_files.dart';
+
 const _keyPrefix = 'buzz.channel-list.v1';
 const _version = 1;
 
@@ -45,7 +49,40 @@ class ChannelListSnapshotToken {
 /// The data is a cache derived from relay events: unreadable, unsupported or
 /// oversized data is discarded rather than migrated.
 class ChannelListSnapshotStorage {
-  ChannelListSnapshotStorage(this._prefs);
+  ChannelListSnapshotStorage(this._prefs, {this.files});
+
+  final UnreadFiles? files;
+
+  Future<Map<String, dynamic>> readHighlights(
+    ChannelListSnapshotToken token,
+  ) async {
+    try {
+      final raw = await files?.read(token._key);
+      if (raw != null &&
+          raw.length <= maxHighlightLength &&
+          (_epochs[token._key] ?? 0) == token._epoch) {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        if (map.length <= maxHighlightChannels) return map;
+      }
+    } catch (_) {
+      // A missing or damaged cache leaves the channel list usable.
+    }
+    return const {};
+  }
+
+  Future<bool> writeHighlights(
+    ChannelListSnapshotToken token,
+    String raw,
+  ) async {
+    if (files == null ||
+        raw.length > maxHighlightLength ||
+        !_prefs.containsKey(token._key) ||
+        (_epochs[token._key] ?? 0) != token._epoch) {
+      return false;
+    }
+    await files!.write(token._key, raw);
+    return true;
+  }
 
   final SharedPreferences _prefs;
 
@@ -108,7 +145,7 @@ class ChannelListSnapshotStorage {
   /// Captures write permission for the scope before its fetch starts.
   ChannelListSnapshotToken capture(String pubkey, String relayUrl) {
     final key = ChannelListSnapshotStorage.key(pubkey, relayUrl);
-    return ChannelListSnapshotToken._(key, _epochs[key] ?? 0);
+    return ChannelListSnapshotToken._(key, _epochs.putIfAbsent(key, () => 0));
   }
 
   /// Replaces the scope's snapshot. Returns false when [token] was retired,
@@ -163,6 +200,13 @@ class ChannelListSnapshotStorage {
     // Start every deletion before yielding: later community additions must not
     // have a new writer retired by an older cleanup's delayed next iteration.
     await Future.wait([
+      ?files?.removeOrphans(retainedKeys).catchError((Object error) {
+        // This cache is disposable. Retry the scan on the next community
+        // change or launch, so sign-out can finish even on a file error.
+        debugPrint(
+          '[ChannelListSnapshotStorage] unread cleanup failed: $error',
+        );
+      }),
       for (final key in keys)
         if (key.startsWith('$_keyPrefix:') && !retainedKeys.contains(key))
           _removeKey(key).catchError((Object error) {
@@ -174,9 +218,15 @@ class ChannelListSnapshotStorage {
   Future<void> _removeKey(String key) async {
     _savedValues.remove(key);
     _epochs[key] = (_epochs[key] ?? 0) + 1;
-    if (!await _prefs.remove(key)) {
-      throw StateError('Channel list snapshot could not be removed.');
-    }
+    final removal = _prefs.remove(key);
+    await Future.wait<void>([
+      ?files?.remove(key),
+      removal.then<void>((removed) {
+        if (!removed) {
+          throw StateError('Channel list snapshot could not be removed.');
+        }
+      }),
+    ]);
   }
 }
 

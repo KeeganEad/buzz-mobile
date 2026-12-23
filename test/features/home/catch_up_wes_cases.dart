@@ -125,13 +125,30 @@ void _wesRegressionTests() {
     await _openHome(
       tester,
       inbox: buildInboxItems([
-        for (var i = 0; i < 12; i++)
+        for (var i = 0; i < 13; i++)
           feedMessage(
             'mention-$i',
             List.filled(i % 4 * 5 + 1, 'mention $i').join('\n'),
+            at: 120 - i,
           ),
       ]),
     );
+    // Swiping the first card promotes the next one out of the list.
+    final second = find.byKey(const ValueKey('mention-1'));
+    Finder control(String label) =>
+        find.descendant(of: second, matching: find.text(label));
+    await Scrollable.ensureVisible(
+      tester.element(control('See more')),
+      alignment: .8,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(control('See more'));
+    await tester.pumpAndSettle();
+    expect(control('Show less'), findsOneWidget);
+    await tester.drag(find.text('mention 0'), const Offset(-340, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('mention 0'), findsNothing);
+    expect(control('Show less'), findsOneWidget);
     await _scrollToCard(tester, 'Solo');
     await tester.pumpAndSettle();
     expect(
@@ -181,9 +198,20 @@ void _wesRegressionTests() {
     expect(
       find.descendant(
         of: card,
-        matching: find.byKey(const ValueKey('typing-avatar-cluster')),
+        matching: find.byKey(const ValueKey('inbox-dm-avatars')),
       ),
       findsOneWidget,
+    );
+    final cluster = find.byKey(const ValueKey('inbox-dm-avatars'));
+    final peers = find.descendant(
+      of: cluster,
+      matching: find.byType(AvatarImage),
+    );
+    expect(peers, findsNWidgets(2));
+    expect(tester.getSize(peers.first).width, 37);
+    expect(
+      tester.getBottomLeft(find.text('See all messages')).dy,
+      lessThan(tester.getTopLeft(find.text('Earlier note 2')).dy),
     );
     expect(find.text('2 other replies'), findsNothing);
     expect(find.text('Earlier note 0'), findsNothing);
@@ -288,10 +316,7 @@ void _wesRegressionTests() {
       expect(targets, contains('reply-14'));
       expect(targets, isNot(contains('reply-11')));
       expect(
-        find.descendant(
-          of: card,
-          matching: find.text('View full conversation'),
-        ),
+        find.descendant(of: card, matching: find.text('See all messages')),
         findsNothing,
       );
       final full = find.descendant(

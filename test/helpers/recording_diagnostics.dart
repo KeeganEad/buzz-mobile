@@ -8,6 +8,9 @@ class RecordingDiagnostics extends NoopDiagnosticReporter {
   /// The networking breadcrumbs left, in order.
   final breadcrumbs = <NetworkEvent>[];
   final errors = <(Type, DiagnosticOperation)>[];
+
+  /// The push wakes counted, in order.
+  final wakes = <PushWakeCount>[];
   String? _member;
 
   Iterable<NetworkEvent> get events => counts.map((count) => count.event);
@@ -39,6 +42,9 @@ class RecordingDiagnostics extends NoopDiagnosticReporter {
   @override
   void countNetworkEvent(NetworkEvent event) =>
       counts.add((event: event, member: _member));
+
+  @override
+  void countPushWake(PushWakeCount wake) => wakes.add(wake);
 
   @override
   void leaveBreadcrumb(DiagnosticBreadcrumb breadcrumb) {

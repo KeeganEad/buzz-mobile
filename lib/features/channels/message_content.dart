@@ -1,6 +1,7 @@
 import 'message_reply_drag_target.dart';
 
 import '../../shared/hosted/browser_auth.dart';
+import '../../shared/http/data_saver.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
@@ -45,6 +46,7 @@ import '../../shared/custom_emoji/custom_emoji_render.dart';
 import '../../shared/emoji/emoji_data_provider.dart';
 import '../../shared/emoji/emoji_only.dart';
 import 'channel_ids_by_name_provider.dart';
+import 'channel_link_navigation.dart';
 import 'local_send_bubble_surface.dart';
 import 'media_viewer_page.dart';
 import 'native_photo_zoom_preview.dart';
@@ -388,9 +390,13 @@ class MessageContent extends HookConsumerWidget {
         if (handler != null) {
           handler(channelId);
         } else {
-          ref
-              .read(pendingDeepLinkProvider.notifier)
-              .open(Uri(scheme: 'buzz', host: 'channel', path: channelId));
+          unawaited(
+            ref.read(conversationLinkOpenerProvider)(
+              context,
+              ref,
+              ChannelDeepLink(channelId: channelId),
+            ),
+          );
         }
       },
       const [],
@@ -904,18 +910,23 @@ class MessageContent extends HookConsumerWidget {
     }
 
     Future<void> openLink() async {
-      final uri = Uri.tryParse(url);
-      if (uri == null) return;
+      final parsed = Uri.tryParse(url);
+      if (parsed == null) return;
+      final uri = _navigationUri(ref, parsed);
 
       // Rendered channel URLs must use the same callback as `#channel`
       // references so detail-page callers can suppress self-navigation.
-      // Message and join links still need the top-level authenticated
-      // dispatcher.
       if (uri.scheme == 'buzz') {
         final deepLink = parseBuzzDeepLink(uri);
         if (deepLink case ChannelDeepLink(:final channelId)) {
           resolvedChannelTap(channelId);
-        } else if (deepLink is MessageDeepLink || deepLink is InviteDeepLink) {
+        } else if (deepLink is MessageDeepLink) {
+          await ref.read(conversationLinkOpenerProvider)(
+            ref.context,
+            ref,
+            deepLink,
+          );
+        } else if (deepLink is InviteDeepLink) {
           ref.read(pendingDeepLinkProvider.notifier).open(uri);
         }
         return;
@@ -1090,6 +1101,7 @@ class _MessageImagePreview extends HookConsumerWidget {
                 variant: MediaVariant.covering(
                   previewDecodeWidth * MediaQuery.devicePixelRatioOf(context),
                   imeta?.aspectRatio,
+                  dataSaver: ref.watch(dataSaverProvider) ?? false,
                 ),
                 fit: layout.fit,
                 semanticLabel: semanticLabel,

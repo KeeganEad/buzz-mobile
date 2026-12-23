@@ -1,5 +1,150 @@
 part of 'relay_session.dart';
 
+extension RelayHistoryReads on RelaySessionNotifier {
+  /// Retry a transient CLOSED once within the original history budget.
+  /// A sibling read may have activated the gate while we backed off.
+  Future<List<NostrEvent>> fetchHistoryWithRetry(
+    NostrFilter filter, {
+    required bool Function() isCurrent,
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final context = _contextGeneration;
+    final elapsed = Stopwatch()..start();
+    try {
+      return await fetchHistory(filter, timeout: timeout);
+    } on RelayClosedException catch (error) {
+      if (classifyRelayClosed(error.message) != RelayClosedClass.retryable) {
+        rethrow;
+      }
+      final connection = _connectionGeneration;
+      final delay = relayProviderRetry(0, error);
+      if (delay == null || elapsed.elapsed + delay >= timeout) rethrow;
+      await Future<void>.delayed(delay);
+      final remaining = timeout - elapsed.elapsed;
+      // Reconnect refreshes Activity. Never queue a retry for a new socket.
+      if (!_isActiveConnection(connection) ||
+          !_socketConnected ||
+          context != _contextGeneration ||
+          _rateLimitGate.isActive ||
+          remaining <= Duration.zero ||
+          !isCurrent()) {
+        rethrow;
+      }
+      return fetchHistory(filter, timeout: remaining);
+    }
+  }
+}
+
+extension _RelaySessionLiveSubscriptions on RelaySessionNotifier {
+  /// Records when each subscription that was live on the closing connection
+  /// stopped being live, so the next replay can resume from there.
+  ///
+  /// Liveness ends at the last frame received, not at the close: after a
+  /// device sleep the loss is only noticed on wake, and nothing arrived in
+  /// between.
+  void _markLiveSubscriptionsClosed() {
+    final now = _now();
+    final inbound = _lastInboundAt;
+    final end = inbound == null || inbound.isAfter(now) ? now : inbound;
+    final closedAt = end.millisecondsSinceEpoch ~/ 1000;
+    for (final subscription in _liveSubscriptions.values) {
+      if (!subscription.liveOnConnection) continue;
+      subscription.liveOnConnection = false;
+      subscription.liveUntil = closedAt;
+    }
+  }
+
+  Future<void Function()> _subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    void Function(RelaySubscriptionStatus status)? onStatusChanged,
+    bool resumeSince = true,
+  }) async {
+    final (:ready, :cancel) = subscribeLive(
+      filter,
+      onEvent,
+      onClosed: onClosed,
+      onStatusChanged: onStatusChanged,
+      resumeSince: resumeSince,
+    );
+    await ready;
+    return cancel;
+  }
+
+  String _nextSubId(String prefix) {
+    _subIdCounter++;
+    return '$prefix-$_subIdCounter';
+  }
+
+  void _sendLiveReq(String subId, _LiveSubscription subscription) {
+    if (subscription.reqGeneration == _connectionGeneration) {
+      subscription.ambiguousGeneration = _connectionGeneration;
+    }
+    subscription.reqGeneration = _connectionGeneration;
+    _sendReq(subId, subscription.replayFilter);
+  }
+
+  void _sendReq(String subId, NostrFilter filter) {
+    _socket?.send(['REQ', subId, ...filter.toReqFilters()]);
+  }
+
+  void _sendHeldHistory() {
+    for (final MapEntry(key: subId, value: sub)
+        in _historySubscriptions.entries) {
+      final filter = sub.heldFilter;
+      if (filter == null) continue;
+      sub.heldFilter = null;
+      _sendReq(subId, filter);
+    }
+  }
+
+  void _sendClose(String subId) {
+    _socket?.send(['CLOSE', subId]);
+  }
+
+  void _unsubscribe(String subId) {
+    final subscription = _liveSubscriptions[subId];
+    if (subscription == null) return;
+    _removeLiveSubscription(subId, subscription);
+    // Only a REQ sent on this authenticated socket has anything to close.
+    if (_socketConnected &&
+        subscription.reqGeneration == _connectionGeneration) {
+      _sendClose(subId);
+    }
+  }
+
+  void _removeLiveSubscription(String subId, _LiveSubscription subscription) {
+    if (_liveSubscriptions[subId] != subscription) return;
+    _liveSubscriptions.remove(subId);
+    _pendingClosedRetries.remove(subId);
+    subscription.closedRetryTimer?.cancel();
+    subscription.closedRetryTimer = null;
+    _recentDeliveryKeys.removeWhere((key) => key.startsWith('$subId:'));
+  }
+
+  void _resetClosedRetry(_LiveSubscription subscription) {
+    subscription.closedRetryAttempt = 0;
+    subscription.closedRetryTimer?.cancel();
+    subscription.closedRetryTimer = null;
+  }
+
+  void _cancelAllClosedRetries() {
+    _pendingClosedRetries.clear();
+    for (final subscription in _liveSubscriptions.values) {
+      subscription.closedRetryTimer?.cancel();
+      subscription.closedRetryTimer = null;
+    }
+  }
+
+  void _resetAllClosedRetries() {
+    _pendingClosedRetries.clear();
+    for (final subscription in _liveSubscriptions.values) {
+      _resetClosedRetry(subscription);
+    }
+  }
+}
+
 class _HistorySubscription {
   final List<NostrEvent> events = [];
   final Completer<List<NostrEvent>> completer;

@@ -13,6 +13,13 @@ extension ReadStateOverrides on ReadStateManager {
   Set<String> get failedClears =>
       Set.unmodifiable(_failedClears.intersection(activeChannelOverrides));
 
+  Object? get _standingError {
+    _failedClears.retainAll(activeChannelOverrides);
+    return _failedClears.isEmpty
+        ? null
+        : StateError('Channel mark read cannot be synchronized');
+  }
+
   /// The expiry clock: the local clock, never behind any time this
   /// installation already used, so a rollback cannot revive a mark.
   int get _expiryNow => _expiryWatermark = max(_expiryWatermark, _now());
@@ -68,12 +75,20 @@ extension ReadStateOverrides on ReadStateManager {
 
   /// Ends a live channel override without moving its frontier: reaching the
   /// bottom of a channel with nothing new to read. Returns false when the
-  /// clear failed and [syncError] says so. A [reading] clear refused only
+  /// clear failed and [syncFailed] says so. A [reading] clear refused only
   /// because the view is incomplete is retried after the next usable
   /// snapshot, if the register is still the one the reader saw.
-  bool clearChannelOverride(String channelId, {bool reading = false}) {
+  bool clearChannelOverride(
+    String channelId, {
+    bool reading = false,
+    bool automatic = false,
+  }) {
     if (_disposed) return false;
-    final cleared = _clearChannelOverride(channelId, reading: reading);
+    final cleared = _clearChannelOverride(
+      channelId,
+      reading: reading,
+      automatic: automatic,
+    );
     if (cleared != true) return cleared == null;
     _persistLocalState();
     _onChanged();
@@ -83,14 +98,47 @@ extension ReadStateOverrides on ReadStateManager {
 
   /// Ends a live channel override with a fresh clear stamp, even when no
   /// frontier moved. Returns null when no live override needs a clear, and
-  /// false, setting [syncError], when no stamp can be allocated or the
+  /// false, reporting [syncFailed], when no stamp can be allocated or the
   /// record cannot carry the clear.
-  bool? _clearChannelOverride(String channelId, {bool reading = false}) {
+  bool? _clearChannelOverride(
+    String channelId, {
+    bool reading = false,
+    bool automatic = false,
+  }) {
     // Resolve held-back groups first: one may be this channel's.
     final complete = _hasFullState;
     final register = _overrides[channelId];
     if (register == null || !_isLive(channelId, register)) return null;
-    if (reading && !complete) _refusedReadingClears[channelId] = register;
+    if (reading && !complete) {
+      final previous = _refusedReadingClears[channelId];
+      _refusedReadingClears[channelId] = register;
+      if (BuzzV1ActivitySwitch.enabled &&
+          _remoteEnabled &&
+          !_remoteUnsupported &&
+          _ownsJournal) {
+        // The override stays visible until a complete snapshot confirms it.
+        // Keep the register in memory even if the full save fails.
+        if (previous != register || _foldScheduled) {
+          unawaited(
+            _persistLocalState().catchError((Object error) {
+              if (_disposed ||
+                  !_ownsJournal ||
+                  _refusedReadingClears[channelId] != register) {
+                return;
+              }
+              _failedClears.add(channelId);
+              _onChanged();
+            }),
+          );
+        }
+        // Automatic reads need no user intervention. Keep sync status
+        // visible until the snapshot settles. Explicit taps also need feedback.
+        if (automatic) {
+          if (previous != register) _onChanged();
+          return false;
+        }
+      }
+    }
     // An incomplete view refuses the clear, visibly.
     final stamp = complete ? _allocateStamp(register) : null;
     if (stamp != null) {
@@ -165,7 +213,9 @@ extension ReadStateOverrides on ReadStateManager {
     if (isOverrideDeferred(register, now: _now())) {
       final held = (channelId: channelId, register: register, local: local);
       // A repeated delivery holds nothing new.
+      final wasCurrent = snapshotRead;
       if (!_deferredOverrides.contains(held)) _deferredOverrides.add(held);
+      if (wasCurrent) onSnapshotChanged?.call();
       return;
     }
     final current = _overrides[channelId];
@@ -186,6 +236,7 @@ extension ReadStateOverrides on ReadStateManager {
       _mergeRegister(held.channelId, held.register, local: held.local);
     }
     if (_deferredOverrides.length == waiting.length) return false;
+    if (snapshotRead) onSnapshotChanged?.call();
     _persistLocalState();
     _onChanged();
     _schedulePublish();

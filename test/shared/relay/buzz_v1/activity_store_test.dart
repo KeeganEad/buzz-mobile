@@ -427,6 +427,31 @@ void main() {
     },
   );
 
+  test('a late rate limit still protects the next read after refusal', () {
+    fakeAsync((a) {
+      final pending = Completer<ActivityPage>();
+      var calls = 0;
+      final store = open(
+        read: ({since, before}) {
+          if (++calls == 1) return pending.future;
+          return client().activity();
+        },
+      );
+      store.sync();
+      a.flushMicrotasks();
+      store.requestFailed(const BuzzV1Exception(403));
+      pending.completeError(
+        const BuzzV1Exception(429, retryAfter: Duration(seconds: 30)),
+      );
+      a.flushMicrotasks();
+      store.sync();
+      a.elapse(const Duration(seconds: 29));
+      expect(calls, 1);
+      a.elapse(const Duration(seconds: 1));
+      expect(calls, 2);
+    });
+  });
+
   test('429 waits out Retry-After when it is longer than the backoff', () {
     fakeAsync((async) {
       relay

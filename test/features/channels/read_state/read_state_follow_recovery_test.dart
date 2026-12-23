@@ -37,7 +37,11 @@ void main() {
     clock = 1800000000;
   });
 
-  Future<ReadStateManager> device({SignedEventRelay? signer}) async {
+  Future<ReadStateManager> device({
+    SignedEventRelay? signer,
+    void Function()? onChanged,
+    void Function()? onSavedFollowsChanged,
+  }) async {
     final manager = ReadStateManager(
       pubkey: keys.public,
       relayUrl: 'https://phone.example',
@@ -47,7 +51,8 @@ void main() {
       signedEventRelay:
           signer ?? SignedEventRelay(session: relay, nsec: keys.nsec),
       remoteEnabled: true,
-      onChanged: () {},
+      onChanged: onChanged ?? () {},
+      onSavedFollowsChanged: onSavedFollowsChanged,
       now: () => clock,
     );
     addTearDown(() => manager.dispose(flushPending: false));
@@ -100,13 +105,15 @@ void main() {
     await restore(clean);
     final restored = await device();
     await restored.flush();
-    expect(restored.threadFollows[keyK], (follow: false, at: clock));
-    expect(relayHead().choices[keyK], (follow: false, at: clock));
+    // One past the follow it replaced, not the earlier clock.
+    final unfollowed = (follow: false, at: clock + 3601);
+    expect(restored.threadFollows[keyK], unfollowed);
+    expect(relayHead().choices[keyK], unfollowed);
 
     // A fresh reader agrees.
     await prefs.clear();
     final fresh = await device();
-    expect(fresh.threadFollows[keyK], (follow: false, at: clock));
+    expect(fresh.threadFollows[keyK], unfollowed);
   });
 
   test('W2: a same-second unfollow survives the earlier follow\'s late echo '
@@ -130,8 +137,8 @@ void main() {
     final q = relay.follows().single;
     expect(q.createdAt, greaterThan(p.createdAt));
     relay.deliver(p); // A stale echo after the successor was accepted.
-    expect(phone.threadFollows[keyK], (follow: false, at: clock));
-    expect(relayHead().choices[keyK], (follow: false, at: clock));
+    expect(phone.threadFollows[keyK], (follow: false, at: clock + 1));
+    expect(relayHead().choices[keyK], (follow: false, at: clock + 1));
     await phone.flush();
     expect(relay.follows().single.id, q.id);
 
@@ -302,7 +309,7 @@ void main() {
     await restore(early);
     final restored = await device();
     await restored.flush();
-    expect(restored.threadFollows[keyK], (follow: false, at: clock));
+    expect(restored.threadFollows[keyK], (follow: false, at: 1800000001));
     expect(relay.follows(), hasLength(1));
     expect(relayHead().choices[keyK]!.follow, isFalse);
     restored.dispose(flushPending: false);
@@ -448,6 +455,93 @@ void main() {
     relay.ready();
     await pumpEventQueue();
     expect(await phone.setThreadFollow(channel, 'a' * 64, true), isTrue);
+  });
+
+  test('only journaled follows enter savedThreadFollows, two failed saves '
+      'revert to the last confirmed choice, and save completion does not '
+      'notify screens again', () async {
+    late final ReadStateManager phone;
+    var watching = false;
+    final shown = <bool?>[];
+    var savedSignals = 0;
+    final keyC = threadFollowKey(channel, 'c' * 64);
+    final keyD = threadFollowKey(channel, 'd' * 64);
+    final seenC = <bool?>[];
+    phone = await device(
+      onChanged: () {
+        if (!watching) return;
+        shown.add(phone.threadFollows[keyK]?.follow);
+      },
+      onSavedFollowsChanged: () {
+        if (!watching) return;
+        savedSignals++;
+        seenC.add(phone.savedThreadFollows.own[keyC]?.follow);
+      },
+    );
+    watching = true;
+
+    // Two overlapping failed saves on the same thread must not restore the
+    // first failed tap or expose either in savedThreadFollows.
+    store.failJournal = true;
+    final first = phone.setThreadFollow(channel, 'a' * 64, true);
+    final second = phone.setThreadFollow(channel, 'a' * 64, false);
+    expect(phone.savedThreadFollows.own, isEmpty);
+    expect(await Future.wait([first, second]), [false, false]);
+    expect(phone.threadFollows[keyK], isNull);
+    expect(phone.savedThreadFollows.own, isEmpty);
+    expect(savedSignals, 0);
+
+    // A successful save signals savedFollows once without a second onChanged.
+    store.failJournal = false;
+    shown.clear();
+    expect(await phone.setThreadFollow(channel, 'a' * 64, true), isTrue);
+    expect(shown, [true]);
+    expect(savedSignals, 1);
+    expect(phone.savedThreadFollows.own[keyK]?.follow, isTrue);
+
+    // A failed import never enters savedThreadFollows; a successful one does
+    // without a duplicate screen notification; an empty import notifies none.
+    final other = threadFollowKey(channel, 'b' * 64);
+    shown.clear();
+    savedSignals = 0;
+    store.failJournal = true;
+    expect(await phone.importLegacyFollows({other: true}), isEmpty);
+    expect(phone.savedThreadFollows.own.containsKey(other), isFalse);
+    expect(savedSignals, 0);
+    store.failJournal = false;
+    shown.clear();
+    expect(await phone.importLegacyFollows({other: true}), {other});
+    expect(shown, hasLength(1));
+    expect(savedSignals, 1);
+    expect(phone.savedThreadFollows.own[other]?.follow, isTrue);
+
+    shown.clear();
+    savedSignals = 0;
+    expect(await phone.importLegacyFollows({other: true}), {other});
+    expect(shown, isEmpty);
+    expect(savedSignals, 0);
+
+    // Three taps coalesced into one save (follow C, follow D, unfollow C):
+    // D's callback must never expose the overwritten follow C in savedThreadFollows.
+    final hold = Completer<void>();
+    var heldOnce = false;
+    store.holdJournal = (_) {
+      if (heldOnce) return null;
+      heldOnce = true;
+      return hold.future;
+    };
+    seenC.clear();
+    phone.markContextRead(channel, clock - 50); // Occupy the active write.
+    await pumpEventQueue();
+    final tapC1 = phone.setThreadFollow(channel, 'c' * 64, true);
+    final tapD = phone.setThreadFollow(channel, 'd' * 64, true);
+    final tapC2 = phone.setThreadFollow(channel, 'c' * 64, false);
+    hold.complete();
+    expect(await Future.wait([tapC1, tapD, tapC2]), [true, true, true]);
+    expect(seenC, isNot(contains(true)));
+    expect(seenC.last, isFalse);
+    expect(phone.savedThreadFollows.own[keyC]?.follow, isFalse);
+    expect(phone.savedThreadFollows.own[keyD]?.follow, isTrue);
   });
 
   test('startup gate: reads and channel mark unread are not gated', () async {

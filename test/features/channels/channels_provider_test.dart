@@ -15,7 +15,6 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
-import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -36,9 +35,16 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_storage.dart';
 import 'package:buzz/features/channels/saved_channel_page.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
-import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show
+        BuzzV1ActivitySwitch,
+        buzzV1ActivityProvider,
+        buzzV1CarrySourceProvider,
+        buzzV1DiscoveryProvider;
+import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
 import 'package:buzz/shared/agents/quiet_agent_messages.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
@@ -4791,48 +4797,6 @@ void main() {
     expect(notifier.channelById(_channelA), isNull);
   });
 
-  testWidgets('reopen a Search hit after a failed list without another read', (
-    tester,
-  ) async {
-    final session = _FakeRelaySession(
-      memberships: const [],
-      membershipFailures: 1,
-      metadata: [_meta(id: _channelA, name: 'general')],
-    );
-    final container = _buildContainer(session: session);
-    addTearDown(container.dispose);
-    await expectLater(container.read(channelsProvider.future), throwsException);
-    final opened = <Channel?>[];
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          home: Scaffold(
-            body: Consumer(
-              builder: (context, ref, _) => TextButton(
-                onPressed: () async {
-                  opened.add(
-                    await resolveChannelToOpen(context, ref, _channelA),
-                  );
-                },
-                child: const Text('Search hit'),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('Search hit'));
-    await tester.pumpAndSettle();
-    expect(opened.single?.name, 'general');
-    final before = session.historyFilters.length;
-    session.metadata = [];
-    await tester.tap(find.text('Search hit'));
-    await tester.pumpAndSettle();
-    expect(opened.last, same(opened.first));
-    expect(session.historyFilters, hasLength(before));
-  });
-
   for (final result in ['success', 'error', 'independent details']) {
     test('overlapping opens retain only accepted metadata ($result)', () async {
       final session = _FakeRelaySession(
@@ -5555,6 +5519,7 @@ NostrEvent _meta({
   bool unlisted = false,
   String? membershipAuthority,
   List<String> participants = const [],
+  List<String> labels = const [],
 }) => NostrEvent(
   id: eventId ?? 'meta-$id',
   pubkey: 'creator',
@@ -5567,6 +5532,7 @@ NostrEvent _meta({
     if (createdTag != null) ['created_at', createdTag],
     if (description != null) ['about', description],
     ['t', channelType],
+    for (final label in labels) ['t', label],
     [visibility == 'private' ? 'private' : 'public'],
     if (ttlSeconds != null) ['ttl', '$ttlSeconds'],
     if (archived) ['archived', 'true'],
@@ -5782,6 +5748,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
   Completer<void>? gapBatchGate;
   Object? latestBatchError;
   Object? messageHistoryError;
+  // Fails Activity's mention read, in a batch and on its own, while its
+  // other reads still return [recentMessages].
+  Object? mentionReadError;
   int messageHistoryCount = 0;
 
   final List<NostrFilter> directoryQueryFilters = [];
@@ -6080,8 +6049,16 @@ class _FakeRelaySession extends RelaySessionNotifier {
     // Per-filter websocket fallback of a message batch.
     messageHistoryCount++;
     if (messageHistoryError case final error?) throw error;
+    if (mentionReadError case final error?) {
+      if (_isMentionRead(filter)) throw error;
+      return _matching([filter], List.of(recentMessages));
+    }
     return const [];
   }
+
+  static bool _isMentionRead(NostrFilter filter) =>
+      filter.tags.containsKey('#p') &&
+      filter.kinds.contains(EventKind.streamMessageV2);
 
   @override
   Future<List<NostrEvent>> queryRelay(
@@ -6171,6 +6148,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
       throw RelayException(400, '{"error":"too many explicit channels"}');
     }
     if (messageBatchError case final error?) throw error;
+    if (mentionReadError case final error? when filters.any(_isMentionRead)) {
+      throw error;
+    }
     if (headDeletionBatchError case final error?
         when filters.isNotEmpty &&
             filters.every(
@@ -6213,6 +6193,13 @@ class _FakeRelaySession extends RelaySessionNotifier {
         }
       }
     }
+    return _matching(filters, messageSnapshot);
+  }
+
+  List<NostrEvent> _matching(
+    List<NostrFilter> filters,
+    List<NostrEvent> messageSnapshot,
+  ) {
     final matched = <String, NostrEvent>{};
     for (final filter in filters) {
       final matches = messageSnapshot.where((event) {

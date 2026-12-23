@@ -931,6 +931,9 @@ final class IdentityRefusal {
   final String? rayId;
 }
 
+/// Evidence from the sign-in snapshot or device clock, separate from status.
+enum DenialHint { setupRequired, buzzNotListed, clockSkewSuspected, buzzListed }
+
 /// What [BuilderlabAccountClient.observingRefusals] collects for one operation.
 class RefusalEvidence {
   final _refusals = <IdentityRefusal>[];
@@ -941,18 +944,28 @@ class RefusalEvidence {
   Future<T> observe<T>(Future<T> Function() operation) =>
       runZoned(operation, zoneValues: {RefusalEvidence: this});
 
-  /// A product snapshot and a clock offset are clues, not proof of cause.
-  String lookupDenial(bool? buzzEnabled, {required bool setupRequired}) =>
-      switch (_refusals.lastOrNull?.status) {
-        403 when _refusals.last.sessionCheck =>
-          'account.denied.http401.sessionCheck403',
-        403 when setupRequired => 'account.denied.http403.setupRequired',
-        401 => 'account.denied.http401.validSession',
-        403 when buzzEnabled == false => 'account.denied.http403.buzzNotListed',
-        403 when clockHint != null =>
-          'account.denied.http403.clockSkewSuspected',
-        403 when buzzEnabled == true => 'account.denied.http403.buzzListed',
-        403 => 'account.denied.http403.unknown',
-        _ => 'account.denied',
-      };
+  ({String cause, DenialHint? hint}) lookupDenial(
+    bool? buzzEnabled, {
+    required bool setupRequired,
+  }) => switch (_refusals.lastOrNull) {
+    IdentityRefusal(status: 403, sessionCheck: true) => (
+      cause: 'account.denied.http401.sessionCheck403',
+      hint: null,
+    ),
+    IdentityRefusal(status: 401) => (
+      cause: 'account.denied.http401.validSession',
+      hint: null,
+    ),
+    IdentityRefusal(status: 403) => (
+      cause: 'account.denied.http403',
+      hint: switch (buzzEnabled) {
+        _ when setupRequired => DenialHint.setupRequired,
+        false => DenialHint.buzzNotListed,
+        _ when clockHint != null => DenialHint.clockSkewSuspected,
+        true => DenialHint.buzzListed,
+        null => null,
+      },
+    ),
+    _ => (cause: 'account.denied', hint: null),
+  };
 }

@@ -131,6 +131,11 @@ Future<ActivityPage> _decodeActivityPage(
   () => parseActivityPage(_decodeJson(bytes, contentType)),
 );
 
+Future<FollowPage> _decodeFollowPage(Uint8List bytes, String? contentType) =>
+    debugRunBuzzV1Decode(
+      () => parseFollowPage(_decodeJson(bytes, contentType)),
+    );
+
 Future<IntentResponse> _decodeIntentResponse(
   Uint8List bytes,
   String? contentType,
@@ -168,6 +173,15 @@ class BuzzV1Client {
       activityQuery(since: since, before: before),
     );
     return _decodeActivityPage(
+      response.bodyBytes,
+      response.headers['content-type'],
+    );
+  }
+
+  /// The thread follows that changed after [after]; 0 reads all of them.
+  Future<FollowPage> follows(int after) async {
+    final response = await _send('GET', followsQuery(after));
+    return _decodeFollowPage(
       response.bodyBytes,
       response.headers['content-type'],
     );

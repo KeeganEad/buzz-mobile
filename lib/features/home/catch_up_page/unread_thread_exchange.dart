@@ -3,6 +3,7 @@ part of '../catch_up_page.dart';
 class _UnreadThreadExchange extends HookConsumerWidget {
   const _UnreadThreadExchange({
     required this.replies,
+    required this.expansion,
     required this.item,
     required this.cachedPreview,
     required this.avatar,
@@ -11,6 +12,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     required this.reactionBubble,
   });
   final List<NostrEvent> replies;
+  final Map<String, String> expansion;
   final CatchUpEntry item;
   final bool cachedPreview;
   final ValueChanged<String> openThread;
@@ -34,6 +36,8 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     Widget message(
       NostrEvent event, {
       bool opener = false,
+      bool grouped = false,
+      bool continues = false,
       Key? avatarKey,
       Key? bubbleKey,
       Widget Function(Widget?)? layout,
@@ -62,7 +66,9 @@ class _UnreadThreadExchange extends HookConsumerWidget {
             channelId: item.channel.id,
             tags: effective.tags,
             own: own,
-            style: messageBodyTextStyle.copyWith(color: ink),
+            ink: ink,
+            messageId: event.id,
+            expansion: expansion,
           ),
         ),
         layout: opener
@@ -89,7 +95,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
             SizedBox.square(
               dimension: avatarSize,
               key: avatarKey,
-              child: avatar(author, size: avatarSize),
+              child: continues ? null : avatar(author, size: avatarSize),
             ),
             const SizedBox(width: Grid.xxs),
             Flexible(
@@ -98,11 +104,12 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                     ? CrossAxisAlignment.end
                     : CrossAxisAlignment.start,
                 children: [
-                  _CardByline(
-                    author: author,
-                    at: at,
-                    metaKey: bubbleKey == null ? null : nextByline,
-                  ),
+                  if (!grouped)
+                    _CardByline(
+                      author: author,
+                      at: at,
+                      metaKey: bubbleKey == null ? null : nextByline,
+                    ),
                   if (bubbleKey == null)
                     bubble
                   else
@@ -121,16 +128,32 @@ class _UnreadThreadExchange extends HookConsumerWidget {
       );
     }
 
+    // Keep the first run inside the painter so its visible avatar remains
+    // the endpoint as individual messages expand and collapse.
+    var lastInRun = 0;
+    while (lastInRun + 1 < replies.length &&
+        _continuesPreview(replies, lastInRun + 1)) {
+      lastInRun++;
+    }
+    // Each reply after the first contributes a spacer and a message.
+    final runLength = 2 * lastInRun + 1;
     final replyWidgets = <Widget>[
       for (final (index, reply) in replies.indexed) ...[
-        if (index > 0) const SizedBox(height: Grid.twelve),
+        if (index > 0)
+          SizedBox(
+            height: _continuesPreview(replies, index)
+                ? Grid.quarter / 2
+                : Grid.twelve,
+          ),
         GestureDetector(
           key: ValueKey(('unread-reply', reply.id)),
           behavior: HitTestBehavior.opaque,
           onTap: () => openReply(reply),
           child: message(
             reply,
-            avatarKey: index == 0 ? nextAvatar : null,
+            grouped: _continuesPreview(replies, index),
+            continues: _continuesPreview(replies, index + 1),
+            avatarKey: index == lastInRun ? nextAvatar : null,
             bubbleKey: index == 0 ? nextBubble : null,
           ),
         ),
@@ -205,7 +228,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
                   ),
                 ),
             openerAvatar: openerAvatar,
-            next: replyWidgets.first,
+            next: Column(children: replyWidgets.take(runLength).toList()),
             cachedPreview: cachedPreview,
             countRow: countRow,
             nextAvatar: nextAvatar,
@@ -228,7 +251,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
               )
             else if (replies.isNotEmpty)
               exchange(null),
-            ...replyWidgets.skip(1),
+            ...replyWidgets.skip(runLength),
           ],
         );
       },
@@ -487,17 +510,45 @@ class _PreviewAuthors extends StatelessWidget {
   final double size;
   final Widget Function(String author, {required double size}) avatar;
   @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-    child: authors.isEmpty
-        ? SizedBox.square(dimension: size)
-        : authors.length == 1
-        ? avatar(authors.first, size: size)
-        : TypingAvatarCluster(
-            count: authors.length,
-            compactSize: size,
-            avatars: {
-              for (final author in authors) author: avatar(author, size: size),
-            },
+  Widget build(BuildContext context) {
+    final count = authors.length;
+    final diameter =
+        size *
+        switch (count) {
+          2 => 37 / 64,
+          3 => 32 / 64,
+          4 => 31 / 64,
+          5 => 22 / 64,
+          _ => 1.0,
+        };
+    final edge = size - diameter;
+    final positions = switch (count) {
+      2 => [Offset.zero, Offset(edge, edge)],
+      3 => [Offset(edge / 2, 0), Offset(0, edge), Offset(edge, edge)],
+      4 => [Offset.zero, Offset(edge, 0), Offset(0, edge), Offset(edge, edge)],
+      5 => [
+        for (var i = 0; i < 5; i++)
+          Offset(
+            edge / 2 * (1 + math.sin(2 * math.pi * i / 5)),
+            edge / 2 * (1 - math.cos(2 * math.pi * i / 5)),
           ),
-  );
+      ],
+      _ => [Offset.zero],
+    };
+    return ExcludeSemantics(
+      child: SizedBox.square(
+        key: const ValueKey('inbox-dm-avatars'),
+        dimension: size,
+        child: Stack(
+          children: [
+            for (final (i, author) in authors.indexed)
+              Positioned.fromRect(
+                rect: positions[i] & Size.square(diameter),
+                child: avatar(author, size: diameter),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }

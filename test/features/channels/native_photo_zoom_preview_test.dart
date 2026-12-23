@@ -377,6 +377,65 @@ void main() {
     skip: !NativePhotoZoomPreview.enabled,
   );
 
+  testWidgets('a failed image retries only when images load on zoom', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final key = GlobalKey();
+    late BuildContext context;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (value) {
+            context = value;
+            return SizedBox(key: key, width: 100, height: 100);
+          },
+        ),
+      ),
+    );
+    const codec = StandardMethodCodec();
+    Future<Object?> zoomInto(int session) async {
+      final reply = Completer<Object?>();
+      await messenger.handlePlatformMessage(
+        NativePhotoZoomPreview.channel.name,
+        codec.encodeMethodCall(
+          MethodCall('image', {'session': session, 'index': 0}),
+        ),
+        (data) =>
+            reply.complete(data == null ? null : codec.decodeEnvelope(data)),
+      );
+      return reply.future;
+    }
+
+    late bool onZoom;
+    messenger.setMockMethodCallHandler(NativePhotoZoomPreview.channel, (
+      call,
+    ) async {
+      final session = (call.arguments as Map)['session'] as int;
+      expect(await zoomInto(session), isNull);
+      expect(await zoomInto(session), onZoom ? isA<Uint8List>() : isNull);
+      return 'closed';
+    });
+    for (onZoom in [true, false]) {
+      final flaky = _FailsOnce(provider.bytes);
+      await tester.runAsync(
+        () => NativePhotoZoomPreview.open(
+          context: context,
+          sourceKeys: [key],
+          providers: [flaky],
+          previewProvider: provider,
+          urls: ['https://example.org/photo.jpg'],
+          labels: ['Photo'],
+          initialIndex: 0,
+          loadImagesOnZoom: onZoom,
+          onSelect: (_) async {},
+        ),
+      );
+      expect(flaky.loads, onZoom ? 2 : 1);
+    }
+    debugDefaultTargetPlatformOverride = null;
+  }, skip: !NativePhotoZoomPreview.enabled);
+
   testWidgets('unsupported formats retain all frames in Flutter', (
     tester,
   ) async {
@@ -743,4 +802,28 @@ class _StreamingImage extends ImageProvider<_StreamingImage> {
 class _StreamingCompleter extends ImageStreamCompleter {
   bool get listening => hasListeners;
   void emit(ImageInfo info) => setImage(info);
+}
+
+class _FailsOnce extends ImageProvider<_FailsOnce> {
+  _FailsOnce(this.bytes);
+  final Uint8List bytes;
+  int loads = 0;
+  @override
+  Future<_FailsOnce> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture(this);
+  @override
+  ImageStreamCompleter loadImage(_FailsOnce key, ImageDecoderCallback decode) {
+    loads++;
+    if (loads == 1) {
+      return OneFrameImageStreamCompleter(
+        Future<ImageInfo>.error(StateError('timed out')),
+      );
+    }
+    return OneFrameImageStreamCompleter(() async {
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      return ImageInfo(image: frame.image);
+    }());
+  }
 }

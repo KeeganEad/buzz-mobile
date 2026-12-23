@@ -113,9 +113,9 @@ void largeRosterTests() {
       expect(members.reads, read);
     }
 
-    void expectRelabelled({required bool suffix}) {
+    void expectRelabelled({required bool suffix, Finder? base}) {
       expect(mentionQualifierNamingPasses, greaterThan(named));
-      expect(plain, suffix ? findsNothing : findsOneWidget);
+      expect(base ?? plain, suffix ? findsNothing : findsOneWidget);
       expect(suffixed, suffix ? findsOneWidget : findsNothing);
       named = mentionQualifierNamingPasses;
       walked = mentionQualifierRosterPasses;
@@ -162,16 +162,17 @@ void largeRosterTests() {
     // relabels the chip, though the owner's own name meets nobody's.
     await profile(0, 'Alex Smith 0', owner: 20);
     await profile(7, 'Alex Smith 0', owner: 21);
-    expect(plain, findsOneWidget);
+    final owned = find.text('${name(20)}’s Alex Smith 0');
+    expect(owned, findsOneWidget);
     named = mentionQualifierNamingPasses;
     walked = mentionQualifierRosterPasses;
     read = members.reads;
     await profile(11, 'Still Another');
     expectUntouched();
     await profile(21, name(20));
-    expectRelabelled(suffix: true);
+    expectRelabelled(base: owned, suffix: true);
     await profile(21, name(21));
-    expectRelabelled(suffix: false);
+    expectRelabelled(base: owned, suffix: false);
     await profile(7, 'Zoë Lopez 7');
     await profile(0, 'Alex Smith 0');
     expect(plain, findsOneWidget);
@@ -359,13 +360,14 @@ class _SettableVerified extends VerifiedProfilesNotifier {
   @override
   Map<String, VerifiedProfile> build() => const {};
 
-  void set(String pubkey, String? name) => state = {
+  void set(String pubkey, String? name, {String? fullName}) => state = {
     for (final entry in state.entries)
       if (entry.key != pubkey) entry.key: entry.value,
     if (name != null)
       pubkey: VerifiedProfile(
         displayName: name,
         username: name,
+        fullName: fullName,
         issuerLabel: 'Example Corp',
         verifiedAt: 1000,
         checked: true,

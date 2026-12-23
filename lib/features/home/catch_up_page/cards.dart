@@ -7,68 +7,130 @@ double _cardMessageAvatarSize(BuildContext context) => math.min(
           messageBodyTextStyle.height!,
 );
 
+// iOS can toggle Reduce Motion without changing MediaQuery.disableAnimations.
+class _PreviewMotionObserver extends WidgetsBindingObserver {
+  _PreviewMotionObserver(this.onChanged);
+  final VoidCallback onChanged;
+
+  @override
+  void didChangeAccessibilityFeatures() => onChanged();
+}
+
+bool _usePreviewReducedMotion(BuildContext context) {
+  final dispatcher = View.of(context).platformDispatcher;
+  final motion = useState(dispatcher.accessibilityFeatures.reduceMotion);
+  useEffect(() {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return null;
+    final observer = _PreviewMotionObserver(() {
+      motion.value = dispatcher.accessibilityFeatures.reduceMotion;
+    });
+    WidgetsBinding.instance.addObserver(observer);
+    return () => WidgetsBinding.instance.removeObserver(observer);
+  }, [dispatcher]);
+  return reduceMotionOf(context);
+}
+
 class _ExpandableHomeCard extends HookWidget {
-  const _ExpandableHomeCard({required this.child, required this.color});
+  const _ExpandableHomeCard({
+    super.key,
+    required this.child,
+    required this.color,
+    this.foreground,
+    required this.initiallyExpanded,
+    this.onExpansionChanged,
+  });
   final Color color;
+  final Color? foreground;
+  final bool initiallyExpanded;
+  final ValueChanged<bool>? onExpansionChanged;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final expanded = useState(false);
-    final overflows = useState(false);
-    final limit = MediaQuery.sizeOf(context).height / 3;
-    final buttonSpace = expanded.value ? 48.0 : 0.0;
-    return AnimatedSize(
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
-      child: Stack(
-        alignment: Alignment.bottomCenter,
-        children: [
-          NotificationListener<ScrollMetricsNotification>(
-            onNotification: (event) {
-              if (event.depth == 0 && !expanded.value) {
-                final clipped = event.metrics.maxScrollExtent > 0;
-                if (clipped != overflows.value) overflows.value = clipped;
-              }
-              return false;
-            },
-            child: Padding(
-              padding: EdgeInsets.only(bottom: buttonSpace),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: expanded.value ? double.infinity : limit,
-                ),
-                child: SingleChildScrollView(
-                  primary: false,
-                  physics: const NeverScrollableScrollPhysics(),
-                  child: child,
-                ),
-              ),
-            ),
-          ),
-          if (overflows.value)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: -8,
-              height: expanded.value ? 56 : math.min(96.0, limit + buttonSpace),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: expanded.value
-                      ? null
-                      : LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [color.withValues(alpha: 0), color, color],
-                          stops: const [0, .65, 1],
-                        ),
-                ),
-                child: TextButton(
+    final expanded = useState(initiallyExpanded);
+    final overflows = useRef(false);
+    final body = useFocusNode(
+      canRequestFocus: false,
+      skipTraversal: true,
+      descendantsAreFocusable: expanded.value || !overflows.value,
+    );
+    // Keeps the layout, and the focus inside it, when reduced motion turns on
+    // or off and the AnimatedSize around it comes or goes.
+    final layoutKey = useMemoized(GlobalKey.new);
+    final reduced = _usePreviewReducedMotion(context);
+    final spring = useSpringController();
+    final magnetic = expressiveAndroid;
+    useEffect(() {
+      if (magnetic && (!spring.isAnimating || reduced)) {
+        spring.value = expanded.value ? 1 : 0;
+      }
+      return null;
+    }, [spring, reduced, magnetic]);
+    final progress = useAnimation(spring);
+    final label = Text(
+      _PreviewButton.label(expanded.value),
+      textAlign: TextAlign.center,
+    );
+    final limit =
+        4 *
+        MediaQuery.textScalerOf(context).scale(chatBodyTextStyle.fontSize!) *
+        chatBodyTextStyle.height!;
+    final themeLabel =
+        TextButtonTheme.of(context).style?.textStyle?.resolve(const {}) ??
+        Theme.of(context).textTheme.labelLarge!;
+    // For measurement only: Text applies Bold Text and the spacing overrides
+    // to the button's label itself, so the render object resolves them here
+    // to measure the same label. The button keeps the theme style, which
+    // Material would otherwise animate when Bold Text changes.
+    final labelStyle = themeLabel.merge(
+      TextStyle(
+        fontWeight: MediaQuery.boldTextOf(context) ? FontWeight.bold : null,
+        height: MediaQuery.maybeLineHeightScaleFactorOverrideOf(context),
+        letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+        wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
+      ),
+    );
+    final layout = KeyedSubtree(
+      key: layoutKey,
+      child: _PreviewLayout(
+        limit: limit,
+        expanded: expanded.value,
+        progress: magnetic && !reduced
+            ? progress
+            : expanded.value
+            ? 1
+            : 0,
+        fadeColor: color,
+        labelStyle: labelStyle,
+        textScaler: MediaQuery.textScalerOf(context),
+        onOverflowChanged: (value) {
+          if (!context.mounted) return;
+          overflows.value = value;
+          body.descendantsAreFocusable = expanded.value || !value;
+        },
+        // The clip hides controls from sight but not from focus traversal, so a
+        // collapsed preview takes its message out of traversal and its button
+        // is the way in. Collapsing also moves focus off a control it hides.
+        body: Focus.withExternalFocusNode(
+          focusNode: body,
+          includeSemantics: false,
+          child: child,
+        ),
+        // Built during layout, and only once the body is known to overflow.
+        button: LayoutBuilder(
+          builder: (_, constraints) => constraints.maxHeight == 0
+              ? const SizedBox.shrink()
+              : TextButton(
                   onPressed: () {
                     expanded.value = !expanded.value;
+                    if (magnetic) {
+                      animateExpansion(
+                        spring,
+                        expanded: expanded.value,
+                        reducedMotion: reduced,
+                      );
+                    }
+                    onExpansionChanged?.call(expanded.value);
                     if (!expanded.value) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (context.mounted) {
@@ -82,16 +144,407 @@ class _ExpandableHomeCard extends HookWidget {
                     }
                   },
                   style: TextButton.styleFrom(
-                    alignment: Alignment.bottomCenter,
-                    padding: const EdgeInsets.only(bottom: 16),
+                    foregroundColor: foreground,
+                    textStyle: themeLabel,
+                    minimumSize: _PreviewButton.minimum,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.standard,
+                    padding: _PreviewButton.padding,
                   ),
-                  child: Text(expanded.value ? 'Show less' : 'See more'),
+                  child: _PreviewButton.arrowWidth(constraints.maxWidth) == 0
+                      ? label
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(child: label),
+                            const SizedBox(width: 4),
+                            Transform.rotate(
+                              key: const ValueKey('home-expand-arrow'),
+                              angle: math.pi * progress,
+                              child: const Icon(
+                                BuzzIcons.chevronDown,
+                                size: 16,
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
-              ),
-            ),
-        ],
+        ),
       ),
     );
+    // A zero-duration AnimatedSize still resizes from inside its own layout,
+    // which asserts in debug, so reduced motion skips it entirely.
+    if (reduced || magnetic) return layout;
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.topCenter,
+      child: layout,
+    );
+  }
+}
+
+enum _PreviewSlot { body, button }
+
+/// The expansion control's fixed geometry, shared by the button and by the
+/// layout's dry and intrinsic sizing.
+abstract final class _PreviewButton {
+  static const padding = EdgeInsets.symmetric(horizontal: 16, vertical: 8);
+  static String label(bool expanded) => expanded ? 'Show less' : 'See more';
+  static double arrowWidth(double width) =>
+      expressiveAndroid && width >= 100 ? 20 : 0;
+  static const minimum = Size(48, 48);
+}
+
+/// Shows [body] clipped to [limit] with a fade and a button row below it,
+/// deciding whether the body overflows during layout so the size is right on
+/// the first frame. [button] gets zero constraints unless the body overflows,
+/// so a [LayoutBuilder] there builds the control only when it is needed. Dry
+/// layout and intrinsics measure the button from its label instead.
+class _PreviewLayout
+    extends SlottedMultiChildRenderObjectWidget<_PreviewSlot, RenderBox> {
+  const _PreviewLayout({
+    required this.limit,
+    required this.progress,
+    required this.expanded,
+    required this.fadeColor,
+    required this.labelStyle,
+    required this.textScaler,
+    required this.onOverflowChanged,
+    required this.body,
+    required this.button,
+  });
+  final double limit, progress;
+  final bool expanded;
+  final Color fadeColor;
+  final TextStyle labelStyle;
+  final TextScaler textScaler;
+  final ValueChanged<bool> onOverflowChanged;
+  final Widget body, button;
+
+  @override
+  Iterable<_PreviewSlot> get slots => _PreviewSlot.values;
+
+  @override
+  Widget childForSlot(_PreviewSlot slot) => switch (slot) {
+    _PreviewSlot.body => body,
+    _PreviewSlot.button => button,
+  };
+
+  @override
+  _RenderPreview createRenderObject(BuildContext context) => _RenderPreview(
+    limit,
+    progress,
+    expanded,
+    fadeColor,
+    labelStyle,
+    textScaler,
+    Directionality.of(context),
+    onOverflowChanged,
+  );
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderPreview renderObject) {
+    renderObject
+      ..limit = limit
+      ..progress = progress
+      ..expanded = expanded
+      ..fadeColor = fadeColor
+      ..labelStyle = labelStyle
+      ..textScaler = textScaler
+      ..textDirection = Directionality.of(context)
+      ..onOverflowChanged = onOverflowChanged;
+  }
+}
+
+class _RenderPreview extends RenderBox
+    with SlottedContainerRenderObjectMixin<_PreviewSlot, RenderBox> {
+  _RenderPreview(
+    this._limit,
+    this._progress,
+    this._expanded,
+    this._fadeColor,
+    this._labelStyle,
+    this._textScaler,
+    this._textDirection,
+    this.onOverflowChanged,
+  );
+
+  /// Told after the frame whenever layout finds the body newly overflowing
+  /// or fitting, since widgets can't rebuild during layout.
+  ValueChanged<bool> onOverflowChanged;
+  // Null until the first layout, which always reports: the card's state
+  // can outlive a render object.
+  bool? _reportedOverflow;
+
+  double _progress;
+  set progress(double value) {
+    if (_progress == value) return;
+    _progress = value;
+    markNeedsLayout();
+  }
+
+  double _visibleHeight(double height) =>
+      limit + (height - limit) * math.max(0.0, _progress);
+  double get _clipHeight => _visibleHeight(_body.size.height);
+
+  double get limit => _limit;
+  double _limit;
+  set limit(double value) {
+    if (value == _limit) return;
+    _limit = value;
+    markNeedsLayout();
+  }
+
+  bool get expanded => _expanded;
+  bool _expanded;
+  set expanded(bool value) {
+    if (value == _expanded) return;
+    _expanded = value;
+    markNeedsLayout();
+  }
+
+  Color get fadeColor => _fadeColor;
+  Color _fadeColor;
+  set fadeColor(Color value) {
+    if (value == _fadeColor) return;
+    _fadeColor = value;
+    markNeedsPaint();
+  }
+
+  TextStyle get labelStyle => _labelStyle;
+  TextStyle _labelStyle;
+  set labelStyle(TextStyle value) {
+    if (value == _labelStyle) return;
+    _labelStyle = value;
+    markNeedsLayout();
+  }
+
+  TextScaler get textScaler => _textScaler;
+  TextScaler _textScaler;
+  set textScaler(TextScaler value) {
+    if (value == _textScaler) return;
+    _textScaler = value;
+    markNeedsLayout();
+  }
+
+  TextDirection get textDirection => _textDirection;
+  TextDirection _textDirection;
+  set textDirection(TextDirection value) {
+    if (value == _textDirection) return;
+    _textDirection = value;
+    markNeedsLayout();
+  }
+
+  /// The size the expansion button takes within [maxWidth], measured without
+  /// building it: its label, wrapped to the width left inside its padding,
+  /// plus that padding and its minimum size.
+  Size _buttonSize(double maxWidth) {
+    final arrow = _PreviewButton.arrowWidth(maxWidth);
+    final label =
+        TextPainter(
+          text: TextSpan(
+            text: _PreviewButton.label(_expanded),
+            style: labelStyle,
+          ),
+          textAlign: TextAlign.center,
+          textDirection: textDirection,
+          textScaler: textScaler,
+        )..layout(
+          maxWidth: math.max(
+            0,
+            maxWidth - arrow - _PreviewButton.padding.horizontal,
+          ),
+        );
+    const minimum = _PreviewButton.minimum;
+    final size = Size(
+      math.min(
+        maxWidth,
+        math.max(
+          minimum.width,
+          label.width + arrow + _PreviewButton.padding.horizontal,
+        ),
+      ),
+      math.max(minimum.height, label.height + _PreviewButton.padding.vertical),
+    );
+    label.dispose();
+    return size;
+  }
+
+  Size _overflowingSize(Size body, Size button) => Size(
+    math.max(body.width, button.width),
+    _visibleHeight(body.height) + button.height,
+  );
+
+  RenderBox get _body => childForSlot(_PreviewSlot.body)!;
+  RenderBox get _button => childForSlot(_PreviewSlot.button)!;
+
+  bool _overflows = false;
+  bool get _clipped => _overflows && _progress < 1;
+  final _clip = LayerHandle<ClipRectLayer>();
+
+  BoxConstraints _bodyConstraints(BoxConstraints constraints) => BoxConstraints(
+    minWidth: constraints.minWidth,
+    maxWidth: constraints.maxWidth,
+  );
+
+  BoxConstraints _buttonConstraints(BoxConstraints constraints) =>
+      BoxConstraints(maxWidth: constraints.maxWidth);
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final body = _body.getDryLayout(_bodyConstraints(constraints));
+    if (body.height <= limit) return constraints.constrain(body);
+    return constraints.constrain(
+      _overflowingSize(body, _buttonSize(constraints.maxWidth)),
+    );
+  }
+
+  @override
+  void performLayout() {
+    final body = _body
+      ..layout(_bodyConstraints(constraints), parentUsesSize: true);
+    _overflows = body.size.height > limit;
+    if (_overflows != _reportedOverflow) {
+      final overflows = _overflows;
+      _reportedOverflow = overflows;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => onOverflowChanged(overflows),
+      );
+    }
+    if (!_overflows) {
+      _button.layout(const BoxConstraints.tightFor(width: 0, height: 0));
+      size = constraints.constrain(body.size);
+      return;
+    }
+    _button.layout(_buttonConstraints(constraints), parentUsesSize: true);
+    assert(() {
+      final measured = _buttonSize(constraints.maxWidth);
+      final built = _button.size;
+      if ((measured.width - built.width).abs() > .01 ||
+          (measured.height - built.height).abs() > .01) {
+        throw FlutterError(
+          'The Inbox preview measured its button at $measured, but it laid '
+          'out at $built. Keep _buttonSize in step with the button style.',
+        );
+      }
+      return true;
+    }());
+    final top = _clipHeight;
+    size = constraints.constrain(_overflowingSize(body.size, _button.size));
+    (_button.parentData! as BoxParentData).offset = Offset(
+      (size.width - _button.size.width) / 2,
+      top,
+    );
+  }
+
+  double _intrinsicWidth(double body) =>
+      _body.getMaxIntrinsicHeight(body) > limit
+      ? math.max(body, _buttonSize(double.infinity).width)
+      : body;
+
+  double _intrinsicHeight(double width, double body) => body > limit
+      ? _overflowingSize(Size(0, body), _buttonSize(width)).height
+      : body;
+
+  @override
+  double computeMinIntrinsicWidth(double height) => math.min(
+    _intrinsicWidth(_body.getMinIntrinsicWidth(height)),
+    computeMaxIntrinsicWidth(height),
+  );
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      _intrinsicWidth(_body.getMaxIntrinsicWidth(height));
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      _intrinsicHeight(width, _body.getMinIntrinsicHeight(width));
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      _intrinsicHeight(width, _body.getMaxIntrinsicHeight(width));
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) =>
+      _body.getDistanceToActualBaseline(baseline);
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_clipped) {
+      _clip.layer = context.pushClipRect(
+        needsCompositing,
+        offset,
+        Offset.zero & Size(size.width, _clipHeight),
+        (context, offset) => context.paintChild(_body, offset),
+        oldLayer: _clip.layer,
+      );
+      // Shrink the fade with the hidden text. The Android spring can dip
+      // a fraction of a pixel below full height after its first overshoot.
+      final hidden = _body.size.height - _clipHeight;
+      if (hidden >= 1) {
+        final height = math.min(limit / 4, hidden);
+        final fade = Rect.fromLTWH(
+          offset.dx,
+          offset.dy + _clipHeight - height,
+          size.width,
+          height,
+        );
+        context.canvas.drawRect(
+          fade,
+          Paint()
+            ..shader = LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [fadeColor.withValues(alpha: 0), fadeColor],
+            ).createShader(fade),
+        );
+      }
+    } else {
+      _clip.layer = null;
+      context.paintChild(_body, offset);
+    }
+    if (_overflows) {
+      context.paintChild(
+        _button,
+        offset + (_button.parentData! as BoxParentData).offset,
+      );
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    if (_overflows) {
+      final hit = result.addWithPaintOffset(
+        offset: (_button.parentData! as BoxParentData).offset,
+        position: position,
+        hitTest: (result, position) =>
+            _button.hitTest(result, position: position),
+      );
+      if (hit) return true;
+      if (_clipped && position.dy >= _clipHeight) return false;
+    }
+    return _body.hitTest(result, position: position);
+  }
+
+  // Keeps the clipped part of the body, such as a link below the fourth line,
+  // out of the semantics tree until the preview expands.
+  @override
+  Rect? describeApproximatePaintClip(RenderObject child) =>
+      child == _body && _clipped
+      ? Offset.zero & Size(size.width, _clipHeight)
+      : null;
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    visitor(_body);
+    if (_overflows) visitor(_button);
+  }
+
+  @override
+  void dispose() {
+    _clip.layer = null;
+    super.dispose();
   }
 }
 
@@ -99,14 +552,17 @@ class _CardMessage extends ConsumerWidget {
   const _CardMessage(
     this.text, {
     required this.channelId,
-    required this.style,
+    required this.ink,
     this.tags = const [],
     this.own = false,
+    required this.messageId,
+    required this.expansion,
   });
-  final String text, channelId;
-  final TextStyle style;
+  final String text, channelId, messageId;
+  final Color ink;
   final List<List<String>> tags;
   final bool own;
+  final Map<String, String> expansion;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -131,7 +587,7 @@ class _CardMessage extends ConsumerWidget {
     final actions = context
         .findAncestorWidgetOfExactType<_ReactionBubble>()
         ?.onActions;
-    return Semantics(
+    final body = Semantics(
       container: true,
       customSemanticsActions: actions == null
           ? null
@@ -142,7 +598,7 @@ class _CardMessage extends ConsumerWidget {
         child: MessageContent(
           content: text,
           tags: tags,
-          baseStyle: style,
+          baseStyle: chatBodyTextStyle.copyWith(color: ink),
           ownMessage: own,
           externalBubble: own,
           mentionNames: keys.isEmpty
@@ -166,6 +622,22 @@ class _CardMessage extends ConsumerWidget {
           ),
         ),
       ),
+    );
+    return _ExpandableHomeCard(
+      key: ValueKey((messageId, text)),
+      initiallyExpanded: expansion[messageId] == text,
+      onExpansionChanged: (expanded) {
+        if (expanded) {
+          expansion[messageId] = text;
+        } else {
+          expansion.remove(messageId);
+        }
+      },
+      foreground: own ? ink : null,
+      color: own
+          ? ChatColors.of(context).outgoing
+          : _homeMessageSurface(context),
+      child: body,
     );
   }
 }
@@ -255,6 +727,12 @@ class _ReactionBubble extends HookConsumerWidget {
       initialValue: 1,
     );
     final reduced = MediaQuery.disableAnimationsOf(context);
+    final reducePreviewMotion = _usePreviewReducedMotion(context);
+    // Keep the bubble, with the expanded card in it, and the reactions, with
+    // any sheet they opened, when the footer's size animation comes or goes
+    // with a motion setting.
+    final bubbleKey = useMemoized(GlobalKey.new);
+    final reactionsKey = useMemoized(GlobalKey.new);
     final ready =
         !selected &&
         reactions.any(
@@ -300,48 +778,54 @@ class _ReactionBubble extends HookConsumerWidget {
     final footer = MessageFooterLayout(
       trailing: own ? trailing : null,
       footerEndPadding: own ? avatarGutter + Grid.xxs : 0,
-      animateSize: entrance == null,
+      animateSize: entrance == null && !reducePreviewMotion,
       overlap: Grid.xs * space,
-      footer: reactions.isEmpty
-          ? const SizedBox.shrink()
-          : Align(
-              heightFactor: space,
-              alignment: own ? Alignment.topRight : Alignment.topLeft,
-              widthFactor: 1,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: own ? 0 : avatarGutter + Grid.xxs,
-                  right: own ? avatarGutter + Grid.xxs : 0,
-                ),
-                child: ReactionRow(
-                  combined: true,
-                  combinedBottomSpacing: trailing != null ? 0 : Grid.xxs,
-                  enteringEmoji: entrance?.emoji,
-                  strokeColor: strokeColor,
-                  enteringCapsule: entrance?.previous.isEmpty ?? false,
-                  entranceProgress: progress,
-                  messageId: message.id,
-                  channelId: channelId,
-                  reactions: reactions,
-                  showAddButton: true,
-                  onAddReaction: onReact,
-                  onToggle: (emoji) => toggleReaction(
-                    context,
-                    container,
-                    channelId,
-                    TimelineMessage(
-                      id: message.id,
-                      pubkey: message.pubkey,
-                      createdAt: message.createdAt,
-                      content: message.content,
-                      reactions: reactions,
+      footer: KeyedSubtree(
+        key: reactionsKey,
+        child: reactions.isEmpty
+            ? const SizedBox.shrink()
+            : Align(
+                heightFactor: space,
+                alignment: own ? Alignment.topRight : Alignment.topLeft,
+                widthFactor: 1,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: own ? 0 : avatarGutter + Grid.xxs,
+                    right: own ? avatarGutter + Grid.xxs : 0,
+                  ),
+                  child: ReactionRow(
+                    combined: true,
+                    combinedBottomSpacing: trailing != null ? 0 : Grid.xxs,
+                    enteringEmoji: entrance?.emoji,
+                    strokeColor: strokeColor,
+                    enteringCapsule: entrance?.previous.isEmpty ?? false,
+                    entranceProgress: progress,
+                    messageId: message.id,
+                    channelId: channelId,
+                    reactions: reactions,
+                    showAddButton: true,
+                    onAddReaction: onReact,
+                    onToggle: (emoji) => toggleReaction(
+                      context,
+                      container,
+                      channelId,
+                      TimelineMessage(
+                        id: message.id,
+                        pubkey: message.pubkey,
+                        createdAt: message.createdAt,
+                        content: message.content,
+                        reactions: reactions,
+                      ),
+                      emoji,
                     ),
-                    emoji,
                   ),
                 ),
               ),
-            ),
-      child: wrapMessage?.call(bubble) ?? bubble,
+      ),
+      child: KeyedSubtree(
+        key: bubbleKey,
+        child: wrapMessage?.call(bubble) ?? bubble,
+      ),
     );
     if (own || trailing == null) return footer;
     return Column(
@@ -352,11 +836,36 @@ class _ReactionBubble extends HookConsumerWidget {
   }
 }
 
+// Compare adjacent visible messages within one conversation. The first
+// preview always owns its byline, even if earlier messages were hidden.
+bool _continuesPreview(List<NostrEvent> events, int index) {
+  if (index == 0 || index >= events.length) return false;
+  final previous = events[index - 1], current = events[index];
+  final gap = current.createdAt - previous.createdAt;
+  if (previous.pubkey != current.pubkey || gap < 0 || gap > 300) return false;
+  bool separate(NostrEvent event) =>
+      event.kind != EventKind.streamMessage ||
+      isBroadcastReply(event.tags) ||
+      event.tags.any(
+        (tag) =>
+            tag.isNotEmpty &&
+            const {
+              'relayed_from',
+              'buzz:workflow',
+              'thread_title',
+              'imeta',
+            }.contains(tag.first),
+      );
+  if (separate(previous) || separate(current)) return false;
+  return isSameDay(previous.createdAt, current.createdAt);
+}
+
 class _ChannelRecap extends StatelessWidget {
   const _ChannelRecap({
     this.sender,
     this.senderTitle,
     required this.messages,
+    required this.expansion,
     required this.showSenderAvatars,
     required this.reactionBubble,
     this.exchange,
@@ -364,16 +873,19 @@ class _ChannelRecap extends StatelessWidget {
     required this.item,
     required this.avatar,
     required this.footer,
+    required this.openEarlier,
   });
   final Widget? sender, exchange;
   final String? senderTitle;
   final List<NostrEvent> messages;
+  final Map<String, String> expansion;
   final bool showSenderAvatars;
   final _BubbleBuilder reactionBubble;
   final String? source;
   final CatchUpEntry item;
   final Widget Function(String author, {required double size}) avatar;
   final Widget? footer;
+  final VoidCallback? openEarlier;
 
   @override
   Widget build(BuildContext context) {
@@ -388,8 +900,13 @@ class _ChannelRecap extends StatelessWidget {
 
     final titleStyle = typography.copyWith(fontWeight: FontWeight.w600);
     final avatarSize = _cardMessageAvatarSize(context);
+
     final multipleAuthors = messages.map((e) => e.pubkey).toSet().length > 1;
-    Widget bubble(NostrEvent event) => reactionBubble(
+    Widget bubble(
+      NostrEvent event, {
+      bool grouped = false,
+      bool continues = false,
+    }) => reactionBubble(
       item.channel.id,
       event,
       (bottomInset, message) => Container(
@@ -403,14 +920,13 @@ class _ChannelRecap extends StatelessWidget {
           color: _homeMessageSurface(context),
           borderRadius: _messageBubbleCorners,
         ),
-        child: _ExpandableHomeCard(
-          color: _homeMessageSurface(context),
-          child: _CardMessage(
-            message.content,
-            channelId: item.channel.id,
-            tags: message.tags,
-            style: messageBodyTextStyle.copyWith(color: ink),
-          ),
+        child: _CardMessage(
+          message.content,
+          messageId: event.id,
+          expansion: expansion,
+          channelId: item.channel.id,
+          tags: message.tags,
+          ink: ink,
         ),
       ),
       avatarGutter: showSenderAvatars ? avatarSize + Grid.xxs : 0,
@@ -418,13 +934,19 @@ class _ChannelRecap extends StatelessWidget {
           ? (content) => Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                ExcludeSemantics(child: avatar(event.pubkey, size: avatarSize)),
+                if (continues)
+                  SizedBox(width: avatarSize)
+                else
+                  ExcludeSemantics(
+                    child: avatar(event.pubkey, size: avatarSize),
+                  ),
                 const SizedBox(width: Grid.xxs),
                 Flexible(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _CardByline(author: event.pubkey, at: event.createdAt),
+                      if (!grouped)
+                        _CardByline(author: event.pubkey, at: event.createdAt),
                       content,
                     ],
                   ),
@@ -454,21 +976,51 @@ class _ChannelRecap extends StatelessWidget {
         if (sender != null) ...[sender!, const SizedBox(height: Grid.twelve)],
         if (source != null || sender != null || senderTitle != null)
           const SizedBox(height: Grid.xxs),
+        if (openEarlier != null)
+          Padding(
+            padding: EdgeInsets.only(
+              left:
+                  (showSenderAvatars ? avatarSize + Grid.xxs : 0) +
+                  messageBubbleHorizontalInset,
+            ),
+            child: TextButton(
+              onPressed: openEarlier,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(44, 44),
+                padding: EdgeInsets.zero,
+                alignment: Alignment.centerLeft,
+              ),
+              child: const Text('See all messages'),
+            ),
+          ),
         if (exchange != null)
           exchange!
         else if (sender == null)
           _CardMessage(
             item.message,
+            messageId: item.messageId,
+            expansion: expansion,
             channelId: item.channel.id,
             tags: item.tags,
-            style: typography,
+            ink: ink,
           )
         else if (item.channelMessages.isNotEmpty)
           for (final (index, event) in messages.indexed) ...[
-            if (index > 0) const SizedBox(height: Grid.twelve),
-            if (multipleAuthors && !showSenderAvatars)
+            if (index > 0)
+              SizedBox(
+                height: _continuesPreview(messages, index)
+                    ? Grid.quarter / 2
+                    : Grid.twelve,
+              ),
+            if (multipleAuthors &&
+                !showSenderAvatars &&
+                !_continuesPreview(messages, index))
               _CardByline(author: event.pubkey, at: event.createdAt),
-            bubble(event),
+            bubble(
+              event,
+              grouped: _continuesPreview(messages, index),
+              continues: _continuesPreview(messages, index + 1),
+            ),
           ]
         else
           bubble(_recapEvent(item)),

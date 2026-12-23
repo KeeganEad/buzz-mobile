@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "notes": [
+    "The push wake outcome file the iOS notification extension writes and the app counts; see \"Push wake outcomes\" in docs/mobile-diagnostic-reporting.md.",
+    "record is one file's JSON. BuzzPushKit must encode each record exactly so, and the app must read it back."
+  ],
+  "cases": [
+    {
+      "name": "a message shown",
+      "record": { "v": 1, "outcome": "shown", "received_at_ms": 1797000000000, "duration_ms": 420 }
+    },
+    {
+      "name": "a relay that timed out",
+      "record": {
+        "v": 1,
+        "outcome": "generic",
+        "reason": "relayFailed",
+        "failure": "timeout",
+        "received_at_ms": 1797000000000,
+        "duration_ms": 16100
+      }
+    },
+    {
+      "name": "a relay that refused the sign-in",
+      "record": {
+        "v": 1,
+        "outcome": "generic",
+        "reason": "relayFailed",
+        "failure": "authRefused",
+        "received_at_ms": 1797000000000,
+        "duration_ms": 300
+      }
+    },
+    {
+      "name": "nothing new to show",
+      "record": { "v": 1, "outcome": "generic", "reason": "nothingNew", "received_at_ms": 1797000000000, "duration_ms": 250 }
+    },
+    {
+      "name": "out of time",
+      "record": { "v": 1, "outcome": "generic", "reason": "expired", "received_at_ms": 1797000000000, "duration_ms": 29900 }
+    },
+    {
+      "name": "no community asked",
+      "record": { "v": 1, "outcome": "generic", "reason": "notQueried", "received_at_ms": 1797000000000, "duration_ms": 3 }
+    },
+    {
+      "name": "restricted",
+      "record": { "v": 1, "outcome": "generic", "reason": "restricted", "received_at_ms": 1797000000000, "duration_ms": 500 }
+    },
+    {
+      "name": "picked but not showable",
+      "record": { "v": 1, "outcome": "generic", "reason": "unshowable", "received_at_ms": 1797000000000, "duration_ms": 700 }
+    }
+  ]
+}

@@ -26,7 +26,7 @@ import '../channels/channel.dart';
 import '../channels/channels_page/messages_activity.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/channels_provider.dart';
-import '../channels/unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 
 import '../../shared/auth/auth.dart';
 

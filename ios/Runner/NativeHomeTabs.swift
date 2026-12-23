@@ -135,13 +135,24 @@ private final class HomeTabHost: UIView {
     // Give the controller room for its normal bottom layout, then align the
     // system bar with this platform view's safe-area-adjusted slot.
     let height: CGFloat = 240
-    tabs.view.frame = CGRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
+    // Match the iPad's 62 pt system capsule to the 56 pt New button.
+    // Measure before scaling so UIKit reports untransformed item geometry.
+    let sidebar = traitCollection.userInterfaceIdiom == .pad &&
+      traitCollection.horizontalSizeClass == .regular
+    let scale: CGFloat = sidebar ? 56.0 / 62.0 : 1
+    let width = sidebar ? bounds.width / scale : bounds.width
+    tabs.view.transform = .identity
+    tabs.view.frame = CGRect(x: bounds.midX - width / 2, y: bounds.height - height, width: width, height: height)
     tabs.view.layoutIfNeeded()
     let bar = tabs.tabBar.convert(tabs.tabBar.bounds, to: self)
     // The system reserves a bottom inset inside the tab bar's own bounds.
     let frame = tabs.tabBar.items?.first?.accessibilityFrame ?? .zero
     let itemCenter = frame.isEmpty ? bar.midY - 10 : convert(frame, from: nil).midY
-    tabs.view.frame.origin.y += bounds.midY - itemCenter
+    let distance = itemCenter - tabs.view.center.y
+    tabs.view.transform = CGAffineTransform(scaleX: scale, y: scale)
+    // UIKit offsets the scaled glass below its layout center on iPad.
+    let glassOffset: CGFloat = sidebar ? 4.5 : 0
+    tabs.view.center.y = bounds.midY - distance * scale - glassOffset
   }
 }
 

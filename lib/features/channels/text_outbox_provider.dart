@@ -77,6 +77,8 @@ final queueConversationTextProvider = Provider(
         bool personal = false,
         String? implicitSoloAgent,
         NostrEvent? possiblySent,
+        bool failed = false,
+        List<String>? sentDmPartners,
       }) async {
         if (scope == null || ref.read(textOutboxScopeProvider) != scope) {
           throw ActiveCommunityChangedError('Queued send changed communities.');
@@ -85,12 +87,17 @@ final queueConversationTextProvider = Provider(
         // keeps the recipients it was signed with. Any other DM row keeps
         // its partners and typed mentions, and this build decides its tags
         // when it's signed, from the same rule as a live send.
+        // A refused send carries the partners its own send resolved, so the
+        // row can't be narrower than what the message was addressed with, and
+        // nothing is looked up again.
         final dmPartners = possiblySent == null && channel?.isDm == true
             ? [
-                for (final partner in dmParticipantPubkeys(
-                  channel!,
-                  _queuedDmRoster(ref, channelId),
-                ))
+                for (final partner
+                    in sentDmPartners ??
+                        dmParticipantPubkeys(
+                          channel!,
+                          _queuedDmRoster(ref, channelId),
+                        ))
                   if (partner.toLowerCase() != scope.pubkey.toLowerCase())
                     partner.toLowerCase(),
               ]
@@ -110,36 +117,45 @@ final queueConversationTextProvider = Provider(
               )
             : recipients;
         try {
-          await ref.read(textOutboxStoreProvider).enqueue(scope, id, (
-            channelId: channelId,
-            parentId: parentId,
-            rootId: rootId,
-            text: text,
-            content: content,
-            recipients: resolved,
-            tags: tags,
-            implicitSoloAgent: implicitSoloAgent,
-            personal: personal,
-            dmPartners: dmPartners,
-            // Typed mentions, plus a 1:1 partner already known to be an
-            // agent, so a restart before the directory loads keeps its wake.
-            // A partner tagged only because its profile was missing or
-            // undecided isn't kept: signing decides that again from the
-            // profile it has then.
-            mentions: dmPartners == null
-                ? null
-                : [
-                    ...recipients,
-                    ?dmKnownAgentPartner(
-                      dmPartners,
-                      alreadyTagged: {
-                        for (final pubkey in recipients) pubkey.toLowerCase(),
-                      },
-                      knownAgentPubkeys: () => readSendAgentPubkeys(ref),
-                      profiles: () => ref.read(userCacheProvider),
-                    ),
-                  ],
-          ), possiblySent: possiblySent);
+          await ref
+              .read(textOutboxStoreProvider)
+              .enqueue(
+                scope,
+                id,
+                (
+                  channelId: channelId,
+                  parentId: parentId,
+                  rootId: rootId,
+                  text: text,
+                  content: content,
+                  recipients: resolved,
+                  tags: tags,
+                  implicitSoloAgent: implicitSoloAgent,
+                  personal: personal,
+                  dmPartners: dmPartners,
+                  // Typed mentions, plus a 1:1 partner already known to be an
+                  // agent, so a restart before the directory loads keeps its wake.
+                  // A partner tagged only because its profile was missing or
+                  // undecided isn't kept: signing decides that again from the
+                  // profile it has then.
+                  mentions: dmPartners == null
+                      ? null
+                      : [
+                          ...recipients,
+                          ?dmKnownAgentPartner(
+                            dmPartners,
+                            alreadyTagged: {
+                              for (final pubkey in recipients)
+                                pubkey.toLowerCase(),
+                            },
+                            knownAgentPubkeys: () => readSendAgentPubkeys(ref),
+                            profiles: () => ref.read(userCacheProvider),
+                          ),
+                        ],
+                ),
+                possiblySent: possiblySent,
+                failed: failed,
+              );
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');
           throw StateError(
@@ -270,7 +286,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     unawaited(drain());
   }
 
-  final subscription = store.changes.listen((_) => wake());
+  final subscription = store.deliverableChanges.listen((_) => wake());
   ref.listen(authProvider.select((auth) => auth.asData?.value.status), (_, _) {
     epoch++;
     wake();

@@ -31,6 +31,7 @@ class OrganizationJoinFailure implements Exception {
   OrganizationJoinFailure({
     required this.step,
     required this.cause,
+    this.hint,
     this.pubkey,
     this.subject,
     this.refusals = const [],
@@ -38,6 +39,7 @@ class OrganizationJoinFailure implements Exception {
 
   final OrganizationJoinStep step;
   final String cause;
+  final DenialHint? hint;
 
   /// The verified account at the start of this join.
   final String? subject;

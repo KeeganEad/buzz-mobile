@@ -10,6 +10,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/activity/thread_participation.dart';
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/channel_window.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
 import '../../shared/channels/open_channel_directory_storage.dart';
 import '../../shared/channels/saved_message_store.dart';
@@ -17,6 +18,7 @@ import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
+import 'channel_unread.dart' show recoveredHighlights;
 import 'channel_messages_provider.dart' show channelMessagesProvider;
 import 'channel_typing_provider.dart' show channelTypingProvider;
 import 'huddle_lifecycle_provider.dart' show huddleLifecycleProvider;
@@ -29,10 +31,11 @@ import 'saved_channel_page.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
 import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/profile/user_profile.dart';
 import 'thread_follows/thread_follows_provider.dart';
 import 'unread_badge/is_high_priority_event.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
-import 'unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'unread_badge/should_notify_for_event.dart';
 
 part 'channel_directory.dart';
@@ -41,6 +44,8 @@ part 'huddle_creation_receipts.dart';
 part 'channel_lookup.dart';
 part 'channel_unread_deletions.dart';
 part 'channel_unread_catch_up.dart';
+part 'channel_carry_readiness.dart';
+part 'channel_catch_up_pages.dart';
 part 'channel_snapshot.dart';
 part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
@@ -151,6 +156,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;
   bool _hasLoaded = false;
+  // Latest markers have no complete message or history window. Only list
+  // highlights and explicit Mark read opt into them.
+  final _restoredMarkers = <String, Map<String, ObservedUnreadEvent>>{};
+  Future<void>? _loadingHighlights;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
   bool _backgroundRefreshInFlight = false;
@@ -161,6 +170,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
   bool _hasAuthoritativeMemberships = false;
+  bool _visibilityConfirmed = false;
+  int _followRevision = 0;
+  int? _historyFollowRevision;
+  final _discardedWhileMuted = <String, _Discard>{};
   Map<String, NostrEvent> _directoryMetas = const {};
   // The scope and read times of [_directoryMetas]; a switch resets them.
   final _savedDirectory = _SavedDirectory();
@@ -208,6 +221,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ref.read(_openedAheadProvider)[channelId];
 
   bool get hasLoaded => _hasLoaded;
+
+  /// A restored list can be shown before this session confirms membership.
+  bool get hasConfirmedMembership => _hasConfirmedMembership;
+  bool _hasConfirmedMembership = false;
 
   /// Whether this scope has a reusable list from memory or local storage.
   /// Remains true during background revalidation and later refreshes.
@@ -261,6 +278,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // A cached snapshot is usable only within its relay and identity.
       // Never reuse another community or identity’s in-memory content.
       _hasLoaded = false;
+      _hasConfirmedMembership = false;
       _hasCachedSnapshot = false;
       _needsSnapshotRevalidation = false;
       _activity.clear();
@@ -268,6 +286,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _memberSnapshotPubkey = pubkey;
       _memberSnapshotsByChannelId = const {};
       _hasAuthoritativeMemberships = false;
+      _visibilityConfirmed = false;
+      _discardedWhileMuted.clear();
       _directoryMetas = const {};
       _savedDirectory.reset();
       _hiddenDmIds = const {};
@@ -277,6 +297,16 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // Retire any in-flight directory request: its response describes the
       // previous relay or identity and must not reach this scope's state.
       _refreshCoordinator.retireScope();
+    }
+    // Load this identity's own threads before a cached list can show its
+    // messages, so their Follow labels are right before the first connect,
+    // and never another identity's.
+    if (pubkey != null) {
+      _loadThreadInterestStores(pubkey);
+    } else {
+      _threadInterestPubkey = null;
+      _participatedRootIds = {};
+      _authoredRootIds = {};
     }
     final snapshot =
         (_hasLoaded ? state.value : null) ??
@@ -290,7 +320,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _listenQuietAgentMessages();
     _saveSnapshot = pubkey == null
         ? null
-        : _captureSnapshotWriter(pubkey, relayBaseUrl);
+        : _captureSnapshotWriter(pubkey, relayBaseUrl, snapshot);
     final connected = Completer<void>();
     var connectionVersion = 0;
     final sessionState = ref.read(relaySessionProvider);
@@ -356,6 +386,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _buildGeneration++;
       _refreshCoordinator.retireInFlight();
       _clearLiveSubscriptions();
+      _loadingHighlights = null;
+      _restoredMarkers.clear();
       _latestObservedByChannel.clear();
       _observedUnreadEventsByChannel.clear();
       _observedUnreadRevisions.touchAll();
@@ -372,9 +404,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // Install local data before starting work that can notify listeners.
       unawaited(
         Future<void>.microtask(() async {
-          if (waitingForInitialConnection) await connected.future;
+          await _loadingHighlights;
           if (!ref.mounted || buildGeneration != _buildGeneration) return;
           _listenThreadFollows();
+          if (waitingForInitialConnection) {
+            await connected.future;
+            if (!ref.mounted || buildGeneration != _buildGeneration) return;
+          }
           await _refreshInBackground();
         }),
       );
@@ -387,18 +423,26 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     );
   }
 
+  Future<List<Channel>>? _listFetch;
+
   Future<List<Channel>> _fetch({
     bool subscribeLive = false,
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
   }) async {
-    final channels = await _fetchChannels(
+    final fetch = _listFetch = _fetchChannels(
       subscribeLive: subscribeLive,
       fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
     );
-    _hasLoaded = true;
-    return channels;
+    try {
+      final channels = await fetch;
+      _hasConfirmedMembership = true;
+      _hasLoaded = true;
+      return channels;
+    } finally {
+      if (identical(fetch, _listFetch)) _listFetch = null;
+    }
   }
 
   Future<List<Channel>> _fetchChannels({
@@ -559,7 +603,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
+    // A quick rejoin can supersede the detached catch-up for this roster.
+    _discardedWhileMuted.removeWhere((id, _) => !memberChannelIds.contains(id));
     _hasAuthoritativeMemberships = true;
+    _visibilityConfirmed = hiddenDmIds != null;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
     // then incomplete, so it stays counted as unread and is retried.
     if (hiddenDmIds != null) _hiddenDmIds = Set.unmodifiable(hiddenDmIds);
@@ -738,6 +785,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     required String operation,
     Set<String>? failedChannelIds,
     bool optional = false,
+    bool Function()? eligible,
   }) async {
     final requests = <List<NostrFilter>>[];
     var channelValues = 0;
@@ -759,6 +807,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       start < requests.length;
       start += _historyRequestConcurrency
     ) {
+      if (eligible != null && !eligible()) return null;
       final wave = requests.sublist(
         start,
         min(start + _historyRequestConcurrency, requests.length),
@@ -766,6 +815,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       final results = await Future.wait(
         wave.map((request) async {
           try {
+            if (eligible != null) {
+              return await session.queryWhileEligible(request, eligible);
+            }
             return await session.queryRelay(request);
           } catch (error) {
             // Per-filter fallback would re-run the timed-out work another way.
@@ -840,59 +892,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }
     if (deadline) return null;
     return events;
-  }
-
-  /// Build a [Channel] from a kind:39000 metadata event.
-  ///
-  /// [displayNames] maps lowercase participant pubkey → resolved label and is
-  /// used to populate [Channel.participants] for DMs so [Channel.displayLabel]
-  /// can render real names instead of the relay-canonical "DM" name.
-  Channel _channelFromMeta(
-    NostrEvent event,
-    ChannelData data,
-    MembershipAuthorityStore authorities, {
-    required bool isMember,
-    Map<String, String> displayNames = const {},
-  }) {
-    final participants = data.channelType == 'dm'
-        ? [
-            for (final pk in data.participantPubkeys)
-              displayNames[pk.toLowerCase()] ?? shortPubkey(pk),
-          ]
-        : const <String>[];
-    return Channel(
-      id: data.id,
-      name: data.name,
-      channelType: data.channelType,
-      labels: data.labels,
-      visibility: data.visibility,
-      description: data.description,
-      topic: data.topic,
-      createdBy: data.creator ?? event.pubkey,
-      createdAt: data.createdAt,
-      memberCount: 0,
-      lastMessageAt: null,
-      // `archivedAt` doubles as both the archived-state flag and the timestamp.
-      // The kind:39000 metadata only carries `["archived", "true"]`, not the
-      // moment of archival, so we stamp the event's `createdAt` — that's when
-      // the relay republished the metadata, which is the closest signal we have.
-      archivedAt: data.isArchived
-          ? DateTime.fromMillisecondsSinceEpoch(
-              event.createdAt * 1000,
-              isUtc: true,
-            )
-          : null,
-      participants: participants,
-      participantPubkeys: data.participantPubkeys,
-      isMember: isMember,
-      ttlSeconds: data.ttlSeconds,
-      ttlDeadline: data.ttlDeadline,
-      isUnlisted: data.isUnlisted,
-      joinsAsGuest: data.joinsAsGuest,
-      authorityScope: authorities.scope,
-      membershipAuthority: data.membershipAuthority,
-      metadataRevision: (createdAt: event.createdAt, id: event.id),
-    );
   }
 
   void _publishUnreadCatchUp(Map<String, int> recordedAtByChannel) {
@@ -972,6 +971,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       mutedChannelIdsOf(ref.read(channelMutesProvider));
 
   void clearObservedUnreadForChannel(String channelId) {
+    // Live coverage says nothing about newer offline markers. The display
+    // view checks those against the read timestamp itself.
     _latestObservedByChannel.remove(channelId);
     _fullUnreadWindows.remove(channelId);
     if (_observedUnreadEventsByChannel.remove(channelId) != null) {

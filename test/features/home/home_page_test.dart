@@ -1,3 +1,9 @@
+import 'package:buzz/features/profile/profile_provider.dart'
+    show profileProvider;
+import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
+import 'package:buzz/shared/widgets/buzz_search_field.dart';
+import 'package:buzz/shared/widgets/composer_geometry.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -55,8 +61,10 @@ import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/search/search_page.dart';
+import 'package:buzz/features/search/search_provider.dart';
 import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/pinned_activity_controls.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -336,7 +344,11 @@ void main() {
     final chat = tester.element(find.text('Conversation'));
     expect(
       874 - MediaQuery.viewPaddingOf(chat).bottom,
-      lessThan(tester.getRect(find.byType(MessagesNavigationBar)).top),
+      closeTo(
+        tester.getRect(find.byType(MessagesNavigationBar)).top -
+            (expressiveToolbar ? 12 : 24),
+        .01,
+      ),
     );
     // A sheet over the chat isn't left beneath the bar.
     unawaited(
@@ -1505,11 +1517,21 @@ void main() {
     final signal = tester
         .widget<ChannelsPage>(find.byType(ChannelsPage, skipOffstage: false))
         .tabReselection!;
+    final clicks = <Object?>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') clicks.add(call.arguments);
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
     tester
         .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
         .selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
     expect(find.text('Open chat'), findsNothing);
+    expect(clicks, ['HapticFeedbackType.selectionClick']);
     expect(signal.value, 0);
   });
 
@@ -1561,6 +1583,71 @@ void main() {
     expect(find.text('Old community chat', skipOffstage: false), findsNothing);
   });
 
+  testWidgets('iPad keeps phone controls inside the list pane', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final size in [const Size(820, 1180), const Size(1180, 820)]) {
+      tester.view.physicalSize = size;
+      await pumpMessages(tester, await buildHome(agentsTab: true));
+      final list = tester.getRect(find.byType(ChannelsPage));
+      expect(list.width, lessThan(size.width / 2));
+      expect(homeTabsParams?['search'], isTrue);
+      expect(nativeNavigationControl('Your profile'), findsOneWidget);
+      expect(nativeNavigationControl('Search'), findsNothing);
+      for (final tab in ['activity', 'search', 'messages']) {
+        await selectNativeTab(tab);
+        await tester.pumpAndSettle();
+        if (tab == 'activity') {
+          expect(nativeNavigationControl('Your profile'), findsOneWidget);
+          expect(nativeNavigationControl('Search'), findsNothing);
+        }
+        if (tab == 'search') {
+          expect(tester.getRect(find.byType(SearchPage)).width, list.width);
+        }
+        final tabs = tester.getRect(find.byType(MessagesNavigationBar));
+        final compose = tester.getRect(
+          find.byKey(const ValueKey('home-bottom-new')),
+        );
+        expect(compose.left - tabs.right, 8);
+        expect(list.right - compose.right, tabs.left - list.left);
+        expect(tabs.left, greaterThanOrEqualTo(list.left));
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iPad centers the resting composer beside the tabs', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.view.physicalSize = const Size(1180, 820);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 20);
+    tester.view.padding = tester.view.viewPadding;
+    await pumpMessages(tester, await buildHome(pinGeneral: true));
+    await tester.tap(find.bySemanticsLabel('Open pinned General'));
+    await tester.pumpAndSettle();
+    for (final size in [const Size(1180, 820), const Size(820, 1180)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final row = tester.getRect(find.byKey(const ValueKey('home-bottom-new')));
+      final field = tester.getRect(
+        find.byKey(const ValueKey('composer-surface')),
+      );
+      final tabs = tester.getRect(find.byType(MessagesNavigationBar));
+      expect(tabs.height, mobileTabBarHeight);
+      expect(row.center.dy, tabs.center.dy);
+      expect(field.center.dy, closeTo(tabs.center.dy, 0.5));
+    }
+    await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await tester.pumpAndSettle();
+    final position = tester.widget<Transform>(
+      find.byKey(const ValueKey('composer-position-transition')),
+    );
+    expect(position.transform.getTranslation().y, 0);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('a tablet keeps its tab bar to the list on every tab', (
     tester,
   ) async {
@@ -1570,6 +1657,78 @@ void main() {
     await pumpMessages(tester, await buildHome(agentsTab: true));
     MessagesNavigationBar bar() =>
         tester.widget(find.byType(MessagesNavigationBar));
+    expect(bar().showSearch, isTrue);
+    final heading = find.descendant(
+      of: find.byType(ChannelsPage),
+      matching: find.bySemanticsLabel('Messages'),
+    );
+    expect(tester.getSemantics(heading).getSemanticsData().headingLevel, 1);
+    bar().selectTab(MobileTab.search);
+    await tester.pumpAndSettle();
+    final search = find.byType(SearchPage);
+    final field = find.descendant(
+      of: search,
+      matching: find.byType(EditableText),
+    );
+    final state = tester.state<EditableTextState>(field);
+    await tester.enterText(field, 'alpha');
+    await tester.pumpAndSettle();
+    final pane = ConversationPaneScope.maybeOf(tester.element(search))!;
+    openWorkingChat(tester, pane, staged: () => false, label: 'Search detail');
+    await tester.pumpAndSettle();
+    for (final key in [LogicalKeyboardKey.keyK, LogicalKeyboardKey.keyT]) {
+      state.widget.focusNode.unfocus();
+      await tester.pumpAndSettle();
+      await pressModShortcut(tester, key);
+      await tester.pumpAndSettle();
+      expect(tester.state<EditableTextState>(field), same(state));
+      expect(state.widget.focusNode.hasFocus, isTrue);
+      expect(find.text('Search detail'), findsOneWidget);
+      final query = key == LogicalKeyboardKey.keyK ? 'Gen' : 'Gene';
+      await tester.enterText(field, query);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      final results = ProviderScope.containerOf(
+        tester.element(search),
+      ).read(searchProvider);
+      expect(state.widget.controller.text, query);
+      expect(results.query, query);
+      expect(
+        results.channelResults.map((channel) => channel.name),
+        contains('General'),
+      );
+      expect(find.text('Search detail'), findsOneWidget);
+    }
+    state.widget.focusNode.unfocus();
+    await tester.pumpAndSettle();
+    expect(
+      MediaQuery.viewPaddingOf(
+        tester.element(find.text('Search detail')),
+      ).bottom,
+      0,
+    );
+    expect(
+      MediaQuery.viewPaddingOf(tester.element(search)).bottom,
+      greaterThan(0),
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Search detail'), findsNothing);
+    expect(search, findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.messages);
+    bar().selectTab(MobileTab.activity);
+    await tester.pumpAndSettle();
+    bar().selectTab(MobileTab.search);
+    await tester.pumpAndSettle();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(bar().selectedTab, MobileTab.activity);
+    bar().selectTab(MobileTab.messages);
+    await tester.pumpAndSettle();
     final listRight = tester.getRect(find.byType(ChannelsPage)).right;
     for (final tab in MobileTab.values) {
       bar().selectTab(tab);
@@ -2247,61 +2406,451 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('Duo restores Activity already split on the first frame', (
+  for (final (device, size, sidebar) in [
+    ('Duo', const Size(951, 669), 375.0),
+    ('iPad landscape', const Size(1180, 820), 394.5),
+    ('iPad portrait', const Size(820, 1180), 394.5),
+  ]) {
+    testWidgets('$device restores Activity already split on the first frame', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      if (device == 'Duo') {
+        tester.view.viewPadding = const FakeViewPadding(right: 76);
+      }
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
+      await pumpMessages(tester, await buildHome());
+      await selectNativeTab('activity');
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(
+          find.ancestor(
+            of: find.byIcon(BuzzIcons.messageCircle),
+            matching: find.byType(CircleAvatar),
+          ),
+        ),
+        const Size.square(64),
+      );
+      await tester.ensureVisible(find.text('All Activity'));
+      await tester.pumpAndSettle();
+      final segment = find.text('All Activity');
+      final beforeSwitch = tester.getRect(segment);
+      final line = find.byKey(const ValueKey('activity-rest-divider'));
+      if (device != 'Duo') {
+        expect(line, findsOneWidget);
+        final backdrop = find.byKey(const ValueKey('updates-toolbar-blur'));
+        double opacity() =>
+            tester.widget<FadeTransition>(backdrop).opacity.value;
+        expect(opacity(), 0);
+        final scroll = Scrollable.of(tester.element(backdrop)).position;
+        scroll.jumpTo(160);
+        await tester.pump();
+        expect(opacity(), 1);
+        // The same native edge must cover the full pane, including video
+        // avatars. A Flutter filter adds a second blur over each video.
+        final edge = find.descendant(
+          of: backdrop,
+          matching: find.byType(UiKitView),
+        );
+        final material = tester.widget<UiKitView>(edge);
+        expect(material.viewType, IosNavigationBar.viewType);
+        expect(material.creationParams, containsPair('materialOnly', true));
+        expect(tester.getSize(edge).width, sidebar);
+        expect(
+          find.descendant(of: backdrop, matching: find.byType(BackdropFilter)),
+          findsNothing,
+        );
+        // Fling straight to the top. The native surface and tint should
+        // fade together, even if the scroll skips the last few points.
+        scroll.jumpTo(0);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(opacity(), inExclusiveRange(0, 1));
+        scroll.jumpTo(160);
+        await tester.pump();
+        expect(opacity(), 1);
+        scroll.jumpTo(0);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(opacity(), 0);
+        await tester.pumpAndSettle();
+      }
+      final tabsBefore = tester.getRect(inboxTabs);
+      await tester.tap(find.text('All Activity'));
+      if (device != 'Duo') {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(inboxTabs, findsNWidgets(2));
+        for (final element in inboxTabs.evaluate()) {
+          expect(
+            tester.getRect(find.byElementPredicate((e) => e == element)),
+            tabsBefore,
+          );
+        }
+      }
+      await tester.pumpAndSettle();
+      if (device != 'Duo') {
+        expect(line, findsOneWidget);
+        expect(tester.getRect(segment), beforeSwitch);
+      }
+      final chat = openWorkingChat(
+        tester,
+        activityPane(tester),
+        staged: () => false,
+        label: 'Activity detail',
+      );
+      await tester.pumpAndSettle();
+      final detail = find.text('Activity detail');
+      final rect = tester.getRect(detail);
+      final divider = find.byKey(const ValueKey('duo-divider'));
+      expect(divider, findsOneWidget);
+      Navigator.of(tester.element(detail)).push(
+        ConversationPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Nested page')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.dragFrom(
+        Offset(rect.left + 4, 300),
+        Offset((size.width - sidebar) * .8, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Nested page'), findsNothing);
+      expect(tester.getRect(detail), rect);
+      expect(divider, findsOneWidget);
+      final tabs = tester.getRect(inboxTabs);
+      expect(rect.left, greaterThanOrEqualTo(sidebar));
+      for (final destination in ['messages', 'search']) {
+        await selectNativeTab(destination);
+        await tester.pumpAndSettle();
+        expect(detail, findsNothing);
+        await selectNativeTab('activity');
+        for (final ms in [0, 16, 100, 150]) {
+          await tester.pump(Duration(milliseconds: ms));
+          expect(
+            tester.getRect(detail),
+            rect,
+            reason: 'return from $destination after $ms ms',
+          );
+          expect(tester.getRect(inboxTabs), tabs);
+        }
+        await tester.pumpAndSettle();
+        expect(chat.mounts(), 1);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+  testWidgets('iPad shares and restores its dragged sidebar width', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(951, 669);
-    tester.view.viewPadding = const FakeViewPadding(right: 76);
-    tester.view.padding = tester.view.viewPadding;
     addTearDown(tester.view.reset);
-    await pumpMessages(tester, await buildHome());
-    await selectNativeTab('activity');
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('All Activity'));
-    await tester.pumpAndSettle();
-    final chat = openWorkingChat(
-      tester,
-      activityPane(tester),
-      staged: () => false,
-      label: 'Activity detail',
-    );
-    await tester.pumpAndSettle();
-    final detail = find.text('Activity detail');
-    final rect = tester.getRect(detail);
+    tester.view.physicalSize = const Size(1210, 834);
+    final home = await buildHome();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('ipad.listWidth.v1', 280);
+    await pumpMessages(tester, home);
     final divider = find.byKey(const ValueKey('duo-divider'));
-    expect(divider, findsOneWidget);
-    Navigator.of(tester.element(detail)).push(
-      ConversationPageRoute<void>(
-        builder: (_) => const Scaffold(body: Text('Nested page')),
-      ),
+    double width() => tester.getTopLeft(divider).dx;
+    expect(width(), 394.5);
+    await tester.drag(divider, const Offset(-150, 0));
+    await tester.pumpAndSettle();
+    expect(width(), 394.5);
+    expect(prefs.getDouble('ipad.listWidth.v1'), 280);
+    final drag = await tester.startGesture(tester.getCenter(divider));
+    await drag.moveBy(const Offset(100, 0));
+    await tester.pump();
+    expect(tester.getSize(find.byType(ChannelsPage)).width, 494.5);
+    await drag.up();
+    await tester.pumpAndSettle();
+    await selectNativeTab('search');
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(SearchPage)).width, 494.5);
+    expect(
+      tester.getRect(find.byType(MessagesNavigationBar)).right,
+      lessThan(494.5),
     );
+    tester.view.physicalSize = const Size(834, 1210);
     await tester.pumpAndSettle();
-    await tester.dragFrom(Offset(rect.left + 4, 300), const Offset(400, 0));
+    expect(width(), 416.5);
+    expect(tester.getSize(find.byType(SearchPage)).width, 416.5);
+    tester.view.physicalSize = const Size(768, 1024);
     await tester.pumpAndSettle();
-    expect(find.text('Nested page'), findsNothing);
-    expect(tester.getRect(detail), rect);
-    expect(divider, findsOneWidget);
-    final tabs = tester.getRect(inboxTabs);
-    expect(rect.left, greaterThanOrEqualTo(375));
-    for (final destination in ['messages', 'search']) {
-      await selectNativeTab(destination);
-      await tester.pumpAndSettle();
-      expect(detail, findsNothing);
-      await selectNativeTab('activity');
-      for (final ms in [0, 16, 100, 150]) {
-        await tester.pump(Duration(milliseconds: ms));
-        expect(
-          tester.getRect(detail),
-          rect,
-          reason: 'return from $destination after $ms ms',
-        );
-        expect(tester.getRect(inboxTabs), tabs);
-      }
-      await tester.pumpAndSettle();
-      expect(chat.mounts(), 1);
-    }
+    expect(divider, findsNothing);
+    expect(tester.getSize(find.byType(SearchPage)).width, 383.5);
+    tester.view.physicalSize = const Size(1210, 834);
+    await tester.pumpAndSettle();
+    expect(width(), 494.5);
+    tester.view.physicalSize = const Size(500, 820);
+    await tester.pumpAndSettle();
+    expect(divider, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.view.physicalSize = const Size(1210, 834);
+    await prefs.reload();
+    await pumpMessages(tester, home);
+    expect(width(), 494.5);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+    'Android shares the split across tabs and restores it after folding',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const open = Size(914, 686);
+      tester.view.physicalSize = const Size(1440, 900);
+      await pumpMessages(
+        tester,
+        await buildHome(
+          agentsTab: true,
+          extensions: const [_PageExtension(count: 12)],
+        ),
+      );
+      final divider = find.byKey(const ValueKey('duo-divider'));
+      await tester.drag(divider, const Offset(400, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(divider).dx, 720);
+      final chat = openWorkingChat(
+        tester,
+        messagesPane(tester),
+        staged: () => false,
+      );
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(680, 900);
+      await tester.pump();
+      expect(tester.getCenter(divider).dx, 340);
+      expect(tester.getSize(find.byType(ChannelsPage)).width, 340);
+      expect(MediaQuery.sizeOf(chat.context()).width, 339);
+      expect(
+        tester.getRect(find.text('Conversation')).right,
+        lessThanOrEqualTo(680),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1114, 900);
+      tester.view.displayFeatures = const [
+        ui.DisplayFeature(
+          bounds: Rect.fromLTWH(540, 0, 34, 900),
+          type: ui.DisplayFeatureType.hinge,
+          state: ui.DisplayFeatureState.postureFlat,
+        ),
+      ];
+      await tester.pumpAndSettle();
+      expect(divider, findsNothing);
+      final list = find.byType(ChannelsPage);
+      final inset = DuoToolbarScope.maybeOf(
+        tester.element(list),
+      )!.contentInsets;
+      expect(tester.getRect(list).right - inset.right, 540);
+      final detailInset = DuoToolbarScope.maybeOf(
+        chat.context(),
+      )!.contentInsets;
+      expect(
+        tester.getRect(find.text('Conversation')).left + detailInset.left,
+        574,
+      );
+      messagesPane(tester).clear();
+      tester.view.resetDisplayFeatures();
+      tester.view.physicalSize = open;
+      await tester.pumpAndSettle();
+      await tester.drag(divider, const Offset(-82, 0));
+      await tester.pumpAndSettle();
+      final badge = find.ancestor(
+        of: find.byIcon(BuzzIcons.messageCircle),
+        matching: find.byType(CircleAvatar),
+      );
+      expect(tester.getSize(badge), const Size.square(64));
+      expect(tester.getCenter(divider).dx, 375);
+      await tester.dragFrom(
+        tester.getCenter(divider) - const Offset(2, 0),
+        const Offset(50, 0),
+      );
+      await tester.pumpAndSettle();
+      for (final entry in {
+        MobileTab.messages: ChannelsPage,
+        MobileTab.search: SearchPage,
+        MobileTab.activity: ActivityPage,
+        MobileTab.home: CatchUpPage,
+      }.entries) {
+        final bar = find.byType(MessagesNavigationBar);
+        tester.widget<MessagesNavigationBar>(bar).selectTab(entry.key);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(find.byType(entry.value)).width,
+          425,
+          reason: entry.key.name,
+        );
+        if (entry.key == MobileTab.activity || entry.key == MobileTab.home) {
+          final inbox = find.descendant(
+            of: find.byType(entry.value),
+            matching: find.byType(ActivityScrollScaffold),
+          );
+          expect(
+            tester.widget<ActivityScrollScaffold>(inbox).backgroundColor,
+            tester.element(bar).buzz.surfaceApp,
+            reason: entry.key.name,
+          );
+        }
+        expect(tester.getCenter(badge).dx, (426 + open.width) / 2);
+        expect(
+          tester.getRect(find.byKey(const ValueKey('home-bottom-new'))).right,
+          lessThanOrEqualTo(425),
+        );
+      }
+      tester.view.physicalSize = const Size(457, 686);
+      await tester.pumpAndSettle();
+      expect(divider, findsNothing);
+      tester.view.physicalSize = open;
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(divider).dx, 425);
+      final bar = find.byType(MessagesNavigationBar);
+      expect(tester.widget<MessagesNavigationBar>(bar).axis, Axis.horizontal);
+      tester.view.displayFeatures = const [
+        ui.DisplayFeature(
+          bounds: Rect.fromLTWH(457, 0, 0, 686),
+          type: ui.DisplayFeatureType.fold,
+          state: ui.DisplayFeatureState.postureFlat,
+        ),
+        ui.DisplayFeature(
+          bounds: Rect.fromLTWH(862, 0, 52, 52),
+          type: ui.DisplayFeatureType.cutout,
+          state: ui.DisplayFeatureState.unknown,
+        ),
+      ];
+      await tester.pumpAndSettle();
+      expect(tester.widget<MessagesNavigationBar>(bar).axis, Axis.vertical);
+      expect(
+        MediaQuery.displayFeaturesOf(
+          tester.element(divider),
+        ).where((feature) => feature.type == ui.DisplayFeatureType.cutout),
+        isEmpty,
+      );
+      final tabs = tester.getRect(bar);
+      final create = tester.getRect(
+        find.byKey(const ValueKey('home-bottom-new')),
+      );
+      expect(tabs.left, greaterThanOrEqualTo(open.width - 76));
+      expect(create.center.dx, tabs.center.dx);
+      expect(create.top, greaterThan(tabs.bottom));
+      expect(find.byKey(const ValueKey('home-rail-profile')), findsOneWidget);
+      final rail = find.byKey(const ValueKey('android-fold-rail'));
+      final theme = tester.element(bar);
+      Color? railColor() => tester.widget<Material>(rail).color;
+      expect(railColor(), theme.colors.surface);
+      tester.widget<MessagesNavigationBar>(bar).selectTab(MobileTab.messages);
+      await tester.pumpAndSettle();
+      openWorkingChat(tester, messagesPane(tester), staged: () => false);
+      await tester.pumpAndSettle();
+      expect(railColor(), theme.buzz.surfaceApp);
+      expect(tester.getRect(bar), tabs);
+      final back = find.descendant(of: rail, matching: find.byTooltip('Back'));
+      expect(back, findsNothing);
+      final pane = messagesPane(tester);
+      final selected = pane.selectedId;
+      var taps = 0;
+      final revision = ValueNotifier(1);
+      addTearDown(revision.dispose);
+      unawaited(
+        pane.detailNavigator!.push(
+          ConversationPageRoute<void>(
+            builder: (context) => HookBuilder(
+              builder: (context) {
+                final version = useValueListenable(revision);
+                ConversationRailBackScope.useHuddle(context, 'Huddle', () {
+                  taps += version;
+                });
+                return Scaffold(
+                  body: Text(
+                    ConversationPaneScope.showsBackOf(context)
+                        ? 'Header Back'
+                        : 'Nested chat',
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(back, findsOneWidget);
+      expect(find.text('Nested chat'), findsOneWidget);
+      final huddle = find.descendant(
+        of: rail,
+        matching: find.byTooltip('Huddle'),
+      );
+      expect(huddle, findsOneWidget);
+      final profile = find.byKey(const ValueKey('home-rail-profile'));
+      expect(
+        tester.getRect(profile).bottom,
+        lessThan(tester.getRect(huddle).top),
+      );
+      expect(tester.getRect(huddle).bottom, lessThan(tester.getRect(back).top));
+      final extensions = find.descendant(
+        of: rail,
+        matching: find.byType(ExtensionDestinationButton),
+      );
+      expect(extensions.evaluate().length, inInclusiveRange(1, 11));
+      final button = find.byKey(const ValueKey('channel-huddle-button'));
+      final initial = tester.widget(button);
+      revision.value = 2;
+      await tester.pumpAndSettle();
+      expect(tester.widget(button), same(initial));
+      await tester.tap(huddle);
+      expect(taps, 2);
+      final nav = tester.widget(bar);
+      final profileControl = tester.widget(profile);
+      final paneFeatures = MediaQuery.displayFeaturesOf(
+        tester.element(divider),
+      );
+      for (final bottom in [80.0, 160.0, 240.0]) {
+        tester.view.displayFeatures = [
+          for (final feature in tester.view.displayFeatures)
+            ui.DisplayFeature(
+              bounds: feature.bounds,
+              type: feature.type,
+              state: feature.state,
+            ),
+        ];
+        tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+        await tester.pumpAndSettle();
+        expect(tester.widget(profile), same(profileControl));
+        expect(tester.widget(bar), same(nav));
+        expect(
+          MediaQuery.displayFeaturesOf(tester.element(divider)),
+          same(paneFeatures),
+        );
+      }
+      expect(
+        tester.getRect(find.byKey(const ValueKey('home-bottom-new'))).bottom,
+        lessThanOrEqualTo(open.height - 240),
+      );
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      await tester.tap(huddle);
+      expect(taps, 4);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(back, findsNothing);
+      expect(huddle, findsNothing);
+      expect(pane.selectedId, selected);
+      await tester.tap(
+        find.descendant(of: bar, matching: find.bySemanticsLabel('Search')),
+      );
+      await tester.pumpAndSettle();
+      expect(railColor(), theme.colors.surface);
+      expect(find.byType(SearchPage), findsOneWidget);
+      // Removing the fold alone must update the layout, even at the same size.
+      tester.view.displayFeatures = [];
+      await tester.pumpAndSettle();
+      expect(rail, findsNothing);
+      expect(tester.widget<MessagesNavigationBar>(bar).axis, Axis.horizontal);
+      expect(MediaQuery.displayFeaturesOf(tester.element(divider)), isEmpty);
+      tester.view.physicalSize = const Size(457, 686);
+      await tester.pumpAndSettle();
+      expect(tester.widget<MessagesNavigationBar>(bar).axis, Axis.horizontal);
+      expect(find.byType(SearchPage), findsOneWidget);
+    },
+  );
 
   testWidgets('Duo remembers the shared divider and follows the book fold', (
     tester,
@@ -3523,16 +4072,41 @@ void main() {
       addTearDown(tester.view.reset);
       var soloReads = 0;
       void onSoloRead() => soloReads++;
-      await pumpMessages(tester, await buildHome(onSoloRead: onSoloRead));
+      final self = 'b' * 64;
+      final profiles = _HomeProfiles();
+      final overrides = [
+        myPubkeyProvider.overrideWithValue(self),
+        userCacheProvider.overrideWith(() => profiles),
+      ];
+      await pumpMessages(
+        tester,
+        await buildHome(onSoloRead: onSoloRead, overrides: overrides),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)),
+      );
+      expect(profiles.background, isNot(contains(self)));
+      expect(
+        find.descendant(
+          of: find.byTooltip('Your profile'),
+          matching: find.byIcon(BuzzIcons.user),
+        ),
+        findsOneWidget,
+      );
+      container
+          .read(userCacheProvider.notifier)
+          .put(UserProfile(pubkey: self, displayName: 'Cached name'));
       await tester.pumpAndSettle();
+      expect(container.exists(profileProvider), isFalse);
       expect(find.byTooltip('Messages'), findsNothing);
       expect(find.byTooltip('Solo'), findsNothing);
       expect(find.text('Personal workspace'), findsOneWidget);
+      expect(find.byTooltip('Your profile').hitTestable(), findsOneWidget);
       expect(find.text('General'), findsOneWidget);
       final header = tester.widget<FrostedAppBar>(find.byType(FrostedAppBar));
       expect(header.useNativeNavigation, isFalse);
       expect(header.nativeLargeTitle, isFalse);
-      expect(header.alwaysFrosted, isTrue);
+      expect(header.alwaysFrosted, isFalse);
       expect(header.titleStyle?.fontSize, 17);
       expect(header.centerTitle, isTrue);
       final search = find.descendant(
@@ -3552,11 +4126,11 @@ void main() {
       expect(find.text('Search...'), findsNothing);
       expect(
         tester.getCenter(community).dx,
-        lessThan(tester.getCenter(find.text('Messages')).dx),
+        lessThan(tester.getCenter(headerFinder).dx),
       );
       expect(
         tester.getCenter(options).dx,
-        greaterThan(tester.getCenter(find.text('Messages')).dx),
+        greaterThan(tester.getCenter(headerFinder).dx),
       );
       expect(search, findsOneWidget);
       final beforeRefresh = soloReads;
@@ -3669,6 +4243,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Switch community'), findsOneWidget);
       expect(find.text('Agents'), findsOneWidget);
+      expect(find.text('Settings'), findsNothing);
+      if (expressiveToolbar) {
+        final menu = tester.widget<AndroidExpandingMenuButton>(
+          find
+              .byWidgetPredicate(
+                (w) =>
+                    w is AndroidExpandingMenuButton &&
+                    w.label == 'Community menu',
+              )
+              .first,
+        );
+        expect(menu.actions.take(2).map((item) => item.label), [
+          'Switch community',
+          'Agents',
+        ]);
+        expect(menu.dividerBefore, {1});
+      }
+      Navigator.of(tester.element(find.text('Agents').first)).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Your profile').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Cached name'), findsOneWidget);
+      final dot = find.byKey(const ValueKey('profile-presence-dot'));
+      expect(tester.getSize(dot), const Size.square(13));
+      final avatarStack = find
+          .ancestor(of: dot, matching: find.byType(Stack))
+          .first;
+      expect(
+        tester.getCenter(dot) - tester.getTopLeft(avatarStack),
+        const Offset(33, 33),
+      );
       expect(find.text('Settings'), findsOneWidget);
       await tester.tap(find.text('Settings'));
       final destination = find.text('Your profile destination');
@@ -3740,7 +4345,11 @@ void main() {
       expect(find.text('General'), findsOneWidget);
       await pumpMessages(
         tester,
-        await buildHome(longSolo: true, onSoloRead: onSoloRead),
+        await buildHome(
+          longSolo: true,
+          onSoloRead: onSoloRead,
+          overrides: overrides,
+        ),
       );
       await tester.pumpAndSettle();
       await tester.drag(
@@ -3761,6 +4370,9 @@ void main() {
     testWidgets('New opens creation actions with reduced motion $reduced', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(400, 860);
+      addTearDown(tester.view.reset);
       ValueNotifier<VoidCallback?>? chat;
       var created = 0;
       await pumpMessages(
@@ -3787,7 +4399,23 @@ void main() {
           .first;
       final menuBounds = tester.getRect(menu);
       // The button sits at the window's bottom, so its menu grows upward.
-      expect(menuBounds.bottom, closeTo(controlsBounds.bottom, 1));
+      if (expressiveToolbar) {
+        final close = tester.getRect(
+          find.byKey(const ValueKey('fab-menu-close')),
+        );
+        expect(close, controlsBounds);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('fab-menu-close')),
+            matching: find.byIcon(BuzzIcons.plus),
+          ),
+          findsOneWidget,
+        );
+        expect(menuBounds.height, 56);
+        expect(close.top - menuBounds.bottom, 20);
+      } else {
+        expect(menuBounds.bottom, closeTo(controlsBounds.bottom, 1));
+      }
       expect(menuBounds.top, lessThan(controlsBounds.top));
       final rows = ['New chat', 'New channel', 'New DM', 'New workspace'];
       final positions = rows.map(
@@ -3795,15 +4423,29 @@ void main() {
       );
       expect(positions, orderedEquals(positions.toList()..sort()));
       final divider = find.descendant(of: menu, matching: find.byType(Divider));
-      expect(
-        tester.getCenter(divider).dy,
-        inExclusiveRange(positions.elementAt(2), positions.last),
-      );
+      if (expressiveToolbar) {
+        expect(divider, findsNothing);
+        expect(positions.last - positions.elementAt(2), 60);
+      } else {
+        expect(
+          tester.getCenter(divider).dy,
+          inExclusiveRange(positions.elementAt(2), positions.last),
+        );
+      }
       for (final heading in ['Solo', 'Team']) {
         expect(
           find.descendant(of: menu, matching: find.text(heading)),
           findsNothing,
         );
+      }
+      if (expressiveToolbar) {
+        tester.view.physicalSize = const Size(860, 400);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('fab-menu-close')), findsNothing);
+        expect(created, 0);
+        await tester.tap(find.byTooltip('New message'));
+        await tester.pumpAndSettle();
+        expect(find.text('New chat').hitTestable(), findsOneWidget);
       }
       await tester.tap(find.text('New chat'));
       await tester.pumpAndSettle();
@@ -4300,207 +4942,200 @@ void main() {
     matching: find.bySemanticsLabel(RegExp('^Activity')),
   );
 
-  testWidgets('Activity stays reachable as Messages collapses its title', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await pumpMessages(tester, await buildHome(longSolo: true));
-    await tester.pumpAndSettle();
-    final scroll = tester
-        .widget<CustomScrollView>(find.byType(CustomScrollView).first)
-        .controller!;
-    final collapseHeight = tester
-        .widget<FrostedAppBar>(find.byType(FrostedAppBar))
-        .bottomHeight;
-    final title = find.descendant(
-      of: find.byType(FrostedAppBar),
-      matching: find.text('Messages'),
-    );
-    final expandedCenter = tester.getCenter(title);
-    for (final fraction in [0.01, 0.25, 0.5, 0.75, 1.0]) {
-      scroll.jumpTo(collapseHeight * fraction);
+  testWidgets(
+    'Android selection slides between phone tabs and reverses in place',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(402, 874);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(await buildHome());
       await tester.pumpAndSettle();
+      final bar = find.byType(MessagesNavigationBar);
+      final messages = find.descendant(
+        of: bar,
+        matching: find.bySemanticsLabel('Messages'),
+      );
+      final pill = find
+          .descendant(
+            of: find.descendant(of: bar, matching: find.byType(AnimatedAlign)),
+            matching: find.byType(DecoratedBox),
+          )
+          .first;
+      double x() => tester.getCenter(pill).dx;
+      final start = tester.getCenter(activityTab()).dx;
+      final end = tester.getCenter(messages).dx;
+      expect(x(), closeTo(start, .1));
+      await tester.tap(messages);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      final mid = x();
+      expect(mid, inExclusiveRange(start, (start + end) / 2));
+      final fades = tester.widgetList<FadeTransition>(
+        find.descendant(of: messages, matching: find.byType(FadeTransition)),
+      );
       expect(
-        activityTab().hitTestable(),
-        findsOneWidget,
-        reason: 'Activity must remain tappable at collapse fraction $fraction',
+        fades.where((fade) => fade.opacity.value > 0 && fade.opacity.value < 1),
+        hasLength(2),
+      );
+      await tester.tap(activityTab());
+      await tester.pump();
+      expect(x(), closeTo(mid, .1));
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(x(), inExclusiveRange(start, mid));
+      await tester.pumpAndSettle();
+      expect(x(), closeTo(start, .1));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets('Android phone aligns all filter centers', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(411, 900);
+    tester.view.padding = const FakeViewPadding(top: 36);
+    tester.view.viewPadding = tester.view.padding;
+    addTearDown(tester.view.reset);
+    await pumpMessages(tester, await buildHome());
+    await tester.pumpAndSettle();
+    final chip = find.byKey(const ValueKey('filter-selection')).first;
+    ButtonStyle headerStyle(String label) => tester
+        .widget<IconButton>(
+          find.byWidgetPredicate((w) => w is IconButton && w.tooltip == label),
+        )
+        .style!;
+    final messagesStyle = headerStyle('Messages options');
+    final messagesY = tester.getCenter(chip).dy;
+    await tester.tap(activityTab());
+    await tester.pumpAndSettle();
+    final updatesY = tester.getCenter(inboxTabs).dy;
+    void checkInboxButtons() {
+      if (!expressiveToolbar) return;
+      expect(
+        headerStyle('Inbox options').backgroundColor?.resolve({}),
+        Colors.white,
+      );
+      final profile = tester.widget<Material>(
+        find.descendant(
+          of: find.byTooltip('Your profile').hitTestable(),
+          matching: find.byWidgetPredicate(
+            (w) => w is Material && w.shape is CircleBorder,
+          ),
+        ),
+      );
+      expect(profile.color, Colors.white);
+      expect((profile.shape! as CircleBorder).side, BorderSide.none);
+    }
+
+    checkInboxButtons();
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    if (expressiveToolbar) {
+      final options = headerStyle('Inbox options');
+      expect(
+        messagesStyle.backgroundColor?.resolve({}),
+        const Color(0xfff5f5f6),
+      );
+      checkInboxButtons();
+      expect(
+        options.foregroundColor?.resolve({}),
+        messagesStyle.foregroundColor?.resolve({}),
       );
     }
-    final compactCenter = tester.getCenter(title);
-    expect(compactCenter.dy, lessThan(expandedCenter.dy));
-    // Test glyphs are square, so "Messages" is too wide to center between
-    // the avatar and the two header buttons; it slides clear of them in full
-    // instead. Centering when it fits is pinned in frosted_app_bar_test.
-    expect(
-      tester
-          .renderObject<RenderParagraph>(
-            find.descendant(of: title, matching: find.byType(RichText)),
-          )
-          .didExceedMaxLines,
-      isFalse,
-    );
-    expect(
-      tester.getRect(title).right,
-      lessThan(
-        tester.getRect(find.byTooltip('Messages options').hitTestable()).left,
+    final activityY = tester.getCenter(inboxTabs).dy;
+    await tester.tap(
+      find.descendant(
+        of: find.byType(MessagesNavigationBar),
+        matching: find.bySemanticsLabel('Search'),
       ),
     );
-    for (final width in [360.0, 390.0, 411.0]) {
-      tester.view.physicalSize = Size(width, 844);
-      await tester.pumpAndSettle();
-      expect(
-        tester.getSize(title).width,
-        isPositive,
-        reason: 'collapsed Messages at ${width}dp',
-      );
+    await tester.pumpAndSettle();
+    if (expressiveToolbar) {
+      final searchField = find.byType(BuzzSearchField);
+      final field = tester.widget<BuzzSearchField>(searchField);
+      expect(field.surfaceColor, const Color(0xfff5f5f6));
+      expect(tester.getSize(searchField).height, 56);
+      final decoration =
+          tester
+                  .widget<DecoratedBox>(
+                    find
+                        .descendant(
+                          of: searchField,
+                          matching: find.byType(DecoratedBox),
+                        )
+                        .first,
+                  )
+                  .decoration
+              as BoxDecoration;
+      expect(decoration.borderRadius, BorderRadius.circular(28));
     }
-    tester.view.physicalSize = const Size(390, 844);
-    await tester.pumpAndSettle();
-    scroll.jumpTo(0);
-    await tester.pumpAndSettle();
-    expect(tester.getCenter(title), expandedCenter);
-    scroll.jumpTo(collapseHeight);
-    await tester.pumpAndSettle();
+    expect([
+      updatesY,
+      activityY,
+      tester.getCenter(chip).dy,
+    ], everyElement(closeTo(messagesY, .01)));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Phone tabs stay centered with Compose as filters scroll', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final width in [320.0, 390.0, 411.0]) {
+      tester.view.physicalSize = Size(width, 844);
+      await pumpMessages(tester, await buildHome(longSolo: true));
+      await tester.pumpAndSettle();
+      final bar = tester.getRect(find.byType(MessagesNavigationBar));
+      final compose = tester.getRect(
+        find.byKey(const ValueKey('home-bottom-new')),
+      );
+      expect((bar.left + compose.right) / 2, closeTo(width / 2, .01));
+      if (!expressiveToolbar) expect(bar.width, lessThanOrEqualTo(200));
+      if (expressiveToolbar) {
+        expect(
+          compose.right - bar.left,
+          closeTo(collapsedComposerWidth(width), .01),
+        );
+        expect(bar.height, 56);
+        final tabs = find.byType(MessagesNavigationBar);
+        final pill = find
+            .descendant(
+              of: find.descendant(
+                of: tabs,
+                matching: find.byType(AnimatedAlign),
+              ),
+              matching: find.byType(DecoratedBox),
+            )
+            .first;
+        final highlight = tester.getRect(pill);
+        expect(highlight.width, closeTo((bar.width - 8) / 3 - 8, .01));
+        expect(highlight.height, 40);
+        expect(highlight.top - bar.top, 8);
+        expect(bar.bottom - highlight.bottom, 8);
+        expect(
+          tester.getCenter(pill).dx - tester.getCenter(activityTab()).dx,
+          closeTo((bar.width - 8) / 3, .01),
+        );
+        expect(compose.size, Size.square(bar.height));
+        expect(compose.top, bar.top);
+        expect(compose.bottom, bar.bottom);
+        expect(compose.left - bar.right, 8);
+        expect(compose.center.dy, bar.center.dy);
+      }
+      final scroll = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView).first)
+          .controller!;
+      for (final offset in [0.0, 40.0, 180.0]) {
+        scroll.jumpTo(offset);
+        await tester.pumpAndSettle();
+        expect(activityTab().hitTestable(), findsOneWidget);
+        expect(find.byType(FrostedCollapsingTitle), findsNothing);
+      }
+    }
     await tester.tap(activityTab());
     await tester.pumpAndSettle();
     await tester.tap(find.text('All Activity'));
     await tester.pumpAndSettle();
     expect(find.byType(ActivityPage), findsOneWidget);
   });
-
-  testWidgets(
-    'Messages title keeps clear of its header controls while it collapses',
-    (tester) async {
-      addTearDown(tester.view.reset);
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      // A phone at default text, and a narrow one at large text.
-      for (final scenario in [
-        (width: 360.0, textScale: 1.0),
-        (width: 320.0, textScale: 1.5),
-      ]) {
-        tester.view.physicalSize = Size(scenario.width, 700);
-        tester.view.devicePixelRatio = 1;
-        tester.platformDispatcher.textScaleFactorTestValue = scenario.textScale;
-        await pumpMessages(tester, await buildHome(longSolo: true));
-        await tester.pumpAndSettle();
-        final scroll = tester
-            .widget<CustomScrollView>(find.byType(CustomScrollView).first)
-            .controller!;
-        // The title collapses over the first scroll of its own rest height;
-        // the chips scroll on after that.
-        final collapseHeight = tester
-            .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
-            .restHeight;
-        final title = find.descendant(
-          of: find.byType(FrostedAppBar),
-          matching: find.text('Messages'),
-        );
-        Rect control(String tooltip) =>
-            tester.getRect(find.byTooltip(tooltip).hitTestable());
-        Rect? last;
-        // From rest to collapsed in small steps: the title never jumps
-        // sideways as it rises into the row.
-        for (final fraction in [
-          for (var step = 0; step <= 50; step++) step / 50,
-          0.999,
-          1.0,
-        ]..sort()) {
-          scroll.jumpTo(collapseHeight * fraction);
-          await tester.pumpAndSettle();
-          final rect = tester.getRect(title);
-          for (final tooltip in ['Community menu', 'Messages options']) {
-            expect(
-              rect.overlaps(control(tooltip)),
-              isFalse,
-              reason: '$tooltip at collapse fraction $fraction, $scenario',
-            );
-          }
-          if (last != null) {
-            // About 2dp of scroll per step. Rising from just under the
-            // avatar, the title has to clear it quickly, but never in one
-            // leap.
-            expect(
-              (rect.left - last.left).abs(),
-              lessThan(12),
-              reason: 'step to collapse fraction $fraction, $scenario',
-            );
-          }
-          last = rect;
-        }
-        // Fully collapsed, the header draws its own title. The rising one
-        // ends exactly there, so there's no jump at the hand-over.
-        expect(find.byType(FrostedCollapsingTitle), findsNothing);
-        // Back off first: the header skips changes under a thousandth.
-        scroll.jumpTo(collapseHeight * 0.9);
-        await tester.pumpAndSettle();
-        scroll.jumpTo(collapseHeight * 0.999);
-        await tester.pumpAndSettle();
-        expect(find.byType(FrostedCollapsingTitle), findsOneWidget);
-        final almost = tester.getRect(title);
-        expect(almost.left, closeTo(last!.left, 0.5));
-        expect(almost.right, closeTo(last.right, 0.5));
-        expect(almost.center.dy, closeTo(last.center.dy, 0.5));
-      }
-    },
-  );
-
-  testWidgets(
-    'Messages title never dips below the header title under nonlinear text '
-    'scaling',
-    (tester) async {
-      // Android 14+ scales small text more than large text, so at 1.8x the
-      // header's 17 grows far more than the big title's size does. A floor
-      // taken from unscaled sizes then lets the rising title shrink below the
-      // header title it is about to become. A narrow phone makes the title
-      // shrink as far as its floor allows.
-      addTearDown(tester.view.reset);
-      tester.view.physicalSize = const Size(260, 700);
-      tester.view.devicePixelRatio = 1;
-      const scaler = _NonlinearTextScaler(1.8);
-      await pumpMessages(
-        tester,
-        await buildHome(longSolo: true, textScaler: scaler),
-      );
-      await tester.pumpAndSettle();
-      final scroll = tester
-          .widget<CustomScrollView>(find.byType(CustomScrollView).first)
-          .controller!;
-      final collapseHeight = tester
-          .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
-          .restHeight;
-      final title = find.descendant(
-        of: find.byType(FrostedAppBar),
-        matching: find.text('Messages'),
-      );
-      // The size the title draws at: its scaled font size, times how far the
-      // collapsing title shrinks it to fit.
-      double drawnFontSize() {
-        final box = tester.renderObject<RenderBox>(title);
-        final paintScale = tester.getRect(title).height / box.size.height;
-        final fontSize = tester.widget<Text>(title).style!.fontSize!;
-        return scaler.scale(fontSize) * paintScale;
-      }
-
-      // The header's own title, drawn once the rise is done.
-      scroll.jumpTo(collapseHeight);
-      await tester.pumpAndSettle();
-      expect(find.byType(FrostedCollapsingTitle), findsNothing);
-      final headerSize = drawnFontSize();
-      expect(headerSize, closeTo(scaler.scale(17), 0.01));
-      for (var step = 0; step < 50; step++) {
-        final fraction = step / 50;
-        scroll.jumpTo(collapseHeight * fraction);
-        await tester.pumpAndSettle();
-        expect(
-          drawnFontSize(),
-          greaterThanOrEqualTo(headerSize - 0.01),
-          reason: 'rising title at collapse fraction $fraction',
-        );
-      }
-    },
-  );
 
   testWidgets('Phone navigation offers Search instead of Agents', (
     tester,
@@ -4521,118 +5156,163 @@ void main() {
     expect(find.byTooltip('Search'), findsNothing);
   });
 
+  void checkMessagesHeading() {
+    final headings = find.semantics.byPredicate(
+      (node) => node.label == 'Messages' && node.flagsCollection.isHeader,
+    );
+    expect(headings, findsOne);
+    final heading = headings.evaluate().single;
+    expect(heading.headingLevel, 1);
+    expect(heading.flagsCollection.namesRoute, isTrue);
+  }
+
   testWidgets(
-    'Messages title keeps its whole word in the real font while it collapses',
+    'Phone Messages keeps controls clear at large text sizes and narrow widths',
     (tester) async {
-      // The test font's square glyphs are narrower than Inter's, which hides
-      // a title cut short. Load the app's font under its own name so only
-      // this test uses it.
-      await tester.runAsync(
-        () => (FontLoader(
-          'InterForFit',
-        )..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'))).load(),
-      );
       addTearDown(tester.view.reset);
-      for (final width in [360.0, 320.0]) {
+      tester.view.devicePixelRatio = 1;
+      for (final width in [260.0, 320.0, 360.0]) {
         tester.view.physicalSize = Size(width, 700);
-        tester.view.devicePixelRatio = 1;
         await pumpMessages(
           tester,
-          await buildHome(longSolo: true, fontFamily: 'InterForFit'),
+          await buildHome(
+            longSolo: true,
+            textScaler: const _NonlinearTextScaler(1.8),
+            overrides: [
+              meGroupsProvider.overrideWith(
+                (ref) => Stream.value(
+                  const MeGroups(
+                    groups: [
+                      {'id': 'project', 'name': 'Project'},
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
         await tester.pumpAndSettle();
         final scroll = tester
             .widget<CustomScrollView>(find.byType(CustomScrollView).first)
             .controller!;
-        final collapseHeight = tester
-            .widget<FrostedCollapsingTitle>(find.byType(FrostedCollapsingTitle))
-            .restHeight;
-        final title = find.descendant(
-          of: find.byType(FrostedAppBar),
-          matching: find.text('Messages'),
-        );
-        expect(
-          tester.widget<Text>(title).style?.fontFamily,
-          'InterForFit',
-          reason: 'the title has to be measured in the real font',
-        );
-        Rect control(String tooltip) =>
-            tester.getRect(find.byTooltip(tooltip).hitTestable());
-        for (var step = 0; step <= 50; step++) {
-          final fraction = step / 50;
-          scroll.jumpTo(collapseHeight * fraction);
+        // On phones the filters scroll with the list. Preserve their
+        // horizontal position as the row moves offscreen and returns.
+        ScrollableState filters() =>
+            Scrollable.of(tester.element(find.text('Workspace')));
+        final row = filters();
+        row.position.jumpTo(row.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        final offset = row.position.pixels;
+        if (width == 320) expect(offset, greaterThan(0));
+        for (final depth in [0.0, 60.0, 180.0, 0.0]) {
+          scroll.jumpTo(depth);
           await tester.pumpAndSettle();
-          expect(
-            tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
-            isFalse,
-            reason: 'title cut short at collapse fraction $fraction, $width dp',
-          );
-          final rect = tester.getRect(title);
-          for (final tooltip in ['Community menu', 'Messages options']) {
-            expect(
-              rect.overlaps(control(tooltip)),
-              isFalse,
-              reason: '$tooltip at collapse fraction $fraction, $width dp',
-            );
+          checkMessagesHeading();
+          if (depth == 0) {
+            expect(filters(), same(row));
+            expect(row.position.pixels, offset);
           }
+          expect(
+            find.descendant(
+              of: find.byType(FrostedAppBar),
+              matching: find.text('Messages'),
+            ),
+            findsNothing,
+          );
+          expect(
+            tester
+                .getRect(find.byTooltip('Community menu').hitTestable())
+                .right,
+            lessThan(
+              tester
+                  .getRect(find.byTooltip('Messages options').hitTestable())
+                  .left,
+            ),
+          );
         }
       }
     },
   );
 
   testWidgets(
-    'Messages keeps its big title beside a conversation, and collapses it on a phone',
+    'Android Messages omits the title on phones and beside a conversation',
     (tester) async {
       addTearDown(tester.view.reset);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.view.devicePixelRatio = 1;
       for (final scenario in [
-        (size: const Size(1024, 768), scale: 1.0, fixed: true),
-        (size: const Size(1024, 768), scale: 2.0, fixed: true),
-        (size: const Size(402, 874), scale: 1.0, fixed: false),
+        (size: const Size(1024, 768), scale: 1.0),
+        (size: const Size(1024, 768), scale: 2.0),
+        (size: const Size(402, 874), scale: 1.0),
       ]) {
         tester.view.physicalSize = scenario.size;
-        tester.view.devicePixelRatio = 1;
         tester.platformDispatcher.textScaleFactorTestValue = scenario.scale;
         await pumpMessages(tester, await buildHome(longSolo: true));
-        final label = '${scenario.size.width} dp at ${scenario.scale}x';
+        checkMessagesHeading();
         final scroll = tester
             .widget<CustomScrollView>(find.byType(CustomScrollView).first)
             .controller!;
-        final title = find.descendant(
-          of: find.byType(FrostedCollapsingTitle),
-          matching: find.text('Messages'),
-        );
-        expect(title, findsOneWidget, reason: label);
-        final restTitle = tester.getRect(title);
-        final restHeader = tester.getRect(find.byType(FrostedAppBar));
-        // Well past the collapse, then most of the way back.
-        for (final depth in [restHeader.height * 3, restHeader.height]) {
+        for (final depth in [0.0, 180.0]) {
           scroll.jumpTo(depth.clamp(0, scroll.position.maxScrollExtent));
           await tester.pumpAndSettle();
-          if (!scenario.fixed) {
-            expect(title, findsNothing, reason: '$label collapses');
-            continue;
-          }
-          expect(title, findsOneWidget, reason: '$label never collapses');
-          expect(tester.getRect(title), restTitle, reason: label);
+          checkMessagesHeading();
           expect(
-            tester.getRect(find.byType(FrostedAppBar)),
-            restHeader,
-            reason: '$label keeps its header height',
+            find.descendant(
+              of: find.byType(FrostedAppBar),
+              matching: find.text('Messages'),
+            ),
+            findsNothing,
+            reason: '$scenario at $depth',
           );
           expect(
-            tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
-            isFalse,
-            reason: '$label title cut short',
-          );
-          expect(
-            restTitle.right,
-            lessThanOrEqualTo(tester.getRect(find.byType(ChannelsPage)).right),
-            reason: '$label title fits its pane',
+            find.byTooltip('Messages options').hitTestable(),
+            findsOneWidget,
           );
         }
       }
     },
+  );
+
+  testWidgets(
+    'Android Inbox dot scales around a fixed center through a reversal',
+    (tester) async {
+      tester.view.physicalSize = const Size(402, 874);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await pumpMessages(tester, await buildHome(inboxUnread: true));
+      await tester.pumpAndSettle();
+      final dot = find.byKey(const ValueKey('inbox-tab-dot'));
+      final messages = find.descendant(
+        of: find.byType(MessagesNavigationBar),
+        matching: find.bySemanticsLabel('Messages'),
+      );
+      final anchor = tester.getCenter(activityTab()) + const Offset(8, -8);
+      double diameter() {
+        final box = tester.renderObject<RenderBox>(dot);
+        final center = box.localToGlobal(box.size.center(Offset.zero));
+        expect((center - anchor).distance, lessThan(.01));
+        return (box.localToGlobal(Offset(box.size.width, 0)) -
+                box.localToGlobal(Offset.zero))
+            .distance;
+      }
+
+      expect(diameter(), closeTo(8, .01));
+      await tester.tap(activityTab());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      final shrinking = diameter();
+      expect(shrinking, inExclusiveRange(0, 8));
+      await tester.tap(messages);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(diameter(), inExclusiveRange(shrinking, 8));
+      await tester.pumpAndSettle();
+      expect(diameter(), closeTo(8, .01));
+      await tester.tap(activityTab());
+      await tester.pumpAndSettle();
+      expect(dot, findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
   testWidgets('Activity marks unread inbox items on the phone tab and rail', (
@@ -5154,6 +5834,26 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('· 7'), findsOneWidget);
+
+      // The final count fades as the underline and adjacent tab move in.
+      double activityLeft() => tester.getTopLeft(find.text('All Activity')).dx;
+      final start = activityLeft();
+      final oldCount = find.bySemanticsLabel(RegExp('7 unread'));
+      expect(oldCount, findsOneWidget);
+      count.value = 0;
+      await tester.pump();
+      expect(oldCount, findsNothing);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(activityLeft(), closeTo(start, .1));
+      await tester.pump(const Duration(milliseconds: 100));
+      final mid = activityLeft();
+      expect(mid, lessThan(start));
+      expect(find.text('· 7'), findsOneWidget);
+      expect(oldCount, findsNothing);
+      await tester.pump(const Duration(milliseconds: 210));
+      expect(activityLeft(), lessThan(mid));
+      expect(find.text('· 7'), findsNothing);
+      expect(find.text('· 0'), findsNothing);
     },
   );
 
@@ -5274,9 +5974,25 @@ void main() {
       expect(
         tester.getTopLeft(heading.first).dy -
             tester.getBottomLeft(inboxTabs).dy,
-        defaultTargetPlatform == TargetPlatform.iOS ? 30 : 12,
+        defaultTargetPlatform == TargetPlatform.iOS ? 30 : 24,
       );
       final row = find.byKey(const ValueKey('inbox-row-swipe'));
+      if (expressiveToolbar) {
+        final colors = Theme.of(tester.element(row)).colorScheme;
+        expect(
+          Scaffold.of(tester.element(row)).widget.backgroundColor,
+          colors.surfaceContainerHighest,
+        );
+        expect(
+          tester
+              .widget<InboxReadSwipe>(
+                find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
+              )
+              .segmentColor,
+          colors.surface,
+        );
+        expect(SegmentAvatarSurface.of(tester.element(row)), isNull);
+      }
       checkToolbarOrder(tester, row);
       final drag = await tester.startGesture(tester.getCenter(row));
       for (int i = 0; i < 6; i++) {
@@ -5381,6 +6097,14 @@ void main() {
       }
       if (wide) {
         final paint = find.byKey(const ValueKey('activity-selection-swipe'));
+        Color? chipFill() {
+          final chip = tester.widget<Container>(
+            find.byKey(const ValueKey('activity-destination-swipe')),
+          );
+          return (chip.decoration! as BoxDecoration).color;
+        }
+
+        final restingChip = chipFill();
         expect(paint, findsNothing);
         activityPane(
           tester,
@@ -5400,20 +6124,41 @@ void main() {
             tester.widget<DecoratedBox>(paint).decoration as BoxDecoration;
         expect(
           ink.color,
-          Theme.of(tester.element(row)).colorScheme.primaryContainer,
+          dark ? const Color(0xFF101010) : const Color(0xFFF5F5F6),
         );
-        final edge = (ink.border! as Border).top.color;
-        final fill = ink.color!;
+        expect(chipFill(), dark ? restingChip : const Color(0xFFE8E8E8));
+        expect(chipFill(), isNot(ink.color));
+        final marker = find.byKey(const ValueKey('activity-marker-swipe'));
+        expect(marker, findsNothing);
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(highContrast: true);
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+        await tester.pumpAndSettle();
+        expect(marker, findsNothing);
+        final label = tester.widget<Text>(
+          find.descendant(
+            of: find.byKey(const ValueKey('activity-destination-swipe')),
+            matching: find.byType(Text),
+          ),
+        );
         expect(
-          profileContrast(Color.alphaBlend(edge, fill), fill),
+          profileContrast(chipFill()!, ink.color!),
           greaterThanOrEqualTo(3),
         );
+        expect(
+          profileContrast(label.style!.color!, chipFill()!),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(ink.border, isNull);
         expect(ink.borderRadius, isNotNull);
         activityPane(
           tester,
         ).open('other', (_) => const Scaffold(body: Text('Activity detail')));
         await tester.pumpAndSettle();
         expect(paint, findsNothing);
+        expect(chipFill(), restingChip);
         await tester.pumpAndSettle();
         await tester.dragFrom(const Offset(520, 350), const Offset(270, 0));
         await tester.pumpAndSettle();
@@ -5616,6 +6361,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Conversation'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Android Inbox fades the count and chevron as both feeds slide', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      await buildHome(overrides: [catchUpCountProvider.overrideWithValue(7)]),
+    );
+    await tester.pumpAndSettle();
+    for (final label in ['All Activity', 'Updates']) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      final updates = tester.getRect(find.byType(CatchUpPage));
+      final activity = tester.getRect(find.byType(ActivityPage));
+      expect(updates.right, closeTo(195, 1));
+      expect(activity.left, closeTo(updates.right, 1));
+      final arrows = find.byKey(const ValueKey('activity-filter-chevron'));
+      final counts = find.text('· 7');
+      expect(arrows, findsWidgets);
+      expect(counts, findsWidgets);
+      for (final icon in tester.widgetList<Icon>(arrows)) {
+        expect(icon.color!.a, closeTo(.5, .01));
+      }
+      for (final count in tester.widgetList<Text>(counts)) {
+        expect(count.style!.color!.a, closeTo(.5, .01));
+      }
+      await tester.pumpAndSettle();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Inbox taps ease out in 220 ms in both directions', (
     tester,
@@ -6829,6 +7606,16 @@ void main() {
 Widget _buildSettingsPage(BuildContext context) =>
     const Scaffold(body: Text('Your profile destination'));
 
+class _HomeProfiles extends UserCacheNotifier {
+  final background = <String>{};
+
+  @override
+  void requestInBackground(Iterable<String> pubkeys) {
+    background.addAll(pubkeys);
+    super.requestInBackground(pubkeys);
+  }
+}
+
 class _Channels extends ChannelsNotifier {
   @override
   Future<List<Channel>> build() async => [
@@ -6907,21 +7694,23 @@ class _ManyPins extends ChannelStarsNotifier {
   );
 }
 
-/// A fictional extension with one destination.
+/// A fictional extension with configurable destinations.
 final class _PageExtension extends BuzzExtension {
-  const _PageExtension();
+  const _PageExtension({this.count = 1});
+  final int count;
 
   @override
   String get id => 'example.page';
 
   @override
   List<ExtensionDestination> destinations(ExtensionHost host) => [
-    ExtensionDestination(
-      id: 'page',
-      label: 'Page',
-      icon: Icons.star_outline,
-      builder: (_) => const Text('Extension page'),
-    ),
+    for (var i = 0; i < count; i++)
+      ExtensionDestination(
+        id: i == 0 ? 'page' : 'page$i',
+        label: 'Page',
+        icon: Icons.star_outline,
+        builder: (_) => const Text('Extension page'),
+      ),
   ];
 }
 

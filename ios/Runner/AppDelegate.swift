@@ -73,6 +73,7 @@ import os.log
   private var browserAuthBridge: BuzzBrowserAuthBridge?
   private var deviceTranscriptionPlugin: DeviceTranscriptionPlugin?
   private var huddleMediaPlugin: HuddleMediaPlugin?
+  private var dataSaverPlugin: DataSaverPlugin?
 
   override func application(
     _ application: UIApplication,
@@ -126,6 +127,7 @@ import os.log
     browserAuthBridge = nil
     deviceTranscriptionPlugin = nil
     huddleMediaPlugin = nil
+    dataSaverPlugin = nil
     communityKeyboardChannel = nil
     hostedHpkeChannel = nil
     mediaUploadChannel = nil
@@ -227,6 +229,7 @@ import os.log
     }
     deviceTranscriptionPlugin = DeviceTranscriptionPlugin(messenger: messenger)
     huddleMediaPlugin = HuddleMediaPlugin(messenger: messenger)
+    dataSaverPlugin = DataSaverPlugin(messenger: messenger)
     if let registrar = engine.registrar(forPlugin: "BuzzIosNavigationBar") {
       registrar.register(ProfileGlobeFactory(messenger: messenger), withId: "buzz/profile_globe")
       registrar.register(ProfileFrameFactory(messenger: messenger), withId: "buzz/profile_frame")
@@ -268,6 +271,12 @@ import os.log
       case "pendingSharesDirectory":
         // Where the share extension leaves items for the app to pick up.
         result(container?.appendingPathComponent("PendingShares", isDirectory: true).path)
+      case "pushWakeOutcomesDirectory":
+        // Where the notification extension leaves each push's outcome to be counted.
+        result(
+          container?.appendingPathComponent(
+            BuzzPushWakeOutcomeStore.directoryName, isDirectory: true
+          ).path)
       default:
         result(FlutterMethodNotImplemented)
       }

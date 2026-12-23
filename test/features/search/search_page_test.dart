@@ -403,6 +403,58 @@ void main() {
     expect(find.text('Open search'), findsOneWidget);
   });
 
+  testWidgets('Android Search centers the magnifier in a field-height square', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          searchProvider.overrideWith(
+            () => _FakeSearchNotifier(const SearchState.initial()),
+          ),
+          recentSearchesProvider.overrideWith(
+            () => _FakeRecentSearchesNotifier(const ['design']),
+          ),
+          profileProvider.overrideWith(() => _FakeProfileNotifier()),
+        ],
+        child: const SearchPage(embedded: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = tester.getRect(
+      find.byKey(const Key('search-field-container')),
+    );
+    final icon = tester.getCenter(find.byKey(const Key('search-moving-icon')));
+    final slot = tester.getRect(find.byKey(const Key('search-leading-slot')));
+    expect(slot.size, Size.square(field.height));
+    expect(slot.left, field.left);
+    expect(icon, slot.center);
+    expect(icon.dy, field.center.dy);
+    expect(tester.getCenter(find.text('Search').first).dy, closeTo(icon.dy, 2));
+    expect(
+      tester.getRect(find.text('Search').first).left,
+      closeTo(slot.right, .01),
+    );
+    final input = find.byKey(const Key('search-field'));
+    final box = find.byKey(const Key('search-field-container'));
+    await tester.tap(input);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 110));
+    expect(
+      tester.getSize(box).width,
+      inExclusiveRange(field.width - field.height, field.width),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'design');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    await tester.tap(find.byTooltip('Dismiss keyboard'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(box), field);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('iPhone Search aligns with the Messages toolbar and chips', (
     tester,
   ) async {
@@ -1293,12 +1345,12 @@ void main() {
     ),
     // A failed channel list still leaves the channel's own metadata.
     ('opens its channel when the channel list failed', true, true, null),
-    // Without the list, a missing channel may be one the user belongs to.
+    // A successful targeted read settles a miss even if the list failed.
     (
-      'reports a failure when the channel list failed',
+      'reports a missing channel when the channel list failed',
       false,
       true,
-      'Could not open the conversation',
+      'Conversation not found here',
     ),
   ]) {
     testWidgets('a message result $name', (tester) async {
@@ -1360,6 +1412,16 @@ void main() {
         expect(page.channel.id, 'treasury');
         expect(page.channel.isMember, isFalse);
         expect(page.initialMessageId, 'message-1');
+        await tester.pumpAndSettle();
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).pop();
+        await tester.pumpAndSettle();
+        relay.metas.clear();
+        await tester.tap(
+          find.byKey(const ValueKey('search-message-row-message-1')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('Conversation not found here'), findsOneWidget);
       } else {
         expect(find.byType(ChannelDetailPage), findsNothing);
         expect(find.text(toast), findsOneWidget);
@@ -1654,6 +1716,15 @@ class _ChannelMetadataRelaySession extends RelaySessionNotifier {
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [
+    for (final filter in filters)
+      ...await fetchHistory(filter, timeout: timeout),
+  ];
 
   @override
   Future<List<NostrEvent>> fetchHistory(

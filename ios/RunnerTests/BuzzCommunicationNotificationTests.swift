@@ -328,6 +328,152 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
     XCTAssertFalse(BuzzAgeRestrictionSession.isRestricted(containerURL: directory))
   }
 
+  func testCommunitySyncReturnsOnlyCommittedNotificationSignIns() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent(BuzzPushPresentationCacheStore.fileName)
+    let key = String(repeating: "0", count: 63) + "1"
+    let account = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    func community(_ id: String) -> [String: Any] {
+      ["id": id, "name": "Test", "relayUrl": "wss://relay.example", "pubkey": account,
+        "policies": [["filter": ["kinds": [9]], "ignore": []]]]
+    }
+    let call = FlutterMethodCall(methodName: "syncPushSnapshot", arguments: [
+      "section": "communities",
+      "communities": [community("matching"), community("missing-key"), community("wrong-key")],
+      "signingKeys": ["matching": key, "wrong-key": String(repeating: "0", count: 63) + "2"],
+    ])
+    func sync(at path: URL, writeKeys: @escaping ([String: String], String?) throws -> Void) -> Any? {
+      let bridge = BuzzPushSnapshotBridge(
+        appGroupIdentifier: nil,
+        endpointGrantStore: BuzzPushEndpointGrantKeychainStore(accessGroup: nil),
+        keychainAccessGroup: nil,
+        containerURL: { path }, replaceSigningKeys: writeKeys
+      )
+      let completed = expectation(description: "finished required snapshot and key sync")
+      var received: Any?
+      XCTAssertTrue(bridge.handle(call) { value in
+        received = value
+        completed.fulfill()
+      })
+      withExtendedLifetime(bridge) { waitForCallback(completed) }
+      return received
+    }
+    var keysAttempted = false
+    let beforeWrite = sync(at: directory.appendingPathComponent("unavailable")) { _, _ in
+      keysAttempted = true
+    }
+    XCTAssertEqual((beforeWrite as? FlutterError)?.code, "snapshot_sync_failed")
+    XCTAssertFalse(keysAttempted)
+
+    let failedKeyWrite = sync(at: directory) { _, _ in
+      throw NSError(domain: "InjectedKeychainFailure", code: 1)
+    }
+    XCTAssertEqual((failedKeyWrite as? FlutterError)?.code, "snapshot_sync_failed")
+    let snapshot = BuzzPushPresentationCacheSnapshot.decode(try Data(contentsOf: file))
+    let committed = try XCTUnwrap(snapshot.communities.first?.notificationSessionID)
+
+    let succeeded = sync(at: directory) { keys, _ in
+      let written = BuzzPushPresentationCacheSnapshot.decode(try Data(contentsOf: file))
+      guard written.communities.first?.notificationSessionID == committed, keys["matching"] == key
+      else { throw NSError(domain: "MissingRequiredSnapshot", code: 1) }
+    }
+    XCTAssertEqual(succeeded as? [String: String], ["matching": committed])
+  }
+
+  func testVerifiedNameFramesReachDartAsErrorsUnlessCommitted() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let key = String(repeating: "0", count: 63) + "1"
+    let account = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    func bridge(at path: URL?) -> BuzzPushSnapshotBridge {
+      BuzzPushSnapshotBridge(
+        appGroupIdentifier: nil,
+        endpointGrantStore: BuzzPushEndpointGrantKeychainStore(accessGroup: nil),
+        keychainAccessGroup: nil,
+        containerURL: { path }, replaceSigningKeys: { _, _ in },
+        loadSigningKey: { communityID, _ in communityID == "joined" ? key : nil }
+      )
+    }
+    enum ReplyError: Error {
+      case incomplete(waiterResult: XCTWaiter.Result.RawValue, timeout: TimeInterval)
+    }
+    func send(_ bridge: BuzzPushSnapshotBridge, _ arguments: [String: Any]) throws -> Any? {
+      let call = FlutterMethodCall(methodName: "syncPushSnapshot", arguments: arguments)
+      let completed = expectation(description: "bridge replied")
+      var received: Any?
+      XCTAssertTrue(bridge.handle(call) { value in
+        received = value
+        completed.fulfill()
+      })
+      // Encoded frames can queue behind a sign-in sweep on the utility queue.
+      // A missing reply must never look like a successful nil result.
+      let timeout = arguments["frame"] == nil ? callbackTimeout : 30
+      let result = withExtendedLifetime(bridge) {
+        XCTWaiter().wait(for: [completed], timeout: timeout)
+      }
+      guard result == .completed else {
+        throw ReplyError.incomplete(waiterResult: result.rawValue, timeout: timeout)
+      }
+      return received
+    }
+    func code(_ value: Any?) -> String? { (value as? FlutterError)?.code }
+    func slotCount() throws -> Int {
+      let slots = directory.appendingPathComponent("verified-name-snapshots")
+      return try FileManager.default.contentsOfDirectory(atPath: slots.path)
+        .filter { $0.hasSuffix(".json") }.count
+    }
+    let community: [String: Any] = [
+      "id": "joined", "name": "Test", "relayUrl": "wss://relay.example", "pubkey": account,
+      "policies": [["filter": ["kinds": [9]], "ignore": []]],
+    ]
+    let sut = bridge(at: directory)
+    let receipts = try send(sut, [
+      "section": "communities", "communities": [community], "signingKeys": ["joined": key],
+    ]) as? [String: String]
+    let session = try XCTUnwrap(receipts?["joined"])
+    func frame(session: String, disabled: Any = true) -> [String: Any] {
+      [
+        "section": "verifiedNames", "communityId": "joined", "relayUrl": "wss://relay.example",
+        "account": account, "notificationSessionId": session,
+        "discoveryOrigin": "https://relay.example", "authority": NSNull(), "disabled": disabled,
+        "authorityConfirmedAt": Int64(1_797_350_000_000), "heads": [Any](), "absent": [Any](),
+      ]
+    }
+    // The app sends each frame's fields as JSON bytes, encoded off its UI isolate.
+    func encoded(_ fields: [String: Any]) throws -> [String: Any] {
+      let bytes = try JSONSerialization.data(withJSONObject: fields)
+      return ["section": "verifiedNames", "frame": FlutterStandardTypedData(bytes: bytes)]
+    }
+
+    let committed = try send(sut, encoded(frame(session: session)))
+    XCTAssertNil(committed, "Only a committed frame completes cleanly")
+    XCTAssertEqual(try slotCount(), 1)
+    let stale = try send(sut, encoded(frame(session: UUID().uuidString)))
+    XCTAssertEqual(code(stale), "verified_names_not_current")
+    let invalid = try send(sut, encoded(frame(session: session, disabled: NSNumber(value: 1))))
+    XCTAssertEqual(code(invalid), "verified_names_rejected")
+    let missing = try send(sut, ["section": "verifiedNames"])
+    XCTAssertEqual(code(missing), "verified_names_rejected")
+    let unencoded = try send(sut, frame(session: session))
+    XCTAssertEqual(
+      code(unencoded), "verified_names_rejected", "Fields without encoded bytes are not a frame")
+    XCTAssertEqual(try slotCount(), 1)
+    let unavailable = try send(bridge(at: nil), encoded(frame(session: session)))
+    XCTAssertEqual(code(unavailable), "verified_names_unavailable")
+
+    // Signing out queues a sweep behind earlier frames; the next frame's reply follows it.
+    let signedOut = try send(sut, [
+      "section": "communities", "communities": [[String: Any]](), "signingKeys": [String: String](),
+    ])
+    XCTAssertEqual(signedOut as? [String: String], [:])
+    let afterSignOut = try send(sut, encoded(frame(session: session)))
+    XCTAssertEqual(code(afterSignOut), "verified_names_not_current")
+    XCTAssertEqual(try slotCount(), 0)
+  }
+
   func testMetadataAuthorityUsesNewestGrantForMatchingRelay() {
     let correctRelay = grant(
       generation: 2,

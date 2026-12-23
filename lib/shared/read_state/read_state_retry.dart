@@ -33,17 +33,74 @@ extension ReadStateRetry on ReadStateManager {
       !_followsLoaded &&
       !_remoteUnsupported;
 
+  /// The live stream is ready and a subsequent snapshot loaded and decoded
+  /// every one of the account's own read-state and unread records. Publish
+  /// and capacity errors alone do not change this verdict.
+  bool get snapshotRead =>
+      _liveReady &&
+      _lastSnapshotSucceeded &&
+      !_unreadable &&
+      _deferredOverrides.isEmpty &&
+      _newestSettledSnapshot > _staleThrough;
+
+  void _mergeSnapshot(
+    int read,
+    List<NostrEvent> events,
+    ReadStateDecrypt decrypt,
+  ) {
+    final bad = _mergeEvents(events, decrypt: decrypt);
+    if (read != _newestSettledSnapshot || read <= _staleThrough) return;
+    _unreadable = bad;
+    if (bad) onSnapshotChanged?.call();
+  }
+
+  bool get syncFailed {
+    if (syncError != null || _unreadable) return true;
+    // An idle publish can clear a transport error without ever fetching a
+    // snapshot. The pending clear itself keeps the list notice visible.
+    if (!BuzzV1ActivitySwitch.enabled) return false;
+    return _refusedReadingClears.entries.any(
+      (entry) =>
+          _overrides[entry.key] == entry.value &&
+          _isLive(entry.key, entry.value),
+    );
+  }
+
+  void _awaitLiveReady() {
+    final wasCurrent = snapshotRead;
+    _liveReady = false;
+    if (wasCurrent && !_disposed) onSnapshotChanged?.call();
+  }
+
+  void _invalidateSnapshot(int through) {
+    final wasCurrent = snapshotRead;
+    _staleThrough = through;
+    if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
+  }
+
   /// Retry now after a failed sync: the remote snapshot again if the last one
   /// failed, else any unpublished state. Does nothing while in sync.
-  Future<void> retrySync() async {
+  Future<void> retrySync({bool automatic = false}) async {
     if (_disposed ||
         !_remoteEnabled ||
         !_initialized ||
-        syncError == null ||
+        !syncFailed ||
         !_isConnected()) {
       return;
     }
-    if (!_lastSnapshotSucceeded) {
+    // A standing clear or publish error is not a failed download. Leave a
+    // successful but undecodable snapshot to explicit Retry or reconnect.
+    if (automatic &&
+        _unreadable &&
+        (_lastSnapshotSucceeded || _snapshotError == null)) {
+      // A missing acknowledgement still needs exact journal replay. Let
+      // publication check ownership and capacity against a fresh snapshot.
+      if (syncError is RelayAckTimeoutError && _pending.isNotEmpty) {
+        await flush();
+      }
+      return;
+    }
+    if (!_lastSnapshotSucceeded || _unreadable) {
       _snapshotRetryTimer?.cancel();
       _snapshotRetryTimer = null;
       // A successful read hands any unpublished marks to publication.
@@ -73,7 +130,7 @@ extension ReadStateRetry on ReadStateManager {
       Duration(seconds: min(seconds, _snapshotRetryMax.inSeconds)),
       () {
         _snapshotRetryTimer = null;
-        unawaited(retrySync());
+        unawaited(retrySync(automatic: true));
       },
     );
   }
@@ -191,4 +248,14 @@ extension ReadStateRetry on ReadStateManager {
     }
     return false;
   }
+}
+
+// Legacy read positions may decode with older IDs. Only protocol slots
+// can block a transfer when decoding fails.
+bool _isRecord(NostrEvent event) {
+  if (!hasValidReadStateTags(event) && !hasValidUnreadStateTags(event)) {
+    return false;
+  }
+  final d = event.tags.firstWhere((t) => t.isNotEmpty && t.first == 'd')[1];
+  return RegExp(r'^[^:]+:[0-9a-f]{32}$').hasMatch(d);
 }

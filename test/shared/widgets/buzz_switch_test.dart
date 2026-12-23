@@ -1,3 +1,5 @@
+import 'package:buzz/shared/theme/app_theme.dart';
+import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/buzz_switch.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +9,63 @@ final _before = FocusNode(debugLabel: 'Before');
 final _after = FocusNode(debugLabel: 'After');
 
 void main() {
+  testWidgets(
+    'Android switches show state icons and retain native interactions',
+    (tester) async {
+      for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+        var value = false;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (context, setState) => Column(
+                  children: [
+                    BuzzSwitch(
+                      value: value,
+                      onChanged: (next) => setState(() => value = next),
+                    ),
+                    const SwitchListTile.adaptive(
+                      value: true,
+                      onChanged: null,
+                      title: Text('Disabled'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final control = find.byType(BuzzSwitch);
+        expect(tester.getSize(control).height, greaterThanOrEqualTo(48));
+        final style = SwitchTheme.of(tester.element(control));
+        if (expressiveAndroid) {
+          expect(style.thumbIcon!.resolve({})!.icon, Icons.close_rounded);
+          expect(
+            style.thumbIcon!.resolve({WidgetState.selected})!.icon,
+            Icons.check_rounded,
+          );
+          expect(
+            style.trackOutlineColor!.resolve({}),
+            theme.colorScheme.onSurfaceVariant,
+          );
+          expect(style.thumbColor!.resolve({WidgetState.disabled}), isNull);
+        }
+        await tester.tap(control);
+        await tester.pumpAndSettle();
+        expect(value, isTrue);
+        await tester.drag(control, const Offset(-60, 0));
+        await tester.pumpAndSettle();
+        expect(value, isFalse);
+        expect(
+          tester.widget<Switch>(find.byType(Switch).last).onChanged,
+          isNull,
+        );
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
   final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
 
   testWidgets('keyboard focus skips the UIKit view and shows the ring', (

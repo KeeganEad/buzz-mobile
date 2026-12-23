@@ -1,11 +1,20 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
+import '../../shared/widgets/magnetic_stack.dart';
+import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
+import '../../shared/widgets/reduce_motion.dart';
+import '../../shared/widgets/unread_exit.dart';
 import 'dart:math' show max;
 
 import '../../shared/widgets/ios_message_create_button.dart';
 import '../../shared/widgets/inbox_read_swipe.dart';
+import '../../shared/widgets/mobile_tab_footer_backdrop.dart'
+    show expressiveToolbar;
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import '../../shared/widgets/ios_navigation_metrics.dart';
@@ -16,6 +25,13 @@ import '../../shared/widgets/top_level_page_header.dart';
 import 'package:duo_kit/duo_kit.dart' show FoldGeometry;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show
+        RenderProxySliver,
+        RenderSliverList,
+        SliverGeometry,
+        SliverPhysicalParentData,
+        OpacityLayer;
 import 'package:flutter/services.dart';
 import '../../shared/widgets/agent_navigation_icon.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -29,6 +45,7 @@ import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/theme/expressive.dart' show ConversationHeaderSurface;
 import '../../shared/utils/string_utils.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/widgets/avatar_image.dart';
@@ -39,6 +56,8 @@ import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/pinned_activity_controls.dart';
+import '../../shared/widgets/tablet_inbox_header.dart';
+import '../../shared/widgets/tablet_inbox_scaffold.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/bottom_up_page_route.dart';
 import '../../shared/widgets/use_clock.dart';
@@ -69,26 +88,16 @@ import '../../shared/activity/thread_participation.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';
-import '../channels/unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';
 part 'activity_page/sections.dart';
+part 'activity_page/retained_rows.dart';
 part 'activity_page/inbox_row.dart';
 part 'activity_page/lists.dart';
+part 'activity_page/standalone_scaffold.dart';
 part 'activity_page/status_views.dart';
-
-EdgeInsets _activityScrollPadding(
-  BuildContext context, {
-  double horizontal = 0,
-  double top = Grid.xxs,
-  double bottom = Grid.xxs,
-}) => EdgeInsets.fromLTRB(
-  horizontal,
-  top,
-  horizontal,
-  MediaQuery.paddingOf(context).bottom + bottom,
-);
 
 /// Conversation-oriented Activity inbox.
 ///
@@ -145,8 +154,10 @@ class _JoinedOpeners {
 class ActivityPage extends HookConsumerWidget {
   const ActivityPage({
     this.tabReselection,
+    this.visible = true,
     this.showClose = true,
     this.segmentControl,
+    this.stickyDates = false,
     this.showSegments = true,
     this.typeFilter,
     this.senderFilter,
@@ -158,10 +169,13 @@ class ActivityPage extends HookConsumerWidget {
     super.key,
   });
 
+  /// Hidden tabs stay mounted, but leaving ends the current unread grouping.
+  final bool visible;
   final ValueNotifier<InboxFilter>? typeFilter;
   final ValueNotifier<String>? senderFilter;
   final ValueListenable<ActivitySort>? sortOrder;
   final Widget? segmentControl;
+  final bool stickyDates;
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
   final Provider<List<Channel>>? manualChannels;
@@ -190,11 +204,6 @@ class ActivityPage extends HookConsumerWidget {
     final profiles = ref.watch(userCacheProvider);
     final scrollController = useScrollController();
     useScrollToTopOn(tabReselection, scrollController);
-    final headerTitleStyle = context.textTheme.titleMedium?.copyWith(
-      fontSize: 22,
-      fontWeight: FontWeight.w600,
-      color: navigationPrimaryForeground(context),
-    );
     final filterHeight = topLevelFilterRowHeight(context);
 
     final readState = ref.watch(readStateProvider);
@@ -210,14 +219,14 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
-    final strip = DuoToolbarScope.maybeStripOf(context);
-    final splitDuo =
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        strip != null &&
-        DuoToolbarScope.besideConversationOf(context);
-    final selectedId = splitDuo
-        ? ConversationPaneScope.maybeOf(context)?.selectedId
+    // Retain opened rows only while the list stays beside the conversation.
+    // A compact chat uses the same controller but covers the list.
+    final beside = DuoToolbarScope.besideConversationOf(context);
+    final splitIos = defaultTargetPlatform == TargetPlatform.iOS && beside;
+    final pane = visible && beside
+        ? ConversationPaneScope.maybeOf(context)
         : null;
+    final selectedId = pane?.selectedId;
     InboxItem? selectedSolo;
 
     // The current read, whose `complete` says whether a source failed.
@@ -330,6 +339,67 @@ class ActivityPage extends HookConsumerWidget {
       for (final item in candidates)
         if (byThread || matchesInboxFilter(item, filter.value)) item,
     ];
+
+    // An unread group can disappear before the first selected frame. Keep
+    // its presentation separate from the live read state and badge count.
+    bool matchesSelection(InboxItem item) =>
+        item == selectedSolo || item.groupItems.any((e) => e.id == selectedId);
+    final opened = useListenable(
+      useValueNotifier<Map<String, _HeldActivity>>(const {}, [
+        myPk,
+        relay.baseUrl,
+        pane,
+        visible,
+        filter.value,
+        sender.value,
+        display,
+      ]),
+    );
+    // A closed DM may finish reopening after the filter or account changes.
+    final currentVisit = useRef(opened)..value = opened;
+    final retained = _retainActivityRows(
+      opened.value,
+      visibleItems,
+      channelById,
+      ref.read(channelsProvider.notifier),
+    );
+    void releaseRow(InboxItem item) {
+      if (!retained.containsKey(item)) return;
+      final ids = groupedInboxItemIds(item).toSet();
+      opened.value = {...opened.value}
+        ..removeWhere(
+          (id, row) =>
+              ids.contains(id) ||
+              ids.contains(row.item.id) ||
+              identical(item, row.item),
+        );
+    }
+
+    final reduce = reduceMotionOf(context);
+    final explicit = {
+      for (final entry in retained.entries)
+        if (entry.value.action != null) entry.key.id,
+    };
+    final leaving = {
+      for (final row in retained.keys)
+        if (explicit.contains(row.id) || !matchesSelection(row)) row.id: row,
+    };
+    final exits = useUnreadExits(
+      context,
+      visit: opened,
+      leaving: leaving.keys,
+      immediate: explicit,
+      reduce: reduce,
+      onComplete: (id) {
+        final row = leaving[id];
+        if (row != null &&
+            currentVisit.value == opened &&
+            (explicit.contains(id) ||
+                !row.groupItems.any((e) => e.id == pane?.selectedId))) {
+          releaseRow(row);
+        }
+      },
+    );
 
     // Preload sender profiles for visible rows, and for every author while a
     // sender filter needs their agent ownership.
@@ -490,7 +560,62 @@ class ActivityPage extends HookConsumerWidget {
       return frontier;
     }
 
-    void markItemRead(InboxItem item) {
+    void recordDirect(
+      InboxItem item, {
+      required bool partial,
+      Map<String, int>? selected,
+    }) {
+      if (BuzzV1ActivitySwitch.enabled) {
+        final shown = {
+          for (final event in [item.item, ...item.groupItems])
+            if (selected == null || selected.containsKey(event.id))
+              event.id: event,
+        };
+        final marks = <ReadIntent>[];
+        final latest = <(String, String?), FeedItem>{};
+        for (final event in shown.values) {
+          final id = event.channelId;
+          if (id == null) continue;
+          final root = threadReferenceOf(event.tags).rootId;
+          // A filtered group must not clear messages it hides.
+          if (partial || readsByOwnMark(event)) {
+            if (myPk != null && tagsAddress(event.tags, myPk)) {
+              marks.add(ReadIntent.markRead(id, event.id, rootId: root));
+            }
+          } else {
+            final key = (id, root);
+            final old = latest[key];
+            if (old == null || event.createdAt > old.createdAt) {
+              latest[key] = event;
+            }
+          }
+        }
+        for (final entry in latest.entries) {
+          marks.add(
+            ReadIntent.markThrough(
+              entry.key.$1,
+              entry.value.id,
+              rootId: entry.key.$2,
+            ),
+          );
+        }
+        ref.read(buzzV1ActivityProvider.notifier).recordMarks(marks);
+      }
+    }
+
+    // Sticky tablet dates and Android's segmented stack own different exits.
+    final segmented =
+        !stickyDates && expressiveToolbar && segmentControl != null;
+    void markItemRead(InboxItem item, _ReadAction action) {
+      releaseRow(item);
+      // Commit the read immediately. Only the old slot stays for the slide.
+      if (visible &&
+          !(segmented && action == _ReadAction.swipe) &&
+          display == ActivitySort.unreadFirst &&
+          !reduce &&
+          currentVisit.value == opened) {
+        opened.value = {...opened.value, item.id: (item: item, action: action)};
+      }
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // Partial rows retain precise per-message marks.
@@ -503,6 +628,13 @@ class ActivityPage extends HookConsumerWidget {
         if (id != null) {
           final frontier = readFrontier(item, id, marks);
           if (frontier != null) {
+            // Solo recaps cover ordinary posts locally. A relay timeline
+            // mark would also clear unseen mentions in delivery order.
+            recordDirect(
+              item,
+              partial: soloMarks.containsKey(item),
+              selected: marks,
+            );
             notifier.clearCovered(displayed: marks.keys);
             notifier.markContextRead(frontier, item.latestActivityAt);
             if (frontier == id) {
@@ -513,9 +645,11 @@ class ActivityPage extends HookConsumerWidget {
             return;
           }
         }
+        recordDirect(item, partial: true, selected: marks);
         notifier.markMessagesRead(marks);
         return;
       }
+      recordDirect(item, partial: rowsArePartial);
       inbox.clearUnread(groupedInboxItemIds(item));
       notifier.clearCovered(displayed: groupedInboxItemIds(item));
       final isDmRow = item.conversationId.startsWith('dm:');
@@ -576,6 +710,7 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     void markItemUnread(InboxItem item) {
+      releaseRow(item);
       final readState = ref.read(readStateProvider);
       // Reconciliation compares the full conversation, even if a filter
       // exposed only an older message. Reopen only the visible IDs.
@@ -605,6 +740,8 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
+      final hold =
+          pane != null && display == ActivitySort.unreadFirst && !isDone(item);
       // Resolve the tap before a closed DM can suspend navigation.
       // Deep-link to the represented message: oldest unread in the group,
       // falling back to the latest event.
@@ -678,6 +815,18 @@ class ActivityPage extends HookConsumerWidget {
           messageId: target.id,
           threadRootId: threadRootId,
         ),
+        onOpened: hold
+            ? () {
+                if (context.mounted &&
+                    pane.selectedId == target.id &&
+                    currentVisit.value == opened) {
+                  opened.value = {
+                    ...opened.value,
+                    target.id: (item: item, action: null),
+                  };
+                }
+              }
+            : null,
       );
     }
 
@@ -725,6 +874,7 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     Future<void> refresh() async {
+      if (opened.value.isNotEmpty) opened.value = const {};
       await Future.wait([
         ref.read(activityProvider.notifier).refresh(),
         ref.read(remindersProvider.notifier).refresh(),
@@ -746,6 +896,36 @@ class ActivityPage extends HookConsumerWidget {
       }
     }
 
+    final magnetic = useMagneticStack();
+    // Preserve the departing row's position until the gap closes, even
+    // though its read mark is already saved. Never delay the mark itself.
+    final exiting = useListenableSelector(magnetic, () => magnetic.exiting);
+
+    final whiteRows = segmented && context.theme.brightness == Brightness.light;
+    final pageTheme = segmented ? inboxSurfaceTheme(context) : context.theme;
+    final pageColor = pageTheme.colorScheme.surface;
+    BorderRadius? segmentRadius(bool first, bool last) =>
+        !segmented ? null : segmentCorners(first, last);
+
+    final (rows: manualRows, :headingExit) = _useManualRows(
+      context,
+      manual,
+      channelById,
+      visit: opened,
+      animate: visible && !reduce,
+      clear: clearManual,
+      stack: magnetic,
+      segmented: segmented,
+      joinsFeed:
+          segmented &&
+          manual.isNotEmpty &&
+          display == ActivitySort.unreadFirst &&
+          visibleItems.any(
+            (item) => !isDone(item) || retained.containsKey(item),
+          ),
+    );
+    var unreadInFeed = false;
+    var hasDates = false;
     late final Widget bodySliver;
     if (filter.value == InboxFilter.reminders) {
       bodySliver = _RemindersList(onOpen: openReminder);
@@ -766,59 +946,61 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
     } else if (!hasLoaded && allItems.isEmpty && visibleItems.isEmpty) {
       bodySliver = const _LoadingSkeleton();
-    } else if (visibleItems.isEmpty && manual.isNotEmpty) {
+    } else if (visibleItems.isEmpty && manualRows.isNotEmpty) {
       bodySliver = const SliverToBoxAdapter();
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
       final sections = _activitySections(
         visibleItems,
-        isDone,
+        // Solo previews exist only in the unread feed. A channel catch-up
+        // can remove one without writing the message marks history checks.
+        (item) =>
+            exiting != null &&
+                display == ActivitySort.unreadFirst &&
+                exiting.id == 'inbox-swipe-read-${item.id}'
+            ? exiting.section != 'Unread'
+            : isDone(item) ||
+                  (retained.containsKey(item) &&
+                      item.item.category == 'solo' &&
+                      !attentionRows.contains(item)),
         today,
         groupUnread: display == ActivitySort.unreadFirst,
+        retained: retained.keys.toSet(),
       );
-      bodySliver = DecoratedSliver(
-        decoration: BoxDecoration(
-          color: context.colors.surface,
-          borderRadius: const BorderRadius.vertical(
-            top: Radius.circular(Radii.dialog),
+      hasDates = stickyDates;
+      unreadInFeed = sections.first.heading == 'Unread';
+      bodySliver = _activityList(
+        context,
+        sections,
+        pageColor: pageColor,
+        segmented: segmented,
+        stickyDates: stickyDates,
+        manualRows: manualRows,
+        headingExit: headingExit,
+        exits: exits,
+        retained: retained,
+        reduce: reduce,
+        rowFor: (index, item, read) => _InboxRow(
+          stack: magnetic,
+          position: manualRows.length + index,
+          section: sections[index].section,
+          segmentRadius: segmentRadius(
+            sections[index].heading != null &&
+                !(index == 0 && manualRows.isNotEmpty && unreadInFeed),
+            index == sections.length - 1 || sections[index + 1].heading != null,
           ),
-        ),
-        sliver: SliverPadding(
-          padding: _activityScrollPadding(context),
-          sliver: SliverList.builder(
-            itemCount: sections.length,
-            itemBuilder: (context, index) {
-              final (:heading, :item, :read) = sections[index];
-              final channel = item.item.channelId != null
-                  ? channelById[item.item.channelId]
-                  : null;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (heading != null &&
-                      !(manual.isNotEmpty && heading == 'Unread'))
-                    _ActivityHeading(heading, first: index == 0),
-                  _InboxRow(
-                    today: today,
-                    key: ValueKey(item.id),
-                    item: item,
-                    channel: channel,
-                    currentPubkey: myPk,
-                    chronological: display == ActivitySort.chronological,
-                    isDone: read,
-                    selected: splitDuo
-                        ? item == selectedSolo ||
-                              item.groupItems.any((e) => e.id == selectedId)
-                        : null,
-                    onTap: () => unawaited(openItem(item)),
-                    onMarkRead: () => markItemRead(item),
-                    onMarkUnread: () => markItemUnread(item),
-                  ),
-                ],
-              );
-            },
-          ),
+          today: today,
+          key: ValueKey(item.id),
+          item: item,
+          channel: channelById[item.item.channelId],
+          currentPubkey: myPk,
+          chronological: display == ActivitySort.chronological,
+          isDone: read,
+          selected: splitIos ? matchesSelection(item) : null,
+          onTap: () => unawaited(openItem(item)),
+          onMarkRead: (action) => markItemRead(item, action),
+          onMarkUnread: () => markItemUnread(item),
         ),
       );
     }
@@ -834,60 +1016,21 @@ class ActivityPage extends HookConsumerWidget {
         controller: scrollController,
         slivers: [
           ...header,
-          if (manual.isNotEmpty)
-            SliverList.list(
-              children: [
-                const _ActivityHeading('Unread', first: true),
-                for (final c in manual)
-                  InboxReadSwipe(
-                    id: 'manual-${c.id}',
-                    onAction: () => clearManual(c),
-                    child: ListTile(
-                      title: Text(c.name),
-                      subtitle: const Text('Marked unread'),
-                      onTap: () => openConversation(
-                        context,
-                        ConversationTarget(channel: c),
-                      ),
-                      trailing: IconButton(
-                        tooltip: 'Mark read',
-                        icon: const Icon(Icons.done),
-                        onPressed: () => clearManual(c),
-                      ),
-                    ),
-                  ),
-              ],
+          if (!hasDates && manualRows.isNotEmpty)
+            _manualUnreadSection(
+              context,
+              manualRows,
+              stickyDates,
+              unreadInFeed ? null : headingExit,
             ),
-          bodySliver,
+          if (whiteRows)
+            Theme(data: context.theme, child: bodySliver)
+          else
+            bodySliver,
         ],
       ),
     );
 
-    final view = View.of(context);
-    final windowSize = view.physicalSize / view.devicePixelRatio;
-    final measurePortrait =
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        windowSize.width >= 600 &&
-        windowSize.height > windowSize.width;
-    final portraitHeader = measurePortrait
-        ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
-        : null;
-    final closeInRail =
-        showClose &&
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        strip != null &&
-        usesConversationPanes(
-          context,
-          strip: strip,
-          windowSize:
-              View.of(context).physicalSize / View.of(context).devicePixelRatio,
-        );
-    // Duo reports no top safe area beside its strip. Clear the window edge
-    // as the other Duo pane headers do, on the cover and the wide layout.
-    final headerTop =
-        defaultTargetPlatform == TargetPlatform.iOS && strip != null
-        ? duoHeaderTopClearance
-        : Grid.xxs;
     final filters = SizedBox(
       height: filterHeight,
       child: SingleChildScrollView(
@@ -929,7 +1072,8 @@ class ActivityPage extends HookConsumerWidget {
       final top = frostedAppBarHeight(context, alignWithStatusRegion: ios);
       final inset = MediaQuery.paddingOf(context).top;
       final toolbar = FrostedAppBar(
-        useNativeNavigation: !pinnedInbox,
+        useNativeNavigation: !pinnedInbox && !stickyDates,
+        externalBackdrop: stickyDates,
         prefersSoftTopEdge: pinnedInbox,
         seeThrough: pinnedInbox,
         nativeTitle: '',
@@ -940,9 +1084,29 @@ class ActivityPage extends HookConsumerWidget {
         leading: leading,
         actions: actions,
       );
-      return ActivityScrollScaffold(
+      if (stickyDates) {
+        final header = TabletInboxHeader(
+          hasDates: hasDates || manualRows.isNotEmpty,
+          toolbar: toolbar,
+          segments: showSegments ? control : null,
+          surface: context.colors.surface,
+        );
+        return TabletInboxScaffold(
+          body: scrollView(
+            header: [
+              header,
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: inboxHeadingGap - Grid.half - header.dateGap,
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+      final page = ActivityScrollScaffold(
         toolbar: toolbar,
-        backgroundColor: context.colors.surface,
+        backgroundColor: pageColor,
         body: scrollView(
           header: [
             ...activityHeaderSlivers(
@@ -954,12 +1118,36 @@ class ActivityPage extends HookConsumerWidget {
               scrollingToolbar: toolbar,
               segments: showSegments ? control : const SizedBox.shrink(),
             ),
+            // The first heading includes 4 dp. Feed rows also have 8 dp
+            // of list padding, while manual unread rows start immediately.
+            if (defaultTargetPlatform == TargetPlatform.android &&
+                showSegments &&
+                filter.value != InboxFilter.reminders &&
+                filter.value != InboxFilter.drafts &&
+                (manual.isNotEmpty || visibleItems.isNotEmpty))
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: Grid.sm - Grid.half - (manual.isEmpty ? Grid.xxs : 0),
+                ),
+              ),
             if (pinnedInbox && showSegments)
               // The list and its first heading already inset the text by 12.
               const SliverToBoxAdapter(
                 child: SizedBox(height: inboxHeadingGap - Grid.xxs - Grid.half),
               ),
           ],
+        ),
+      );
+      if (!whiteRows) {
+        return identical(pageTheme, context.theme)
+            ? page
+            : Theme(data: pageTheme, child: page);
+      }
+      return Theme(
+        data: pageTheme,
+        child: ConversationHeaderSurface(
+          buttonColor: context.colors.surface,
+          child: page,
         ),
       );
     }
@@ -982,123 +1170,10 @@ class ActivityPage extends HookConsumerWidget {
         ),
       );
     }
-    return IosScrollToTop(
-      child: Scaffold(
-        backgroundColor: context.colors.surface,
-        body: SafeArea(
-          top: !measurePortrait,
-          bottom: false,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Stack(
-                children: [
-                  if (measurePortrait)
-                    const Positioned.fill(
-                      child: IgnorePointer(
-                        child: ExcludeSemantics(
-                          child: IosNavigationBar(
-                            title: '',
-                            backdropOnly: true,
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (closeInRail)
-                    FrostedAppBar(
-                      nativeTitle: '',
-                      railOnly: true,
-                      automaticallyImplyLeading: false,
-                      nativeLeading: IosNavigationAction(
-                        label: 'Close activity',
-                        symbol: 'xmark',
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ),
-                  Padding(
-                    padding: EdgeInsets.only(
-                      top:
-                          portraitHeader?.top ??
-                          (measurePortrait
-                              ? MediaQuery.paddingOf(context).top
-                              : 0),
-                    ),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight:
-                            portraitHeader?.height ?? headerTop + 44 + Grid.xxs,
-                      ),
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          left: Grid.gutter,
-                          right:
-                              Grid.gutter +
-                              (portraitHeader == null
-                                  ? 0
-                                  : max(
-                                      0.0,
-                                      MediaQuery.sizeOf(context).width -
-                                          portraitHeader.right,
-                                    )),
-                          top: portraitHeader == null ? headerTop : 0,
-                          bottom: portraitHeader == null ? Grid.xxs : 0,
-                        ),
-                        child: Row(
-                          children: [
-                            if (showClose && !closeInRail)
-                              defaultTargetPlatform == TargetPlatform.iOS
-                                  ? Padding(
-                                      padding: const EdgeInsets.only(
-                                        right: Grid.twelve,
-                                      ),
-                                      child: IosGlassNavigationButton(
-                                        icon: IosGlassNavigationIcon.close,
-                                        semanticLabel: 'Close activity',
-                                        width: 44,
-                                        height: 44,
-                                        controlSize: 44,
-                                        foregroundColor:
-                                            navigationPrimaryForeground(
-                                              context,
-                                            ),
-                                        onPressed: () =>
-                                            Navigator.of(context).pop(),
-                                      ),
-                                    )
-                                  : IconButton(
-                                      tooltip: 'Close activity',
-                                      style: androidNavigationButtonStyle(
-                                        context,
-                                      ),
-                                      icon: const Icon(BuzzIcons.x),
-                                      onPressed: () =>
-                                          Navigator.of(context).pop(),
-                                    ),
-                            if (showClose &&
-                                !closeInRail &&
-                                defaultTargetPlatform == TargetPlatform.android)
-                              const SizedBox(width: Grid.twelve),
-                            Expanded(
-                              child: Text('Activity', style: headerTitleStyle),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              filters,
-              Expanded(
-                child: TopEdgeFade(
-                  key: const ValueKey('activity-content-viewport'),
-                  child: scrollView(),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return _StandaloneActivityScaffold(
+      showClose: showClose,
+      filters: filters,
+      body: scrollView(),
     );
   }
 }

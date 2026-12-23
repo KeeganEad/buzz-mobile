@@ -13,6 +13,7 @@ const _recordingGutterVerticalOffset = Grid.twelve + Grid.quarter;
 
 class _ComposerDockFrame extends HookWidget {
   final Animation<double> expansionAnimation;
+  final bool solo;
   final bool forceFullWidth;
   final bool hasDraft;
   final bool mediaPickerOpen;
@@ -21,6 +22,7 @@ class _ComposerDockFrame extends HookWidget {
 
   const _ComposerDockFrame({
     required this.expansionAnimation,
+    required this.solo,
     required this.forceFullWidth,
     required this.hasDraft,
     required this.mediaPickerOpen,
@@ -73,8 +75,22 @@ class _ComposerDockFrame extends HookWidget {
     // area. On iOS that is the home indicator's empty band; on Android it is
     // the navigation bar (buttons or a gesture handle), so there the composer
     // drops only through its own gutter and stays clear of it.
-    final compactVerticalOffset =
-        defaultTargetPlatform == TargetPlatform.android
+    // Align the resting 44-point row with the sidebar tabs. Use the
+    // workspace width since the detail pane alone can be phone-sized.
+    final besideTabs =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        ConversationPaneScope.maybeOf(context) != null &&
+        DuoToolbarScope.maybeStripOf(context) == null &&
+        usesConversationPanes(
+          context,
+          windowSize: ProfileWorkspace.windowSizeOf(context),
+        );
+    final compactVerticalOffset = besideTabs
+        ? MediaQuery.viewPaddingOf(context).bottom +
+              Grid.xxs +
+              22.0 -
+              (mobileTabBarBottom(context) + mobileTabBarHeight / 2)
+        : defaultTargetPlatform == TargetPlatform.android
         ? Grid.xxs
         : Grid.twelve + Grid.quarter;
     final appView = View.of(context);
@@ -91,7 +107,17 @@ class _ComposerDockFrame extends HookWidget {
       cornerInset + Grid.xxs - _recordingGutterVerticalOffset,
     );
     final recordingGutterDelta = visibleBottomGutter - Grid.twelve;
-    final restingBackdropHeight = mobileTabFooterBackdropHeight(context);
+    // A stacked tab row adds its clearance to the device safe area.
+    final stacked =
+        expressiveToolbar &&
+        MediaQuery.viewPaddingOf(context).bottom - cornerInset >=
+            floatingRowHeight;
+    final soloFade = expressiveToolbar && solo && !stacked;
+    // Extend the chat fade one resting composer height above the controls.
+    final restingBackdropHeight =
+        mobileTabFooterBackdropHeight(context) +
+        (stacked ? floatingRowHeight : 0) +
+        (expressiveToolbar ? 54.0 : 0);
     // The fade gives up one point per point of keyboard travel until it
     // reaches its keyboard-up height, so it is continuous while the keyboard
     // opens, closes or changes height. Clamping here also means the dock only
@@ -104,7 +130,7 @@ class _ComposerDockFrame extends HookWidget {
     // catches up when it shows again.
     final shown = ConversationPaneScope.isShownOf(context);
     useEffect(() {
-      if (!shown) return null;
+      if (!shown || soloFade) return null;
       keyboardFadeInset.value = fadeInset(appView.viewInsets.bottom);
       final observer = _ComposerKeyboardMetricsObserver(
         view: appView,
@@ -119,21 +145,56 @@ class _ComposerDockFrame extends HookWidget {
         WidgetsBinding.instance.removeObserver(observer);
         observer.dispose();
       };
-    }, [appView, fadeTravel, shown]);
+    }, [appView, fadeTravel, shown, soloFade]);
     final backdropHeight = restingBackdropHeight - keyboardFadeInset.value;
+    final bottomDepth = expressiveToolbar && !soloFade
+        ? FrostedScrollUnderScope.maybeOf(context)?.bottomDepth
+        : null;
+    final backdrop = IgnorePointer(
+      key: const ValueKey('composer-footer-gradient'),
+      child: MobileTabFooterBackdrop(
+        height: soloFade ? double.infinity : backdropHeight,
+      ),
+    );
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        Positioned(
-          key: const ValueKey('composer-footer-gradient'),
-          left: 0,
-          right: 0,
-          bottom: 0,
-          height: backdropHeight,
-          child: IgnorePointer(
-            child: MobileTabFooterBackdrop(height: backdropHeight),
+        // Solo has no tab row. Keep the fade in the measured dock and the
+        // gap below the Latest button, even when the timeline is scrolled.
+        if (soloFade)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: -Grid.xs,
+            bottom: 0,
+            child: backdrop,
+          )
+        else if (bottomDepth == null)
+          Positioned(left: 0, right: 0, bottom: 0, child: backdrop)
+        else
+          // Keep the dock and its siblings out of scroll-driven layout.
+          // The painter grows the visible fade within a fixed layer.
+          Positioned.fill(
+            child: IgnorePointer(
+              key: const ValueKey('composer-footer-gradient'),
+              child: LayoutBuilder(
+                builder: (context, constraints) => OverflowBox(
+                  alignment: Alignment.bottomCenter,
+                  minHeight: backdropHeight,
+                  maxHeight: backdropHeight,
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _ScrollFade(
+                        bottomDepth,
+                        constraints.maxHeight,
+                        mobileTabFooterBackdropGradient(context),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
-        ),
         Padding(
           padding: EdgeInsets.only(
             left: composerHorizontalGutter,
@@ -207,8 +268,30 @@ class _ComposerDockFrame extends HookWidget {
   }
 }
 
+class _ScrollFade extends CustomPainter {
+  _ScrollFade(this.depth, this.dockHeight, this.gradient)
+    : super(repaint: depth);
+
+  final ValueListenable<double> depth;
+  final double dockHeight;
+  final LinearGradient gradient;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final top = math.max(0.0, size.height - dockHeight - depth.value);
+    final rect = Rect.fromLTRB(0, top, size.width, size.height);
+    canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
+  }
+
+  @override
+  bool shouldRepaint(_ScrollFade old) =>
+      old.depth != depth ||
+      old.dockHeight != dockHeight ||
+      old.gradient != gradient;
+}
+
 class _ComposerOverlayPortal extends StatelessWidget {
-  final bool suppressed;
+  final _InputTool? inputTool;
   final OverlayPortalController controller;
   final ValueListenable<_AttachmentSurface> attachmentSurface;
   final bool reducedMotion;
@@ -217,7 +300,7 @@ class _ComposerOverlayPortal extends StatelessWidget {
   final Widget child;
 
   const _ComposerOverlayPortal({
-    this.suppressed = false,
+    required this.inputTool,
     required this.controller,
     required this.attachmentSurface,
     required this.reducedMotion,
@@ -228,6 +311,11 @@ class _ComposerOverlayPortal extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final suppressed =
+        defaultTargetPlatform == TargetPlatform.iOS ||
+        (defaultTargetPlatform == TargetPlatform.android &&
+            attachmentSurface.value != _AttachmentSurface.closed) ||
+        (inputTool != null && inputTool != _InputTool.keyboard);
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: controller,
       overlayChildBuilder: (context, layoutInfo) {

@@ -97,8 +97,9 @@ class CommunityInvitePage extends HookConsumerWidget {
         body: body,
       );
     }
+    final theme = utilitySurfaceThemeData(Theme.of(context));
     return Theme(
-      data: utilitySurfaceThemeData(Theme.of(context)),
+      data: theme,
       child: DuoToolbarScope(
         strip: strip,
         active: scope?.active ?? true,
@@ -147,7 +148,7 @@ class CommunityInvitePage extends HookConsumerWidget {
                 VerticalDivider(
                   width: 1,
                   thickness: 1,
-                  color: context.colors.outlineVariant,
+                  color: theme.colorScheme.outlineVariant,
                 ),
                 Expanded(
                   child: SafeArea(

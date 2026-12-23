@@ -16,6 +16,7 @@ void exactMentionTests() {
     WidgetTester tester,
     List<ChannelMember> roster,
     ComposeBarOnSend onSend, {
+    List<Override> overrides = const [],
     nostr.Keys? signer,
     List<OwnedAgentDirectoryEntry>? ownedAgents,
     bool ownedAgentsUnknown = false,
@@ -25,6 +26,7 @@ void exactMentionTests() {
         uploadService: _testUploadService(
           (signer ?? nostr.Keys.generate()).nsec,
         ),
+        overrides: overrides,
         members: roster,
         channels: [_makeCurrentChannel()],
         currentPubkey: signer?.public,
@@ -668,6 +670,87 @@ void exactMentionTests() {
     expect(sent, [second]);
   });
 
+  for (final bot in [false, true]) {
+    testWidgets(
+      'full names distinguish spoken and visible namesake chips (bot: $bot)',
+      (tester) async {
+        final otherLabel = bot ? 'Scout Lee (agent)' : 'Scout';
+        final signer = nostr.Keys.generate();
+        List<String>? sent;
+        Future<void> mount() async {
+          final verified = _SettableVerified();
+
+          await mountComposer(
+            tester,
+            [
+              members().first,
+              if (bot)
+                ChannelMember(
+                  pubkey: second,
+                  displayName: 'Scout Lee',
+                  role: 'bot',
+                  joinedAt: DateTime(2025),
+                )
+              else
+                members().last,
+            ],
+            (text, keys, {mediaTags = const []}) async {
+              sent = keys;
+            },
+            signer: signer,
+            overrides: [
+              verifiedProfilesProvider.overrideWith(() => verified),
+              showFullNamesProvider.overrideWith(() => ShowFullNames(true)),
+            ],
+          );
+          verified.set(first, 'Scout', fullName: 'Scout Lee');
+          await tester.pumpAndSettle();
+        }
+
+        await mount();
+        for (final (draft, label) in [
+          ('@', 'Scout Lee'),
+          ('@Scout @', otherLabel),
+        ]) {
+          await tester.enterText(find.byType(TextField), draft);
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.descendant(
+              of: find.byKey(const ValueKey('mention-suggestions-popover')),
+              matching: find.text(label),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+        void checkChips() {
+          expect(
+            tester.widget<TextField>(find.byType(TextField)).controller!.text,
+            bot ? '@Scout @Scout Lee ' : '@Scout @Scout ',
+          );
+          expect(
+            find.bySemanticsLabel(
+              RegExp(
+                'Mention: Scout Lee\n${bot ? '(?:Agent mention|Mention)' : 'Mention'}: ${RegExp.escape(otherLabel)}',
+              ),
+            ),
+            findsOneWidget,
+          );
+          for (final label in ['Scout Lee', otherLabel]) {
+            expect(find.text(label), findsOneWidget);
+          }
+        }
+
+        checkChips();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        await mount();
+        checkChips();
+        await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+        await tester.pumpAndSettle();
+        expect(sent, [first, second]);
+      },
+    );
+  }
   testWidgets(
     'namesake picks show qualified chips over plain draft text and keep '
     'their own recipients (recommendation 4)',

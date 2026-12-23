@@ -60,6 +60,12 @@ extension ReadStateJournal on ReadStateManager {
             ...contexts(journal['overrides']),
           }),
         );
+        if (BuzzV1ActivitySwitch.enabled) {
+          for (final row in (journal['readingClears'] as List?) ?? const []) {
+            final [String id, int s, int c, int b] = row as List;
+            _refusedReadingClears[id] = (s: s, c: c, b: b);
+          }
+        }
         for (final held
             in (journal['deferredOverrides'] as List?) ?? const []) {
           final [String id, int s, int c, int b, int local] = held as List;
@@ -78,6 +84,9 @@ extension ReadStateJournal on ReadStateManager {
         _ownFollows[entry.key as String] = Map<String, Object?>.from(
           entry.value as Map,
         );
+        _savedOwnFollows[entry.key as String] = Map<String, Object?>.from(
+          entry.value as Map,
+        );
       }
       for (final entry
           in ((journal['followExtra'] as Map?) ?? const {}).entries) {
@@ -87,6 +96,7 @@ extension ReadStateJournal on ReadStateManager {
       for (final entry
           in ((journal['followEdits'] as Map?) ?? const {}).entries) {
         _followEdits[entry.key as String] = entry.value as int;
+        _savedFollowEdits[entry.key as String] = entry.value as int;
       }
       for (final entry
           in ((journal['followCaptured'] as Map?) ?? const {}).entries) {
@@ -258,6 +268,12 @@ extension ReadStateJournal on ReadStateManager {
         'unreadSlot': _unreadSlot,
         'unreadPublished': _unreadPublished,
         'expiryWatermark': watermark,
+        if (BuzzV1ActivitySwitch.enabled && _refusedReadingClears.isNotEmpty)
+          'readingClears': [
+            for (final MapEntry(key: id, value: r)
+                in _refusedReadingClears.entries)
+              [id, r.s, r.c, r.b],
+          ],
         'deferredOverrides': [
           for (final (:channelId, register: r, :local) in _deferredOverrides)
             [channelId, r.s, r.c, r.b, if (local) 1 else 0],
@@ -286,7 +302,7 @@ extension ReadStateJournal on ReadStateManager {
         if (!_initialSeedComplete) 'seedPending': _seedBaseline ?? true,
       });
       final follows = {
-        for (final key in threadFollows.keys) key: _followEdits[key] ?? 0,
+        for (final key in syncedThreadFollows.keys) key: _followEdits[key] ?? 0,
       };
       try {
         await _storage.writeJournal(_journalKey, encoded, owner: _journalOwner);
