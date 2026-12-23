@@ -235,13 +235,11 @@ This also protects mentions the phone had never loaded.
   clear it is deleted.
 
   If the transfer stops just as the phone saves its list, the queue can hold
-  the only copy. This can happen if the app closes or goes into the
-  background, the connection drops or you switch communities at that moment.
-  Removing the community before you open it online again deletes that copy.
-  When you rejoin, the phone builds a new list and an old unread might not
-  transfer.
-
-  Before this change, main kept the queue and avoided both outcomes.
+  the only copy. This can happen if the app is terminated or goes into
+  the background, the connection drops or you switch communities at that
+  moment. Removing the community before you open it online again deletes
+  that copy. When you rejoin, the phone builds a new list and an old unread
+  might not transfer.
 - Offline or on transient failure, keep the last good view with stale status
   and retry. Without a usable snapshot after cutover, keep conversations
   accessible and show loading or an error with retry, never an all-read screen.
