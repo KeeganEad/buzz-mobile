@@ -652,7 +652,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         return ref.watch(
           forumPostsProvider(channel.id).select((state) {
             final posts = state.value?.posts;
-            if (posts == null || posts.isEmpty) return (null, null);
+            if (state.hasError || posts == null || posts.isEmpty) {
+              return (null, null);
+            }
             final anchor = latestReadAnchor(
               posts,
               timestamp,

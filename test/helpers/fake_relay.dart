@@ -378,7 +378,11 @@ class FakeRelay {
     final unknown = {
       for (final filter in filters)
         ...filter.keys.where(
-          (key) => !_filterKeys.contains(key) && !key.startsWith('#'),
+          (key) =>
+              // Reads already see every write in this single store.
+              !(key == 'consistency' && filter[key] == 'strong') &&
+              !_filterKeys.contains(key) &&
+              !key.startsWith('#'),
         ),
     };
     if (unknown.isEmpty) return true;
