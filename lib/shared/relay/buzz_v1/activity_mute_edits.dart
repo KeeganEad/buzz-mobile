@@ -10,7 +10,6 @@ import '../../outbox/text_outbox_store.dart' show outboxDirectoryLookupProvider;
 import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_edit_records.dart';
-import 'activity_rewinds.dart';
 
 /// One ordered writer per account and relay, surviving community switches.
 final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
@@ -41,7 +40,11 @@ class ActivityMuteEdits extends ChangeNotifier {
   // Manual actions and retries always keep their place.
   static const automaticLimit = 512;
   bool _reportedFull = false;
-  bool _hasRewinds = false;
+  // A key lasts until a bottom read commits. Count unsaved rewinds so
+  // an earlier read finishing on disk cannot clear a newer tap.
+  final _rewinds = <(String, String?), int>{};
+  bool hasRewind(String channelId, String? rootId) =>
+      _rewinds.containsKey((channelId, rootId));
   int _unsaved = 0;
   void _reportFull() {
     if (_reportedFull) return;
@@ -76,14 +79,6 @@ class ActivityMuteEdits extends ChangeNotifier {
   void recordMarks(List<ReadIntent> marks) => _marks(marks, false);
 
   void _marks(List<ReadIntent> marks, bool automatic) {
-    // With no pending writes or saved rewinds, an unchanged visit needs
-    // neither disk nor network. Otherwise SQLite decides in queue order.
-    if (_head != null &&
-        _pending.isEmpty &&
-        !_hasRewinds &&
-        marks.any((m) => m is ReadAfterRewind)) {
-      marks = marks.where((m) => m is! ReadAfterRewind).toList();
-    }
     if (marks.isEmpty) return;
     for (final mark in marks) {
       if (mark.type == ReadIntentType.carryState ||
@@ -100,6 +95,12 @@ class ActivityMuteEdits extends ChangeNotifier {
       if (marks.length > room) _reportFull();
       if (room <= 0) return;
       marks = marks.take(room).toList();
+    }
+    for (final mark in marks) {
+      if (mark.type == ReadIntentType.markUnread && mark.messageId != null) {
+        final key = (mark.channelId, mark.rootId);
+        _rewinds[key] = (_rewinds[key] ?? 0) + 1;
+      }
     }
     _enqueue(append: List.of(marks), automatic: automatic);
   }
@@ -166,7 +167,6 @@ class ActivityMuteEdits extends ChangeNotifier {
           restoring: true,
         );
         _head = restored.head;
-        _hasRewinds = restored.hasRewinds;
         cutoff = restored.cutoff;
         for (final key in keys) {
           await _prefs.remove(key);
@@ -187,8 +187,18 @@ class ActivityMuteEdits extends ChangeNotifier {
           restoring: false,
         );
         _head = result.head;
-        _hasRewinds = result.hasRewinds;
-        if (result.full) _reportFull();
+        if (result.admitted < change.append.length) _reportFull();
+        for (final mark in change.append.take(result.admitted)) {
+          final key = (mark.channelId, mark.rootId);
+          if (mark.type == ReadIntentType.markUnread &&
+              mark.messageId != null) {
+            _rewinds[key] = _rewinds[key]! - 1;
+          } else if (change.automatic &&
+              mark.type == ReadIntentType.markThrough &&
+              _rewinds[key] == 0) {
+            _rewinds.remove(key);
+          }
+        }
         if (change.remove.isNotEmpty || change.support == false) {
           _reportedFull = false;
         }

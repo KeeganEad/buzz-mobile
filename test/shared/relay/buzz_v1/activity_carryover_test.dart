@@ -1,4 +1,3 @@
-import 'package:buzz/shared/relay/buzz_v1/activity_rewinds.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart'
     show outboxDirectoryLookupProvider;
 import 'package:sqlite3/sqlite3.dart';
@@ -1333,7 +1332,7 @@ void main() {
         rootId: 'root',
         messageId: 'first',
       );
-      const later = ReadToBottom('room', 'last', rootId: 'root');
+      const later = ReadIntent.markThrough('room', 'last', rootId: 'root');
       final writer = reopen();
       const other = ReadIntent.markUnread('room', messageId: 'second');
       writer.recordMarks([unread, other, later]);
@@ -1356,29 +1355,54 @@ void main() {
         (await retry.savedBatch()).single.toWire(),
         const ReadIntent.setState('room', muted: true).toWire(),
       );
-      final restored = reopen();
-      const precise = ReadIntent.markRead('room', 'second');
-      const caughtUp = ReadAfterRewind('room', 'last', rootId: 'root');
-      // An older Activity row cannot establish coverage of 'second'.
-      const older = ReadIntent.markThrough('room', 'earlier');
-      retry.recordMarks([precise, older]);
-      await retry.flush();
-      restored.recordAutomaticMarks([
-        const ReadAfterRewind('room', 'other', rootId: 'other'),
-        caughtUp,
-        caughtUp,
-        const ReadAfterRewind('room', 'last'),
-        const ReadAfterRewind('room', 'duplicate'),
-      ]);
-      final mute = await restored.savedBatch();
-      await restored.checkpointBatch(mute, [IntentOutcome.applied]);
-      expect((await restored.savedBatch()).map((m) => m.toWire()), [
-        precise.toWire(),
-        older.toWire(),
-        const ReadIntent.markThrough('room', 'last').toWire(),
-      ]);
     },
   );
+
+  test('only an admitted bottom read covers a session rewind', () async {
+    final writer = reopen();
+    const unread = ReadIntent.markUnread('room', messageId: 'second');
+    const bottom = ReadIntent.markThrough('room', 'last');
+    writer.recordMarks([unread]);
+    writer.recordAutomaticMarks([bottom]);
+    writer.recordMarks([
+      unread,
+      const ReadIntent.markRead('room', 'second'),
+      const ReadIntent.markThrough('room', 'earlier'),
+    ]);
+    expect(writer.hasRewind('room', null), isTrue);
+    expect(writer.hasRewind('room', 'root'), isFalse);
+    await writer.flush();
+    expect(writer.hasRewind('room', null), isTrue);
+    writer.recordAutomaticMarks([bottom]);
+    await writer.flush();
+    expect(writer.hasRewind('room', null), isFalse);
+  });
+
+  test('a refused bottom read leaves the rewind for the next visit', () async {
+    final writer = reopen();
+    writer.recordMarks([
+      const ReadIntent.markUnread('room', messageId: 'anchor'),
+      ...List.filled(
+        ActivityMuteEdits.automaticLimit - 1,
+        const ReadIntent.markRead('other', 'mention'),
+      ),
+    ]);
+    const bottom = ReadIntent.markThrough('room', 'last');
+    writer.recordAutomaticMarks([bottom]);
+    await writer.flush();
+    expect(writer.hasRewind('room', null), isTrue);
+    final batch = await writer.savedBatch();
+    await writer.checkpointBatch(
+      batch,
+      List.filled(batch.length, IntentOutcome.applied),
+    );
+    writer.recordAutomaticMarks([
+      ...batch.map((m) => const ReadIntent.markRead('other', 'mention')),
+      bottom,
+    ]);
+    await writer.flush();
+    expect(writer.hasRewind('room', null), isTrue);
+  });
 
   test('a failed channel holds its next mark across restart', () async {
     final previous = debugRunBuzzV1Decode;

@@ -1,4 +1,3 @@
-import 'package:buzz/shared/relay/buzz_v1/activity_rewinds.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
@@ -42,9 +41,9 @@ const readingDwell = Duration(milliseconds: 300);
 ///
 /// [loaded] is every message loaded for the channel or thread, including
 /// replies. [visible] is the messages readable for the whole dwell; see
-/// [isReadableRow]. [onCatchUp] gets the catch-up scope (the channel id or
-/// `thread:<root>`) whenever the view reaches it, even when already read.
-/// It returns true for the first catch-up of this visit.
+/// [isReadableRow]. [onCatchUp] gets the channel id and optional
+/// thread root whenever the view reaches it, even when already read.
+/// It returns true for a rewound scope on the first catch-up of a later visit.
 /// [bottom] is the newest message when its bottom edge is visible at the
 /// bottom of the list; otherwise null. Set [threadRootId] when reading a
 /// thread, and [isRootThread] when its head is the thread root rather than a
@@ -63,7 +62,7 @@ Map<String, int> readingMarks({
   bool isRootThread = true,
   bool flat = false,
   int? now,
-  bool Function(String scope)? onCatchUp,
+  bool Function(String channelId, String? rootId)? onCatchUp,
   void Function(List<ReadIntent>)? onRelayRead,
 }) {
   final marks = <String, int>{};
@@ -158,7 +157,9 @@ void Function(List<ReadIntent>)? relayReadRecorder(WidgetRef ref) =>
 /// active while they are current and in front, and while their own message
 /// actions sheet is open, so a mark unread made from that sheet holds; any
 /// other route over the page resets the guard.
-bool Function(String scope) Function(Iterable<TimelineMessage> visible)
+bool Function(String channelId, String? rootId) Function(
+  Iterable<TimelineMessage> visible,
+)
 useClearsCoveredUnread(WidgetRef ref, {required bool active}) {
   final previous = useRef<Set<String>>(const {});
   final caughtUp = useRef<String?>(null);
@@ -176,12 +177,18 @@ useClearsCoveredUnread(WidgetRef ref, {required bool active}) {
     notifier.clearCovered(displayed: shown);
     final inbox = ref.read(inboxLocalStateProvider.notifier)
       ..clearUnread(shown);
-    return (scope) {
+    return (channelId, rootId) {
+      final scope = rootId == null ? channelId : threadContextKey(rootId);
       notifier.clearCovered(scope: scope, onScreen: onScreen);
       inbox.clearScope(scope);
       final first = caughtUp.value != scope;
       caughtUp.value = scope;
-      return first && !markedHere();
+      return first &&
+          !markedHere() &&
+          BuzzV1ActivitySwitch.enabled &&
+          ref
+              .read(buzzV1ActivityProvider.notifier)
+              .hasRewind(channelId, rootId);
     };
   };
 }
@@ -255,7 +262,7 @@ MapEntry<String, int>? _catchUpMark({
   required List<ReadIntent>? direct,
   required bool forced,
   required bool readsOnOpen,
-  bool Function(String scope)? onCatchUp,
+  bool Function(String channelId, String? rootId)? onCatchUp,
 }) {
   // The channel frontier covers top-level messages only (NIP-RS Write
   // Discipline), so a flat timeline whose bottom is a reply reads up to the
@@ -276,14 +283,10 @@ MapEntry<String, int>? _catchUpMark({
   final reached = anchor.createdAt;
   final cut = reached < now ? reached : now;
   final key = threadRootId != null ? threadContextKey(threadRootId) : channelId;
-  // A relay rewind survives restart while the local cursor never rewinds.
-  // Send once per visit even at an unchanged cursor. DMs and Solo already
-  // send their timeline anchor on open.
-  final firstVisit = onCatchUp?.call(key) ?? false;
+  final rewound = onCatchUp?.call(channelId, threadRootId) ?? false;
   final covered = markerOf(key);
   final advances = covered == null || covered < cut;
-  final checkRewind = firstVisit && !readsOnOpen;
-  if (direct != null && (advances || forced || checkRewind)) {
+  if (direct != null && (advances || forced || (rewound && !readsOnOpen))) {
     bool channelAnchor(TimelineMessage m) =>
         m.parentId == null ||
         (m.parentId == _threadRootOf(m) && _isBroadcast(m));
@@ -302,9 +305,7 @@ MapEntry<String, int>? _catchUpMark({
         : anchor;
     if (target != null) {
       direct.add(
-        advances || forced
-            ? ReadToBottom(channelId, target.id, rootId: threadRootId)
-            : ReadAfterRewind(channelId, target.id, rootId: threadRootId),
+        ReadIntent.markThrough(channelId, target.id, rootId: threadRootId),
       );
     }
   }

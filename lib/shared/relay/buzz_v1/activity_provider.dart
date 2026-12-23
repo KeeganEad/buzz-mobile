@@ -210,6 +210,9 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     edits.record(channelId, muted, pending: _binding!._checkingSupport);
   }
 
+  bool hasRewind(String channelId, String? rootId) =>
+      _accepting && (_edits?.hasRewind(channelId, rootId) ?? false);
+
   void recordMarks(List<ReadIntent> marks) {
     if (_accepting) _edits?.recordMarks(marks);
   }

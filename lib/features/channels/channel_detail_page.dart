@@ -1,6 +1,5 @@
 import '../../shared/relay/thread_reference.dart' show isDirectBroadcastReply;
-import 'package:buzz/shared/relay/buzz_v1/activity_rewinds.dart'
-    show ReadToBottom;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'package:buzz/shared/theme/expressive.dart';
@@ -689,7 +688,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return deferReadStateUpdate(context, () {
         sentOnOpen.value = (channel.id, anchor);
         ref.read(buzzV1ActivityProvider.notifier).recordAutomaticMarks([
-          ReadToBottom(channel.id, anchor),
+          ReadIntent.markThrough(channel.id, anchor),
         ]);
       });
     }, [channel.id, readStateReady, openReadActive, anchor]);
