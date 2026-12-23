@@ -54,6 +54,8 @@ class _MediaImageStreamCompleter extends MultiFrameImageStreamCompleter {
 
   final _listeners = <ImageStreamListener>[];
   var _disposed = false;
+
+  void _reportProgress(ImageChunkEvent event) => reportImageChunkEvent(event);
   VoidCallback? _retryUpgrade;
 
   /// Replaces the smaller stand-in with the requested size once [download]
@@ -183,6 +185,64 @@ class _SlowedFrame implements ui.FrameInfo {
   Duration get duration => const Duration(milliseconds: 100);
 }
 
+/// A download of one of an image's variants, which may turn out to be the
+/// original.
+class _VariantDownload {
+  _VariantDownload(
+    Future<BoundedResponse> Function(_VariantDownload download) load, {
+    required this.isOriginal,
+  }) {
+    response = load(this);
+  }
+
+  /// How long [waitForOriginal] waits without new bytes. Short, since the
+  /// native gallery gives a photo 10 seconds in all.
+  static const _idleLimit = Duration(seconds: 2);
+
+  late final Future<BoundedResponse> response;
+  final Future<bool> Function(Uint8List bytes) isOriginal;
+  final _building = Completer<void>();
+
+  /// Bytes received so far.
+  final received = ValueNotifier<int>(0);
+
+  /// [response] when it holds the original's bytes, else null, also when the
+  /// download fails. Hashed at most once, and only when first asked for.
+  late final Future<BoundedResponse?> original = response.then(
+    (response) async => await isOriginal(response.bytes) ? response : null,
+    onError: (Object _) => null,
+  );
+
+  /// Called when the relay answers that it is still building this variant.
+  void markBuilding() {
+    if (!_building.isCompleted) _building.complete();
+  }
+
+  /// [original], or null once it isn't worth waiting for: the relay is still
+  /// building the variant, no bytes arrive for a while, or [abandoned].
+  Future<BoundedResponse?> waitForOriginal(Future<void> abandoned) async {
+    final idle = Completer<void>();
+    var timer = Timer(_idleLimit, idle.complete);
+    void restart() {
+      if (idle.isCompleted) return;
+      timer.cancel();
+      timer = Timer(_idleLimit, idle.complete);
+    }
+
+    received.addListener(restart);
+    try {
+      return await Future.any([
+        original,
+        for (final stop in [_building.future, idle.future, abandoned])
+          stop.then((_) => null),
+      ]);
+    } finally {
+      timer.cancel();
+      received.removeListener(restart);
+    }
+  }
+}
+
 /// One download shared by every load of the same URL, auth scope and role
 /// (direct or thumbnail fallback). It is aborted once every load waiting for
 /// it has been abandoned, and a load that arrives after that starts a new
@@ -208,6 +268,7 @@ class _SharedFetch {
 
   /// Completes when every load waiting for this download was abandoned.
   Future<void> get aborted => _abort.future;
+  bool get isAborted => _abort.isCompleted;
 
   /// Downloads the requested size in the background, for a smaller saved
   /// copy standing in for it. Completes with null when that fails.
@@ -223,6 +284,15 @@ class _SharedFetch {
 
   /// Run when a load fails before decoding a frame: removes saved bytes.
   VoidCallback? onFailed;
+
+  /// The download's latest progress, for loads that show it.
+  final progress = ValueNotifier<ImageChunkEvent?>(null);
+
+  void reportProgress(int received, int? total) =>
+      progress.value = ImageChunkEvent(
+        cumulativeBytesLoaded: received,
+        expectedTotalBytes: total,
+      );
 
   /// Runs [onDecoded] or [onFailed] once, by whether a load decoded a frame.
   void settle({required bool decoded}) {

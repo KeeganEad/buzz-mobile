@@ -47,6 +47,19 @@ const _legacyUnreadBaseline = 4294967295;
 
 class InboxLocalStateNotifier extends Notifier<InboxLocalState> {
   String? _key;
+  InboxLocalState _deviceWide = const InboxLocalState.empty();
+
+  // An unrelated edit can copy device-wide rows into the account key.
+  // Only transfer overrides distinguishable from those unowned rows.
+  Map<String, int> get carryBaselines {
+    if (_deviceWide.unreadBaselines.isEmpty) return state.unreadBaselines;
+    return {
+      for (final MapEntry(:key, :value) in state.unreadBaselines.entries)
+        if (_deviceWide.unreadBaselines[key] != value ||
+            _deviceWide.unreadScopes[key] != state.unreadScopes[key])
+          key: value,
+    };
+  }
 
   @override
   InboxLocalState build() {
@@ -63,7 +76,12 @@ class InboxLocalStateNotifier extends Notifier<InboxLocalState> {
     // Each community starts from the earlier device-wide entry, which stays
     // for the others. Its ids are event ids, so they only ever match rows in
     // their own community.
-    final raw = prefs.getString(key) ?? prefs.getString(_localStateKeyPrefix);
+    _deviceWide = _decode(prefs.getString(_localStateKeyPrefix));
+    final scoped = prefs.getString(key);
+    return scoped == null ? _deviceWide : _decode(scoped);
+  }
+
+  InboxLocalState _decode(String? raw) {
     if (raw == null) return const InboxLocalState.empty();
     try {
       final decoded = jsonDecode(raw);

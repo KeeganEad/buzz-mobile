@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/shared/crypto/event_signing.dart';
@@ -31,7 +32,7 @@ class FakeBuzzV1Relay {
   int repeatVersions = 0;
 
   /// Responses sent instead of the next requests' answers, oldest first.
-  final queued = <http.Response>[];
+  final queued = <FutureOr<http.Response>>[];
   final _failAt = <int, http.Response>{};
   final requests = <http.Request>[];
   final authEventIds = <String>[];
@@ -83,10 +84,12 @@ class FakeBuzzV1Relay {
   void failAfter(int skip, http.Response response) =>
       _failAt[requests.length + skip] = response;
 
+  Completer<void>? hold;
   late final client = MockClient(_handle);
 
   Future<http.Response> _handle(http.Request request) async {
     requests.add(request);
+    await hold?.future;
     if (!_authorized(request)) {
       refusedAuth++;
       return _json(401, {

@@ -516,25 +516,12 @@ String _encodeRootIdSet(Set<String> values) => jsonEncode(values.toList());
 /// ceiling enforced by `just file-size-check`. Private members stay reachable:
 /// a part shares its parent's library.
 extension _ObservedUnreadRecording on ChannelsNotifier {
-  ({bool recorded, bool inserted}) _recordUnreadEvent(
+  ObservedUnreadEvent _observedEvent(
     Channel channel,
     NostrEvent event,
     String myPk, {
     bool countQuiet = false,
-    QuietAgentMessages? quiet,
   }) {
-    if (_unscopedUnreadDeletedIds.contains(event.id) ||
-        _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) == true) {
-      return (recorded: false, inserted: false);
-    }
-    if (!countQuiet) {
-      // A loop over many events passes the classifier it read once.
-      final classifier = quiet ?? _quietAgents;
-      if (_isQuiet(event, channel, classifier)) {
-        return (recorded: false, inserted: false);
-      }
-      _loadUnknownSender(event, channel, classifier);
-    }
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.
     final isBroadcast = !countQuiet && _isBroadcastReply(event);
@@ -554,28 +541,50 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
                       followedRootIds: _followedRootIds(),
                       authoredRootIds: _authoredRootIds,
                     ))));
+    return makeObservedUnreadEvent(
+      id: event.id,
+      createdAt: event.createdAt,
+      // A reply also sent to the channel is kept without its thread root.
+      rootId: countQuiet || isBroadcast ? null : thread.rootId,
+      highPriority: isHighPriority,
+      channelType: channel.channelType,
+      isThreadedReply: isThreadedReply,
+      isBroadcast: isBroadcast,
+      // Activity lists DM messages, mentions and the thread replies that
+      // earn attention, including replies also sent to the channel, which
+      // earn it only here. Ordinary channel traffic and quiet backlog
+      // markers stay out.
+      recapEvent: countQuiet ? null : event,
+      activityEvent:
+          !countQuiet && (channel.isDm || isThreadedReply || isHighPriority)
+          ? event
+          : null,
+    );
+  }
+
+  ({bool recorded, bool inserted}) _recordUnreadEvent(
+    Channel channel,
+    NostrEvent event,
+    String myPk, {
+    bool countQuiet = false,
+    QuietAgentMessages? quiet,
+  }) {
+    if (_unscopedUnreadDeletedIds.contains(event.id) ||
+        _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) == true) {
+      return (recorded: false, inserted: false);
+    }
+    if (!countQuiet) {
+      // A loop over many events passes the classifier it read once.
+      final classifier = quiet ?? _quietAgents;
+      if (_isQuiet(event, channel, classifier)) {
+        return (recorded: false, inserted: false);
+      }
+      _loadUnknownSender(event, channel, classifier);
+    }
     final inserted = recordObservedUnreadEvent(
       _observedUnreadEventsByChannel,
       channel.id,
-      makeObservedUnreadEvent(
-        id: event.id,
-        createdAt: event.createdAt,
-        // A reply also sent to the channel is kept without its thread root.
-        rootId: countQuiet || isBroadcast ? null : thread.rootId,
-        highPriority: isHighPriority,
-        channelType: channel.channelType,
-        isThreadedReply: isThreadedReply,
-        isBroadcast: isBroadcast,
-        // Activity lists DM messages, mentions and the thread replies that
-        // earn attention, including replies also sent to the channel, which
-        // earn it only here. Ordinary channel traffic and quiet backlog
-        // markers stay out.
-        recapEvent: countQuiet ? null : event,
-        activityEvent:
-            !countQuiet && (channel.isDm || isThreadedReply || isHighPriority)
-            ? event
-            : null,
-      ),
+      _observedEvent(channel, event, myPk, countQuiet: countQuiet),
       _unreadCatchUpLimit,
     );
 
@@ -711,6 +720,59 @@ class _SavedDirectory {
 /// Lives in this part file because `channels_provider.dart` sits against the
 /// repository-wide 1200-line file ceiling enforced by `just file-size-check`.
 extension _ChannelsNotifierDirectory on ChannelsNotifier {
+  /// Build a [Channel] from a kind:39000 metadata event.
+  ///
+  /// [displayNames] maps lowercase participant pubkey → resolved label and is
+  /// used to populate [Channel.participants] for DMs so [Channel.displayLabel]
+  /// can render real names instead of the relay-canonical "DM" name.
+  Channel _channelFromMeta(
+    NostrEvent event,
+    ChannelData data,
+    MembershipAuthorityStore authorities, {
+    required bool isMember,
+    Map<String, String> displayNames = const {},
+  }) {
+    final participants = data.channelType == 'dm'
+        ? [
+            for (final pk in data.participantPubkeys)
+              displayNames[pk.toLowerCase()] ?? shortPubkey(pk),
+          ]
+        : const <String>[];
+    return Channel(
+      id: data.id,
+      name: data.name,
+      channelType: data.channelType,
+      labels: data.labels,
+      visibility: data.visibility,
+      description: data.description,
+      topic: data.topic,
+      createdBy: data.creator ?? event.pubkey,
+      createdAt: data.createdAt,
+      memberCount: 0,
+      lastMessageAt: null,
+      // `archivedAt` doubles as both the archived-state flag and the timestamp.
+      // The kind:39000 metadata only carries `["archived", "true"]`, not the
+      // moment of archival, so we stamp the event's `createdAt` — that's when
+      // the relay republished the metadata, which is the closest signal we have.
+      archivedAt: data.isArchived
+          ? DateTime.fromMillisecondsSinceEpoch(
+              event.createdAt * 1000,
+              isUtc: true,
+            )
+          : null,
+      participants: participants,
+      participantPubkeys: data.participantPubkeys,
+      isMember: isMember,
+      ttlSeconds: data.ttlSeconds,
+      ttlDeadline: data.ttlDeadline,
+      isUnlisted: data.isUnlisted,
+      joinsAsGuest: data.joinsAsGuest,
+      authorityScope: authorities.scope,
+      membershipAuthority: data.membershipAuthority,
+      metadataRevision: (createdAt: event.createdAt, id: event.id),
+    );
+  }
+
   // The directory may have finished before the tap while the list failed.
   // Its revision can win, but only the relay response can authorize the open.
   void _seedOpenFromDirectory(String id, MembershipAuthorityStore authorities) {

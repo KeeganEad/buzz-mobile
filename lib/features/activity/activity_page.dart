@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import '../../shared/widgets/magnetic_stack.dart';
 import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -85,7 +88,7 @@ import '../../shared/activity/thread_participation.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';
-import '../channels/unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';
@@ -557,6 +560,49 @@ class ActivityPage extends HookConsumerWidget {
       return frontier;
     }
 
+    void recordDirect(
+      InboxItem item, {
+      required bool partial,
+      Map<String, int>? selected,
+    }) {
+      if (BuzzV1ActivitySwitch.enabled) {
+        final shown = {
+          for (final event in [item.item, ...item.groupItems])
+            if (selected == null || selected.containsKey(event.id))
+              event.id: event,
+        };
+        final marks = <ReadIntent>[];
+        final latest = <(String, String?), FeedItem>{};
+        for (final event in shown.values) {
+          final id = event.channelId;
+          if (id == null) continue;
+          final root = threadReferenceOf(event.tags).rootId;
+          // A filtered group must not clear messages it hides.
+          if (partial || readsByOwnMark(event)) {
+            if (myPk != null && tagsAddress(event.tags, myPk)) {
+              marks.add(ReadIntent.markRead(id, event.id, rootId: root));
+            }
+          } else {
+            final key = (id, root);
+            final old = latest[key];
+            if (old == null || event.createdAt > old.createdAt) {
+              latest[key] = event;
+            }
+          }
+        }
+        for (final entry in latest.entries) {
+          marks.add(
+            ReadIntent.markThrough(
+              entry.key.$1,
+              entry.value.id,
+              rootId: entry.key.$2,
+            ),
+          );
+        }
+        ref.read(buzzV1ActivityProvider.notifier).recordMarks(marks);
+      }
+    }
+
     // Sticky tablet dates and Android's segmented stack own different exits.
     final segmented =
         !stickyDates && expressiveToolbar && segmentControl != null;
@@ -582,6 +628,13 @@ class ActivityPage extends HookConsumerWidget {
         if (id != null) {
           final frontier = readFrontier(item, id, marks);
           if (frontier != null) {
+            // Solo recaps cover ordinary posts locally. A relay timeline
+            // mark would also clear unseen mentions in delivery order.
+            recordDirect(
+              item,
+              partial: soloMarks.containsKey(item),
+              selected: marks,
+            );
             notifier.clearCovered(displayed: marks.keys);
             notifier.markContextRead(frontier, item.latestActivityAt);
             if (frontier == id) {
@@ -592,9 +645,11 @@ class ActivityPage extends HookConsumerWidget {
             return;
           }
         }
+        recordDirect(item, partial: true, selected: marks);
         notifier.markMessagesRead(marks);
         return;
       }
+      recordDirect(item, partial: rowsArePartial);
       inbox.clearUnread(groupedInboxItemIds(item));
       notifier.clearCovered(displayed: groupedInboxItemIds(item));
       final isDmRow = item.conversationId.startsWith('dm:');

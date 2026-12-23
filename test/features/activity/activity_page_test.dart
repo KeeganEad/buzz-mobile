@@ -1,3 +1,7 @@
+import '../../shared/relay/buzz_v1/recorded_marks.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart'
+    show ObservedUnreadEvent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
@@ -2456,6 +2460,81 @@ void main() {
     expect(reads, {'msg:ag1': testAgent.createdAt});
   });
 
+  testWidgets(
+    'Solo recap swipe reads locally with or without a separate mention',
+    (tester) async {
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      final self = '1' * 64;
+      for (final separate in [true, false]) {
+        final shown = FeedItem(
+          id: testAgent.id,
+          kind: 9,
+          pubkey: testAgent.pubkey,
+          content: testAgent.content,
+          createdAt: testAgent.createdAt,
+          channelId: testAgent.channelId,
+          channelName: testAgent.channelName,
+          tags: [
+            if (separate) ['p', self],
+          ],
+          category: testAgent.category,
+        );
+        final sink = RecordedMarks();
+        final groups = Provider<List<AttentionGroup>?>(
+          (ref) => [
+            if (separate)
+              (events: [testMention], soloMarks: const <String, int>{}),
+            (events: [shown], soloMarks: {'ag1': testAgent.createdAt}),
+          ],
+        );
+        await tester.pumpWidget(
+          await buildTestable(
+            groups: groups,
+            overrides: [
+              myPubkeyProvider.overrideWithValue(self),
+              buzzV1ActivityProvider.overrideWith(() => sink),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+          listen: false,
+        );
+        final channels =
+            scope.read(channelsProvider.notifier) as _FakeChannelsNotifier;
+        channels.observed = {
+          'ch1': {
+            'ag1': ObservedUnreadEvent(
+              id: 'ag1',
+              createdAt: testAgent.createdAt,
+              rootId: null,
+              highPriority: false,
+              countsTowardBadge: true,
+              channelCatchUp: true,
+            ),
+          },
+        };
+        await tester.drag(_unreadRow('ag1'), const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        expect(
+          scope.read(readStateProvider).contexts['activity:ch1'],
+          testAgent.createdAt,
+        );
+        expect(sink.marks.map((m) => m.toWire()), [
+          if (separate)
+            {
+              'type': 'mark_read',
+              'target': {'channel_id': 'ch1'},
+              'message_id': 'ag1',
+            },
+        ]);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
   testWidgets('Solo coverage stays separate from unread agent activity', (
     tester,
   ) async {
@@ -3176,6 +3255,11 @@ class _ErrorActivityNotifier extends ActivityNotifier {
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {
+  Map<String, Map<String, ObservedUnreadEvent>>? observed;
+  @override
+  Map<String, Map<String, ObservedUnreadEvent>>
+  get observedUnreadEventsByChannel =>
+      observed ?? super.observedUnreadEventsByChannel;
   @override
   bool hasCompleteUnreadWindow(String id) => true;
   final List<Channel> _channels;
@@ -3234,6 +3318,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
     state = state.copyWithContext(contextId, unixTimestamp);
   }

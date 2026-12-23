@@ -75,6 +75,11 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
   int _writeFailures = 0;
   int _startupAttempts = 0;
   bool _headLoaded = false;
+  // A terminal decode failure ends startup retries, but it cannot authorize
+  // migration of the local cache. Only a newer readable head can do that.
+  NostrEvent? _unreadableHead;
+  bool get relayLoaded =>
+      _headLoaded && !_legacyCache && _unreadableHead == null;
   bool _liveSettled = false;
   bool _writing = false;
   bool _disposed = false;
@@ -157,7 +162,10 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
 
   Future<void> _startReadLanes() async {
     if (!_active) return;
-    if (!_headLoaded) _headLoaded = await _recoverHead();
+    if (!_headLoaded) {
+      _headLoaded = await _recoverHead();
+      if (_active && _headLoaded && _startupAttempts > 0) _onChanged();
+    }
     if (!_active) return;
     if (!_liveSettled) {
       try {
@@ -304,6 +312,12 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
 
   Future<bool> _acceptRead(NostrEvent event) async {
     if (!_active || !_matches(event)) return false;
+    final blocked = _unreadableHead;
+    if (blocked != null &&
+        !_isNewer(event, blocked) &&
+        event.id != blocked.id) {
+      return true;
+    }
     final head = _head;
     if (head != null && !_isNewer(event, head)) {
       if (!_headNeedsWrite || head.id != event.id) return true;
@@ -313,9 +327,13 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       confirmed = _decodeEvent(event);
     } catch (error) {
       debugPrint('[$_coordinate] unreadable flag snapshot: $error');
+      final notify = relayLoaded;
+      _unreadableHead = event;
+      if (notify) _onChanged();
       return true;
     }
     if (_legacyCache) return await _recoverHead();
+    _unreadableHead = null;
     _head = event;
     _headNeedsWrite = true;
     _replaceConfirmed(confirmed);
@@ -397,6 +415,17 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
     }
   }
 
+  void _acceptWriterHead(NostrEvent? head, Map<String, T> snapshot) {
+    final blocked = _unreadableHead;
+    if (blocked != null &&
+        head != null &&
+        (head.id == blocked.id || _isNewer(head, blocked))) {
+      _unreadableHead = null;
+    }
+    _head = head;
+    _replaceConfirmed(snapshot);
+  }
+
   Future<void> _writePending() async {
     if (!_active || _pending.isEmpty) return;
     _writing = true;
@@ -409,8 +438,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
           'Writer flag snapshot is older than the observed head',
         );
       }
-      _head = head;
-      _replaceConfirmed(snapshot);
+      _acceptWriterHead(head, snapshot);
       final edits = _nextWriteBatch();
       final settled = <String, T>{};
       final outgoing = Map.of(snapshot);
@@ -470,8 +498,7 @@ class SidebarFlagSync<T extends SidebarFlagEntry> {
       );
       final (retained, confirmed) = await _writerHead();
       if (retained != null && (_head == null || !_isNewer(_head!, retained))) {
-        _head = retained;
-        _replaceConfirmed(confirmed);
+        _acceptWriterHead(retained, confirmed);
       }
       // A live snapshot can supersede the publish while readback is in flight.
       if (retained?.id != result.id || _head?.id != result.id) {

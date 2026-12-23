@@ -704,7 +704,6 @@ class _MessageList extends HookConsumerWidget {
           visible.addAll(group.map((entry) => entry.message));
         }
       }
-      final latest = entries.last.message;
       final atBottom =
           latestIsAtBoundary() &&
           itemPositionsListener.itemPositions.value.any(
@@ -712,27 +711,7 @@ class _MessageList extends HookConsumerWidget {
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,
           ) &&
           (relayHistoryReady || _showsAllUnread(ref, readState, visible));
-      // Displaying a row ends its device-local unread before it is read.
-      final endCatchUp = clearCovered(visible);
-      final marks = readingMarks(
-        readState: ref.read(readStateProvider),
-        channelId: channelId,
-        isDm: isDm,
-        currentPubkey: currentPubkey,
-        loaded: allMessages,
-        visible: visible,
-        bottom: atBottom ? latest : null,
-        flat: flat,
-        onCatchUp: endCatchUp,
-      );
-      final notifier = ref.read(readStateProvider.notifier);
-      // Reading to the bottom ends a manual "mark unread" on the channel.
-      if (atBottom && readState.isForcedUnread(channelId)) {
-        notifier.clearForcedUnread(channelId);
-      }
-      for (final mark in marks.entries) {
-        notifier.markContextRead(mark.key, mark.value, fromReadingDwell: true);
-      }
+      _readReached(ref, visible, atBottom, clearCovered);
     }
 
     final dwellInputs = useMemoized(

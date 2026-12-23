@@ -144,6 +144,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var deviceTranscriptionPlugin: DeviceTranscriptionPlugin? = null
     private var huddleMediaPlugin: HuddleMediaPlugin? = null
     private var hapticsPlugin: HapticsPlugin? = null
+    private var dataSaverPlugin: DataSaverPlugin? = null
     private var hostedHpkePlugin: HostedHpkePlugin? = null
     private var identityFilePlugin: IdentityFilePlugin? = null
     private var browserAuthPlugin: BrowserAuthPlugin? = null
@@ -173,6 +174,7 @@ class MainActivity : FlutterFragmentActivity() {
         identityFilePlugin = IdentityFilePlugin(this, flutterEngine.dartExecutor.binaryMessenger)
         browserAuthPlugin = BrowserAuthPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
         hapticsPlugin = HapticsPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
+        dataSaverPlugin = DataSaverPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
         pushNotificationOpenPlugin = PushNotificationOpenPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
             .also { it.onLaunch(intent) }
 
@@ -276,6 +278,8 @@ class MainActivity : FlutterFragmentActivity() {
         hostedHpkePlugin = null
         hapticsPlugin?.dispose()
         hapticsPlugin = null
+        dataSaverPlugin?.dispose()
+        dataSaverPlugin = null
         pushRegistrationPlugin?.dispose()
         pushRegistrationPlugin = null
         pushKeystorePlugin?.dispose()

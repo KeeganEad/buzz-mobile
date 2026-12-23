@@ -1,8 +1,15 @@
+import '../../shared/relay/buzz_v1/recorded_marks.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show buzzV1ActivityProvider, BuzzV1ActivitySwitch;
+import 'package:buzz/shared/widgets/app_route_observer.dart';
 import 'package:buzz/shared/widgets/android_foldable.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/features/forum/forum_provider.dart';
+import 'package:buzz/features/forum/forum_models.dart' show ForumPostsResponse;
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
@@ -133,7 +140,7 @@ import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/read_state/message_read_state.dart';
-import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart';
 import 'package:buzz/features/channels/small_avatar.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/features/profile/presence_cache_provider.dart';
@@ -4846,9 +4853,14 @@ void main() {
           version: 0,
         ),
       );
+      final sink = RecordedMarks();
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      final history = _FakeMessagesNotifier([]);
       final dmChannel = Channel(
         id: _channelId,
         name: 'DM',
+        lastMessageAt: DateTime.fromMillisecondsSinceEpoch(1300000),
         channelType: 'dm',
         visibility: 'private',
         description: 'Direct message',
@@ -4862,23 +4874,9 @@ void main() {
 
       await tester.pumpWidget(
         _buildTestable(
-          messages: [
-            _textMsg(
-              id: 'msg1',
-              pubkey: 'alice',
-              content: 'First',
-              createdAt: 1100,
-            ),
-            _textMsg(
-              id: 'reply1',
-              pubkey: 'alice',
-              content: 'Newest reply',
-              createdAt: 1300,
-              extraTags: const [
-                ['e', 'msg1', '', 'reply'],
-              ],
-            ),
-          ],
+          messages: const [],
+          messagesNotifier: history,
+          extraOverrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
           channel: dmChannel,
           relaySessionNotifier: PresenceTestRelay()..emptySnapshots = true,
           users: const {
@@ -4889,6 +4887,38 @@ void main() {
       );
       await tester.pump();
 
+      expect(readState.opened, contains(_channelId));
+      expect(readState.markedContexts[_channelId], 1300);
+      expect(sink.marks, isEmpty);
+      history.setMessages([
+        _textMsg(
+          id: 'a' * 64,
+          pubkey: 'alice',
+          content: 'First',
+          createdAt: 1100,
+        ),
+        _textMsg(
+          id: 'b' * 64,
+          pubkey: 'alice',
+          content: 'Second',
+          createdAt: 1100,
+        ),
+        _textMsg(
+          id: 'reply1',
+          pubkey: 'alice',
+          content: 'Newest reply',
+          createdAt: 1300,
+          extraTags: [
+            ['e', 'a' * 64, '', 'reply'],
+          ],
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump();
+      expect(
+        sink.marks.single.toWire(),
+        ReadIntent.markThrough(_channelId, 'b' * 64).toWire(),
+      );
       // No dwell needed: opening the DM reads through its newest message,
       // replies included.
       expect(readState.markedContexts[_channelId], 1300);
@@ -6128,6 +6158,7 @@ void main() {
       final forumChannel = Channel(
         id: _channelId,
         name: 'design-forum',
+        lastMessageAt: DateTime.fromMillisecondsSinceEpoch(1300000),
         channelType: 'forum',
         visibility: 'open',
         description: 'Talk through design changes',
@@ -6137,14 +6168,72 @@ void main() {
         isMember: true,
       );
 
+      var latest = 1200;
+      final sink = RecordedMarks();
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
       await tester.pumpWidget(
-        _buildTestable(messages: const [], channel: forumChannel),
+        _buildTestable(
+          messages: const [],
+          channel: forumChannel,
+          readStateNotifier: _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {},
+              version: 0,
+            ),
+          ),
+          extraOverrides: [
+            buzzV1ActivityProvider.overrideWith(() => sink),
+            forumPostsProvider(_channelId).overrideWith(
+              (ref) async => ForumPostsResponse.fromEvents([
+                for (final at in [1400, latest])
+                  NostrEvent(
+                    id: '$at',
+                    pubkey: 'alice',
+                    kind: 45001,
+                    createdAt: at,
+                    content: 'Post',
+                    tags: const [
+                      ['h', _channelId],
+                    ],
+                    sig: '',
+                  ),
+              ]),
+            ),
+          ],
+        ),
       );
-      // Allow the forum posts future provider to settle. It will error
-      // because the stub relay has no real backend, but the ForumPostsView
-      // should still render (showing an error or loading state).
+      await tester.pump();
       await tester.pump(const Duration(seconds: 1));
+      expect(
+        sink.marks.single.toWire(),
+        ReadIntent.markThrough(_channelId, '1200').toWire(),
+      );
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ForumPostsView)),
+        listen: false,
+      );
+      FrostedScaffold page() =>
+          tester.widget<FrostedScaffold>(find.byType(FrostedScaffold).first);
+      final original = page();
+      Future<void> refresh() async {
+        scope.invalidate(forumPostsProvider(_channelId));
+        await tester.pump();
+        await tester.pumpAndSettle();
+      }
 
+      await refresh();
+      expect(
+        identical(original, page()),
+        isTrue,
+        reason: 'Identical forum posts should leave the parent alone',
+      );
+      latest = 1250;
+      await refresh();
+      expect(sink.marks.map((m) => m.messageId), ['1200', '1250']);
       // The old placeholder text should be gone.
       expect(find.text('Forum threads are not on mobile yet'), findsNothing);
       // The compose bar for stream messages should not appear.
@@ -7843,7 +7932,6 @@ void main() {
                           }
                           final channel = await resolveChannelToOpen(
                             context,
-                            ref,
                             _channelId,
                           );
                           expect(channel!.membershipAuthority, a);
@@ -22215,15 +22303,34 @@ void main() {
       expect(tooltip(), contains('in 1 minute.'));
     });
 
-    for (final participants in [
-      const ['self', 'alice'],
-      const ['self', 'alice', 'bob'],
+    for (final (participants, viaAvatar, reduced) in const [
+      (['self', 'alice'], false, false),
+      (['self', 'alice'], false, true),
+      (['self', 'alice'], true, false),
+      (['self', 'alice', 'bob'], false, false),
     ]) {
       testWidgets(
-        'native DM title opens conversation details for ${participants.length} members',
+        'native DM title opens conversation details for ${participants.length} members (avatar $viaAvatar, reduced $reduced)',
         (tester) async {
           debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
           addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          final platform = tester.binding.defaultBinaryMessenger;
+          const media = MethodChannel('buzz/media_upload');
+          platform.setMockMethodCallHandler(
+            media,
+            (call) async => call.method == 'clipboardHasImage' ? false : null,
+          );
+          platform.setMockMethodCallHandler(
+            SystemChannels.platform_views,
+            (_) async => null,
+          );
+          addTearDown(() {
+            platform.setMockMethodCallHandler(media, null);
+            platform.setMockMethodCallHandler(
+              SystemChannels.platform_views,
+              null,
+            );
+          });
           final dm = Channel(
             id: _channelId,
             name: 'DM',
@@ -22361,18 +22468,53 @@ void main() {
             );
             const profileBridge = MethodChannel('buzz/profile_sheet');
             final messenger = tester.binding.defaultBinaryMessenger;
-            messenger.setMockMethodCallHandler(
-              profileBridge,
-              (call) async =>
-                  call.method == 'prepare' || call.method == 'present'
-                  ? true
-                  : null,
-            );
+            final avatar = find.byKey(const ValueKey('dm-details-avatar'));
+            final origin = tester.getRect(avatar);
+            final calls = <String, Map>{};
+            var preparations = 0;
+            messenger.setMockMethodCallHandler(profileBridge, (call) async {
+              if (call.method != 'prepare' && call.method != 'present') {
+                return null;
+              }
+              if (call.method == 'prepare') preparations++;
+              calls[call.method] = call.arguments as Map;
+              return true;
+            });
             addTearDown(
               () => messenger.setMockMethodCallHandler(profileBridge, null),
             );
-            await tester.tap(viewProfile);
+            if (reduced) {
+              tester.platformDispatcher.accessibilityFeaturesTestValue =
+                  const FakeAccessibilityFeatures(reduceMotion: true);
+              addTearDown(
+                tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+              );
+            }
+            await tester.tap(viaAvatar ? avatar : viewProfile);
+            if (viaAvatar) await tester.tap(avatar);
+            // Image rasterization runs outside the fake widget-test clock.
+            for (var i = 0; i < 100 && !calls.containsKey('prepare'); i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 10)),
+              );
+              await tester.idle();
+            }
+            expect(
+              calls['prepare']?['avatarImage'],
+              reduced ? isNull : isNotEmpty,
+            );
             await tester.pumpAndSettle();
+            expect(preparations, 1);
+            expect(
+              calls['prepare']?['avatarOrigin'],
+              reduced
+                  ? null
+                  : [origin.left, origin.top, origin.width, origin.height],
+            );
+            expect(
+              calls['present']?['avatarDestination'],
+              reduced ? isNull : hasLength(4),
+            );
             expect(
               tester
                   .widget<UserProfileSheet>(find.byType(UserProfileSheet))
@@ -22385,6 +22527,9 @@ void main() {
                   .initiallyExpanded,
               isTrue,
             );
+            // Finish the native session before disposing its navigator.
+            Navigator.of(tester.element(find.byType(UserProfileSheet))).pop();
+            await tester.pumpAndSettle();
           }
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());
@@ -24490,6 +24635,57 @@ void main() {
   });
 
   group('Channel links', () {
+    testWidgets('native profile links open after the full screen returns', (
+      tester,
+    ) async {
+      const bridge = MethodChannel('buzz/profile_sheet');
+      final restored = Completer<bool>();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(bridge, (call) async {
+        if (call.method == 'dismiss') return restored.future;
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channels: [
+            _channel(
+              id: _ChannelMetadataRelaySession.unlistedId,
+              name: 'garden',
+            ),
+          ],
+          home: const Scaffold(body: Text('Home')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      unawaited(
+        showNativeProfileSheet<void>(
+          context: tester.element(find.text('Home')),
+          builder: (_) => const Center(
+            child: MessageContent(
+              content:
+                  '[Garden](buzz://channel/${_ChannelMetadataRelaySession.unlistedId})',
+            ),
+          ),
+          fallback: () async {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(linkCenter(tester, 'Garden'));
+      await tester.pumpAndSettle();
+      expect(find.text('Home'), findsOneWidget);
+      restored.complete(false);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+            .channel
+            .name,
+        'garden',
+      );
+    });
+
     testWidgets('tapping a channel link opens that channel', (tester) async {
       final randomChannel = _channel(id: 'random-channel', name: 'random');
       final observer = _TestNavigatorObserver();
@@ -24576,8 +24772,8 @@ void main() {
         final initialPushCount = observer.pushCount;
         await tester.tap(find.text('#random', findRichText: true));
         await tester.pump();
-        // A second tap while the first is still resolving is ignored.
-        await tester.tap(find.text('#random', findRichText: true));
+        expect(find.bySemanticsLabel('Opening conversation'), findsOneWidget);
+        await tester.binding.handlePopRoute();
         await tester.pump();
         expect(relay.metadataLookups, ['8c1d2e3f-0000-4000-8000-00000000000a']);
 
@@ -24586,7 +24782,7 @@ void main() {
         await tester.pump();
         if (toast == null) {
           await tester.pumpAndSettle();
-          expect(observer.pushCount, initialPushCount + 1);
+          expect(observer.pushCount, initialPushCount + 2);
           final opened = tester.widget<ChannelDetailPage>(
             find.byType(ChannelDetailPage).last,
           );
@@ -24594,7 +24790,7 @@ void main() {
           expect(opened.channel.isMember, isFalse);
         } else {
           expect(find.text(toast), findsOneWidget);
-          expect(observer.pushCount, initialPushCount);
+          expect(observer.pushCount, initialPushCount + 1);
           // The failed tap releases its lock, so tapping again retries.
           await tester.tap(find.text('#random', findRichText: true));
           await tester.pump();
@@ -24712,9 +24908,10 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(link.last);
           await tester.pump();
-          Navigator.of(
+          final route = ModalRoute.of(
             tester.element(find.byType(ChannelDetailPage).last),
-          ).pop();
+          )!;
+          route.navigator!.removeRoute(route);
           await tester.pumpAndSettle();
         }
         await tester.tap(link);
@@ -24727,7 +24924,7 @@ void main() {
         relay.gate.complete();
         await tester.pumpAndSettle();
         // The discarded lookup opens nothing; the new tap opens once.
-        expect(observer.pushCount, initialPushCount + extraPushes + 1);
+        expect(observer.pushCount, initialPushCount + extraPushes + 3);
       });
     }
 
@@ -29694,6 +29891,7 @@ class _FakeTypingNotifier extends ChannelTypingNotifier {
 
 class _SynchronousReadStateNotifier extends ReadStateNotifier {
   final ReadStateState _initialState;
+  final opened = <String>{};
   final Map<String, int> markedContexts = {};
 
   _SynchronousReadStateNotifier(this._initialState);
@@ -29708,7 +29906,9 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
+    if (fromOpen) opened.add(contextId);
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
   }
@@ -29770,7 +29970,7 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
   bool failClear = false;
 
   @override
-  bool clearForcedUnread(String contextId) {
+  bool clearForcedUnread(String contextId, {bool automatic = false}) {
     clearedForcedContexts.add(contextId);
     if (failClear && contextId == _channelId) {
       state = ReadStateState(
@@ -29956,6 +30156,12 @@ class _ChannelMetadataRelaySession extends _IdentityUpdateRelaySession {
   static const unlistedId = '8c1d2e3f-0000-4000-8000-00000000000a';
 
   @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) => fetchHistory(filters.first, timeout: timeout);
+
+  @override
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
@@ -30051,6 +30257,12 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
       ));
     }
   }
+
+  @override
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) async => _channels;
 
   void setChannels(List<Channel> channels) {
     _publishRevisions(channels);

@@ -8,6 +8,7 @@ import '../../shared/relay/channel_window.dart';
 import '../../shared/channels/thread_events.dart';
 import '../../shared/read_state/read_state_format.dart';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -26,7 +27,7 @@ import '../channels/channel.dart';
 import '../channels/channels_page/messages_activity.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/channels_provider.dart';
-import '../channels/unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 
 import '../../shared/auth/auth.dart';
 
@@ -687,22 +688,74 @@ final _catchUpGroupsProvider = Provider.autoDispose((ref) {
   return (entries: result, dms: dms);
 });
 
+// Compare only the inputs to contextual naming. Resolving the names in
+// select itself would repeat the full comparison on every profile update.
+class _DmNameInputs {
+  const _DmNameInputs(this.facts);
+  final List<Object?> facts;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _DmNameInputs && listEquals(facts, other.facts);
+  @override
+  int get hashCode => Object.hashAll(facts);
+}
+
+/// Share one resolution between the feed, thread cards and the DM heading.
+final inboxDmLabelsProvider = Provider.autoDispose
+    .family<List<String>, Channel>((ref, channel) {
+      final keys = channel.participantPubkeys
+          .map((key) => key.toLowerCase())
+          .toSet();
+      ref.watch(
+        identityNameSourcesProvider.select((sources) {
+          final facts = <Object?>[sources.viewer];
+          for (final key in keys) {
+            final profile = sources.profiles[key];
+            final owner = (profile?.ownerPubkey ?? sources.agentOwners[key])
+                ?.toLowerCase();
+            facts.add((
+              profile?.displayName,
+              sources.verifiedNames[key],
+              sources.agentDisplayNames[key],
+              sources.agentPubkeys.contains(key),
+              owner,
+              sources.verifiedNames[owner],
+              sources.profiles[owner]?.displayName,
+            ));
+          }
+          return _DmNameInputs(facts);
+        }),
+      );
+      return dmParticipantDisplayLabels(
+        channel,
+        currentPubkey: ref.watch(myPubkeyProvider),
+        names: ref.read(identityNameSourcesProvider),
+      );
+    });
+
 final catchUpFeedProvider = Provider.autoDispose<List<CatchUpEntry>>((ref) {
   final groups = ref.watch(_catchUpGroupsProvider);
   final result = [...groups.entries];
-  final viewer = ref.watch(myPubkeyProvider);
   for (final group in groups.dms) {
     final c = group.channel;
     final sorted = [...group.messages]
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     final latest = sorted.last;
-    final peer = resolveDmChannelDisplayLabel(
-      c,
-      currentPubkey: viewer,
-      names: ref.watch(identityNameSourcesProvider),
-    );
-    final source =
-        'DM with ${isGenericDmChannelName(peer) ? ref.watch(identityNameSourcesProvider).scope([latest.pubkey]).labelFor(latest.pubkey) : peer}';
+    final labels = isGenericDmChannelName(c.name)
+        ? ref.watch(inboxDmLabelsProvider(c))
+        : const <String>[];
+    final peer = labels.isEmpty
+        ? c.name
+        : formatDmParticipantDisplayName(labels.toSet().toList());
+    final label = isGenericDmChannelName(peer)
+        ? ref.watch(
+            identityNameSourcesProvider.select(
+              (names) => names.scope([latest.pubkey]).labelFor(latest.pubkey),
+            ),
+          )
+        : peer;
+    final source = 'DM with $label';
     result.add((
       id: group.root == null
           ? 'source:${c.id}'

@@ -9,6 +9,37 @@ import 'package:flutter_test/flutter_test.dart';
 /// Vectors produced by desktop's own sidebar code (block/buzz-app #3791):
 /// the record decoder, legacy merge, import fallback and section order.
 void main() {
+  test('new mobile workspace preserves compact filings and desktop fields', () {
+    for (final closed in [true, false]) {
+      final wire = jsonEncode({
+        'version': 1,
+        'sections': [
+          {'id': 'a', 'name': 'A', 'order': 0},
+        ],
+        'filings': {
+          'a': ['chat'],
+        },
+        'sectionOrder': ['group:a'],
+        if (closed) 'legacyImportClosed': true,
+        if (!closed) 'unifiedOnly': 'Ag',
+      });
+      final result = workspaceFilingPayload(
+        wire,
+        null,
+        null,
+        const ChannelSectionStore(),
+        null,
+        create: const WorkspaceSection(id: 'b', name: 'B', order: 1),
+      );
+      final data = jsonDecode(result);
+      expect(data['filings'], {
+        'a': ['chat'],
+      });
+      expect(data['sectionOrder'], ['group:a']);
+      expect(data['unifiedOnly'], closed ? null : 'Bg');
+      expect(data['sections'].last['name'], 'B');
+    }
+  });
   final fixture =
       jsonDecode(
             File(

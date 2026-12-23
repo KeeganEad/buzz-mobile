@@ -1,7 +1,6 @@
 part of '../message_content.dart';
 
-/// Check the active relay on tap. Keep unlisted targets in the browser so
-/// they cannot stall the shared queue or resolve under another community.
+/// Check the active relay on tap.
 Uri _navigationUri(WidgetRef ref, Uri uri) {
   if (uri.scheme != 'https' ||
       uri.host.isEmpty ||
@@ -29,9 +28,7 @@ Uri _navigationUri(WidgetRef ref, Uri uri) {
     final id = message
         ? parseMessageDeepLink(target)?.channelId
         : parseChannelDeepLink(target)?.channelId;
-    if (id == null) return uri;
-    final listed = ref.read(channelsProvider).asData?.value;
-    return listed != null && listed.any((c) => c.id == id) ? target : uri;
+    return id == null ? uri : target;
   } on FormatException {
     return uri;
   }

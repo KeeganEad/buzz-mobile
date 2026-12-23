@@ -16,6 +16,7 @@ Future<String?> createMeProject(
   BuildContext context,
   WidgetRef ref, {
   String? channelId,
+  VoidCallback? onSharedWrite,
 }) async {
   const noun = 'workspace';
   final sync = ref.read(meSyncProvider);
@@ -23,7 +24,12 @@ Future<String?> createMeProject(
   // time, through a container that outlives this page.
   final container = ProviderScope.containerOf(context, listen: false);
   bool mayFile() => container.read(channelSectionsProvider).editable;
-  var intent = MeProjectCreation.pending(sync);
+  bool usesSharedLayout() =>
+      channelId == null &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      !mayFile();
+  var shared = usesSharedLayout();
+  var intent = MeProjectCreation.pending(sync, shared: shared);
   if (intent != null) {
     final reviewed = intent;
     final resume = await showDialog<bool>(
@@ -31,7 +37,9 @@ Future<String?> createMeProject(
       builder: (context) => AlertDialog(
         title: const Text('Unfinished workspace'),
         content: Text(
-          'Resume “${reviewed.name}”, or discard its setup to start another workspace. Resuming also finishes the original chat placement, if any. Any workspace already sent or awaiting confirmation is kept.',
+          shared
+              ? 'Resume “${reviewed.name}” or discard its setup. A workspace already saved will be kept.'
+              : 'Resume “${reviewed.name}”, or discard its setup to start another workspace. Resuming also finishes the original chat placement, if any. Any workspace already sent or awaiting confirmation is kept.',
         ),
         actions: [
           TextButton(
@@ -58,9 +66,18 @@ Future<String?> createMeProject(
   if (!context.mounted) return null;
   if (intent == null) {
     final name = await _name(context, 'New $noun', noun: noun);
-    if (name == null) return null;
-    intent = MeProjectCreation(const Uuid().v4(), name, channelId: channelId);
+    if (name == null || !context.mounted) return null;
+    // Only a fresh, standalone name can follow a newly arrived shared
+    // layout. A resumed draft still belongs to its original journal.
+    shared = shared || usesSharedLayout();
+    intent = MeProjectCreation(
+      const Uuid().v4(),
+      name,
+      channelId: channelId,
+      shared: shared,
+    );
   }
+  if (shared) onSharedWrite?.call();
   while (context.mounted) {
     try {
       final current = ref.read(meSyncProvider);
@@ -68,7 +85,17 @@ Future<String?> createMeProject(
           current.pubkey != sync.pubkey) {
         throw StateError('Your account or community changed. Open Solo again.');
       }
-      await intent!.complete(current, mayFile: mayFile);
+      if (shared) {
+        // Journal the name and ID before joining the filing queue. A retry
+        // checks the signed head for this same ID before publishing anything.
+        final sections = ref.read(channelSectionsProvider.notifier);
+        await intent!.save(current);
+        if (current.disposed) throw StateError('Your community changed.');
+        await sections.createSharedWorkspace(intent.id, intent.name);
+        await intent.discard(current);
+      } else {
+        await intent!.complete(current, mayFile: mayFile);
+      }
       return intent.channelId == channelId ? intent.id : null;
     } catch (error) {
       if (error is MeRecoveryConflict) rethrow;
@@ -86,7 +113,7 @@ Future<String?> createMeProject(
       var saved = false;
       try {
         await sync.prefs?.reload();
-        saved = MeProjectCreation.pending(sync) != null;
+        saved = MeProjectCreation.pending(sync, shared: shared) != null;
       } catch (_) {
         // Storage could not be verified. Retain the entered form below.
       }
@@ -123,7 +150,12 @@ Future<String?> createMeProject(
         initialValue: intent!.name,
       );
       if (name == null) return null;
-      intent = MeProjectCreation(intent.id, name, channelId: intent.channelId);
+      intent = MeProjectCreation(
+        intent.id,
+        name,
+        channelId: intent.channelId,
+        shared: shared,
+      );
     }
   }
   return null;

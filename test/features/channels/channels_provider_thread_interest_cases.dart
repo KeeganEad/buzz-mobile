@@ -74,6 +74,261 @@ class _QuietScopes extends QuietAgentScopesNotifier {
 }
 
 void _threadInterestCases() {
+  for (final mode in [
+    'retry',
+    'read',
+    'deleted',
+    'answered',
+    'background',
+    'incomplete',
+    'rebind',
+  ]) {
+    _testWithClock('carryover root budget: $mode', (clock) {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final root = 'a' * 64;
+      final id = 'f' * 64;
+      final relay = _RootLookupRelay([
+        NostrEvent(
+          id: id,
+          pubkey: 'alice',
+          createdAt: now,
+          kind: 9,
+          tags: [
+            ['h', _channelA],
+            ['e', root, '', 'reply'],
+          ],
+          content: 'reply',
+          sig: '',
+        ),
+      ])..fail = mode == 'retry';
+      if (!relay.fail) relay.hold = Completer<void>();
+      SharedPreferences.setMockInitialValues({});
+      late SharedPreferences prefs;
+      unawaited(
+        SharedPreferences.getInstance().then((value) {
+          prefs = value;
+        }),
+      );
+      clock.flushMicrotasks();
+      final rebinding = mode == 'rebind';
+      final key = rebinding ? nostr.Keys.generate().nsec : null;
+      if (rebinding) {
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      }
+      final c = _buildContainer(
+        session: relay,
+        overrides: [
+          if (key != null) ...[
+            ageSignalProvider.overrideWithBuild(
+              (_, _) => AgeSignalState.allowed,
+            ),
+            relayConfigProvider.overrideWithBuild(
+              (_, _) =>
+                  RelayConfig(baseUrl: 'https://relay.example.org', nsec: key),
+            ),
+            communityListProvider.overrideWithBuild(
+              (_, _) => [
+                Community.create(
+                  name: 'Test',
+                  relayUrl: 'https://relay.example.org',
+                  nsec: key,
+                ),
+              ],
+            ),
+            buzzV1DiscoveryProvider.overrideWithValue(
+              (_, {canSend}) async => (
+                activity: false,
+                carryState: false,
+                followSync: false,
+                signalAuthor: null,
+              ),
+            ),
+          ],
+          savedPrefsProvider.overrideWithValue(prefs),
+          readStateProvider.overrideWith(
+            () => _FixedReadState(
+              ReadStateState(
+                isReady: true,
+                pubkey: 'me',
+                contexts: {
+                  _channelA: now - 10,
+                  if (mode == 'read') 'msg:$id': now,
+                },
+                version: 1,
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(c.dispose);
+      if (rebinding) c.read(buzzV1ActivityProvider);
+      c.read(channelsProvider);
+      clock.flushMicrotasks();
+      final home = c.read(channelsProvider.notifier);
+      final carry = c.read(buzzV1CarrySourceProvider);
+      var wakes = 0;
+      final reader = CarryHistoryReader()..onRecovered = () => wakes++;
+      expect(relay.attempts, 1);
+      if (mode == 'incomplete') {
+        relay.pauseNextUnreadCatchUpQuery();
+        unawaited(home.refresh());
+        clock.flushMicrotasks();
+        relay.failClaimedUnreadCatchUpQuery = true;
+        relay.messageHistoryError = Exception('history unavailable');
+        relay.resumePausedUnreadCatchUpQuery();
+        clock.flushMicrotasks();
+        expect(home.unreadCatchUpSettled, isTrue);
+        expect(c.read(unreadHistoryIncompleteProvider), isTrue);
+        expect(carry.evidenceReady, isFalse);
+        relay.failClaimedUnreadCatchUpQuery = false;
+        relay.messageHistoryError = null;
+        relay.pauseNextUnreadCatchUpQuery();
+        clock.elapse(const Duration(seconds: 9));
+        relay.resumePausedUnreadCatchUpQuery();
+        clock.flushMicrotasks();
+        expect(c.read(unreadHistoryIncompleteProvider), isFalse);
+      }
+      expect(reader.ready(home), isFalse);
+      expect(carry.evidenceReady, isFalse);
+      if (mode == 'deleted') {
+        relay.emit(
+          NostrEvent(
+            id: 'delete',
+            pubkey: 'alice',
+            createdAt: now + 1,
+            kind: 5,
+            tags: [
+              ['h', _channelA],
+              ['e', id],
+            ],
+            content: '',
+            sig: '',
+          ),
+        );
+        clock.flushMicrotasks();
+        expect(home.isUnreadDeleted(id, channelId: _channelA), isTrue);
+      }
+      clock.elapse(const Duration(seconds: 4));
+      expect(carry.evidenceReady, isFalse);
+      if (mode == 'answered' || mode == 'incomplete') {
+        relay.hold!.complete();
+        clock.flushMicrotasks();
+        expect(carry.evidenceReady, isTrue);
+        expect(carry.inputs().channels.single.unreadThreads, {root});
+        return;
+      }
+      if (mode == 'background') {
+        (c.read(appLifecycleProvider.notifier) as _FakeAppLifecycleNotifier)
+            .pause();
+      }
+      clock.elapse(const Duration(milliseconds: 3999));
+      expect(carry.evidenceReady, isFalse);
+      expect(wakes, 0);
+      clock.elapse(const Duration(milliseconds: 1));
+      if (mode == 'background') {
+        expect(carry.evidenceReady, isFalse);
+        c.invalidate(appLifecycleProvider);
+        clock.flushMicrotasks();
+      }
+      expect(carry.evidenceReady, isTrue);
+      expect(reader.ready(home), isTrue);
+      expect(wakes, 1);
+      if (mode == 'retry') expect(relay.attempts, greaterThan(1));
+      expect(carry.inputs().channels.single.unreadThreads, isEmpty);
+      if (rebinding) {
+        c.invalidate(buzzV1ActivityProvider);
+        c.read(buzzV1ActivityProvider);
+        clock.flushMicrotasks();
+        expect(c.read(buzzV1CarrySourceProvider), same(carry));
+        expect(carry.evidenceReady, isFalse);
+        clock.elapse(const Duration(seconds: 8));
+        expect(carry.evidenceReady, isTrue);
+      }
+      relay.hold?.complete();
+      clock.flushMicrotasks();
+    });
+  }
+  for (final fails in [true, false]) {
+    _testWithClock(
+      'Home retries an older own root once when a list refresh ${fails ? 'fails' : 'succeeds'}',
+      (clock) {
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        SharedPreferences.setMockInitialValues({});
+        late SharedPreferences prefs;
+        unawaited(
+          SharedPreferences.getInstance().then((value) {
+            prefs = value;
+          }),
+        );
+        clock.flushMicrotasks();
+        final root = 'a' * 64;
+        final relay =
+            _RootLookupRelay([
+                NostrEvent(
+                  id: 'f' * 64,
+                  pubkey: 'alice',
+                  createdAt: now,
+                  kind: 9,
+                  tags: [
+                    ['h', _channelA],
+                    ['e', root, '', 'reply'],
+                  ],
+                  content: 'reply',
+                  sig: '',
+                ),
+              ])
+              ..hold = Completer<void>()
+              ..fail = true;
+        final container = _buildContainer(
+          session: relay,
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            readStateProvider.overrideWith(
+              () => _FixedReadState(
+                ReadStateState(
+                  isReady: true,
+                  pubkey: 'me',
+                  contexts: const {},
+                  version: 1,
+                ).copyWithContext(_channelA, now - 10),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(channelsProvider);
+        clock.flushMicrotasks();
+        final carry = container.read(buzzV1CarrySourceProvider);
+        expect(relay.attempts, 1);
+        expect(
+          container.read(channelsProvider.notifier).unreadCatchUpSettled,
+          isTrue,
+        );
+        expect(carry.evidenceReady, isFalse);
+        relay.hold!.complete();
+        clock.flushMicrotasks();
+        expect(carry.evidenceReady, isFalse);
+        relay.fail = false;
+        relay.recentMessages = [];
+        relay.hold = Completer<void>();
+        relay.pauseNextMemberMetadataQuery();
+        relay.failClaimedMemberMetadataQuery = fails;
+        unawaited(container.read(channelsProvider.notifier).refresh());
+        clock.flushMicrotasks();
+        expect(carry.evidenceReady, isFalse);
+        clock.elapse(const Duration(seconds: 10));
+        expect(relay.attempts, 1);
+        relay.resumePausedMemberMetadataQuery();
+        clock.flushMicrotasks();
+        relay.hold!.complete();
+        clock.flushMicrotasks();
+        expect(relay.attempts, 2);
+        expect(carry.evidenceReady, isTrue);
+        expect(carry.inputs().channels.single.unreadThreads, {root});
+      },
+    );
+  }
   for (final named in [false, true]) {
     _testWithClock(
       'a reply admitted by the root lookup is classified after it: '

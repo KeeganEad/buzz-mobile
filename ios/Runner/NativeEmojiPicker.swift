@@ -311,6 +311,12 @@ final class ProfileFrameFactory: NSObject, FlutterPlatformViewFactory {
 // Both the app and its native profile sheet use the same running Flutter surface.
 @MainActor
 final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelegate {
+  private static func avatarRect(_ value: Any?) -> CGRect? {
+    guard let r = value as? [CGFloat], r.count == 4, r.allSatisfy({ $0.isFinite }),
+          r[2] > 0, r[3] > 0 else { return nil }
+    return CGRect(x: r[0], y: r[1], width: r[2], height: r[3])
+  }
+
   private let compact = UISheetPresentationController.Detent.Identifier("profile.header")
   private let channel: FlutterMethodChannel
   // UIKit uses the same scroll view for detent negotiation and list scrolling.
@@ -339,6 +345,39 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     }
   }
   private final class ProfileHost: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    // Only the current handoff may release the temporary window. A close
+    // can start before the opening crossfade has finished.
+    private var avatarWindow: UIWindow?
+    func showAvatar(_ avatar: UIView, over window: UIWindow, scene: UIWindowScene) -> UIWindow {
+      avatarWindow?.isHidden = true
+      let overlay = UIWindow(windowScene: scene)
+      overlay.frame = window.frame
+      overlay.windowLevel = window.windowLevel + 1
+      overlay.backgroundColor = .clear
+      overlay.isUserInteractionEnabled = false
+      overlay.addSubview(avatar)
+      avatarWindow = overlay
+      overlay.isHidden = false
+      return overlay
+    }
+
+    func releaseAvatar(_ overlay: UIWindow) {
+      guard avatarWindow === overlay else { return }
+      overlay.isHidden = true
+      avatarWindow = nil
+    }
+
+    var startReturn: (() -> Void)?
+    override func viewWillDisappear(_ animated: Bool) {
+      super.viewWillDisappear(animated)
+      if let avatarWindow { releaseAvatar(avatarWindow) }
+      // During a drag or a compact dismissal the portrait belongs to the sheet.
+      guard animated, isBeingDismissed,
+            sheetPresentationController?.selectedDetentIdentifier == .large,
+            transitionCoordinator?.initiallyInteractive == false else { return }
+      startReturn?()
+    }
+
     var rosterRect = CGRect.zero
     private let rosterPan = UIPanGestureRecognizer()
     private var coordinatedPans = Set<ObjectIdentifier>()
@@ -422,6 +461,9 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
     let backdrop: UIView
     let surface: FlutterViewController
     let host: ProfileHost
+    var avatarReturnInvalidated = false
+    var avatarSnapshot: UIView?
+    var avatarCover: UIView?
     var railClose: UIView?
     var inRail: Bool?
     var ordinaryDetents: [UISheetPresentationController.Detent] = []
@@ -470,6 +512,22 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           #endif
         }
         let session = Session(id: id, source: source, backdrop: backdrop, surface: surface, host: host)
+        // Capture before the shared Flutter surface switches to the profile.
+        if !UIAccessibility.isReduceMotionEnabled,
+           let origin = Self.avatarRect(args["avatarOrigin"]),
+           surface.view.bounds.contains(origin),
+           let bytes = args["avatarImage"] as? FlutterStandardTypedData,
+           let image = UIImage(data: bytes.data) {
+          let snapshot = UIImageView(image: image)
+          snapshot.frame = surface.view.convert(origin, to: window)
+          snapshot.isUserInteractionEnabled = false
+          session.avatarSnapshot = snapshot
+          if let background = args["avatarBackground"] as? NSNumber {
+            let cover = UIView(frame: surface.view.convert(origin, to: backdrop))
+            cover.backgroundColor = UIColor(argb: background.uint32Value)
+            session.avatarCover = cover
+          }
+        }
         host.reportHeight = { [weak self, weak session] height in
           guard let session, session.maximumHeight > session.height else { return }
           let visibility = min(1, max(0, (session.maximumHeight - height) /
@@ -528,6 +586,12 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           sheet.delegate = self
         }
         result("buzz/profile_frame")
+      case "invalidateAvatarReturn":
+        if let s = self.sessions.last, s.id == id {
+          s.avatarReturnInvalidated = true
+          s.host.startReturn = nil
+        }
+        result(nil)
       case "present":
         guard let s = self.sessions.last, s.id == id else { result(false); return }
         guard s.source.viewIfLoaded?.window != nil,
@@ -539,7 +603,70 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
             if let window = close.window { s.host.layoutRail?(window) }
           }
         }
-        result(s.host.presentingViewController != nil)
+        let accepted = s.host.presentingViewController != nil
+        defer { s.avatarSnapshot = nil }
+        guard accepted, let avatar = s.avatarSnapshot,
+              let destination = Self.avatarRect(args["avatarDestination"]),
+              let coordinator = s.host.transitionCoordinator,
+              let window = s.source.view.window, let scene = window.windowScene,
+              !UIAccessibility.isReduceMotionEnabled else { result(accepted); return }
+        let origin = avatar.frame
+        let initialSize = window.bounds.size
+        let overlay = s.host.showAvatar(avatar, over: window, scene: scene)
+        // Hide the original in the frozen details page until the sheet covers it.
+        let cover = s.avatarCover
+        if let cover { s.backdrop.addSubview(cover) }
+        // Keep the sheet's system animation. Only the portrait travels between
+        // the two Flutter layouts, in the transition container's coordinates.
+        var completed = false
+        func finishFlight() {
+          guard !completed else { return }
+          completed = true
+          cover?.removeFromSuperview()
+          // Flutter still hides the portrait here. Keep only the background
+          // behind it to cover the live portrait while the sheet slides away.
+          if !s.avatarReturnInvalidated, let image = (avatar as? UIImageView)?.image,
+             let patch = s.surface.view.resizableSnapshotView(
+               from: destination, afterScreenUpdates: false, withCapInsets: .zero
+             ) {
+            s.host.startReturn = { [weak s] in
+              guard let s, let coordinator = s.host.transitionCoordinator,
+                    let window = s.host.view.window, window.bounds.size == initialSize,
+                    !UIAccessibility.isReduceMotionEnabled,
+                    abs(s.host.scroll.contentOffset.y) < 1 else { return }
+              let returning = UIImageView(image: image)
+              returning.frame = s.host.view.convert(destination, to: window)
+              // The sheet is already onscreen. Share its window so the portrait
+              // and its mask reach the compositor in the same transaction.
+              returning.isUserInteractionEnabled = false
+              window.addSubview(returning)
+              patch.frame = destination
+              patch.isUserInteractionEnabled = false
+              func cleanup() {
+                returning.removeFromSuperview()
+                cover?.removeFromSuperview()
+                patch.removeFromSuperview()
+              }
+              if !coordinator.animate(alongsideTransition: { _ in
+                UIView.performWithoutAnimation {
+                  window.bringSubviewToFront(returning)
+                  s.host.view.addSubview(patch)
+                  if let cover { s.backdrop.addSubview(cover) }
+                }
+                returning.frame = origin
+              }, completion: { _ in cleanup() }) { cleanup() }
+            }
+          }
+          result(true)
+          UIView.animate(withDuration: 0.1, animations: { avatar.alpha = 0 }) { _ in
+            s.host.releaseAvatar(overlay)
+          }
+        }
+        let scheduled = coordinator.animate(alongsideTransition: { _ in
+          let frame = s.host.presentationController?.frameOfPresentedViewInContainerView ?? s.host.view.frame
+          avatar.frame = destination.offsetBy(dx: frame.minX, dy: frame.minY)
+        }, completion: { _ in finishFlight() })
+        if !scheduled { finishFlight() }
       case "photo":
         if let s = self.sessions.last, s.id == id, let sheet = s.host.sheetPresentationController,
            let open = args["open"] as? Bool {

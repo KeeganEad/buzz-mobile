@@ -32,6 +32,12 @@ class AvatarImage extends StatelessWidget {
   final Widget fallback;
   final bool isAgent;
 
+  /// Optional transition capture. Agent artwork travels without its backing.
+  final GlobalKey? captureKey;
+
+  /// Mounted while the visible network picture may belong to an older URL.
+  final GlobalKey? pendingKey;
+
   /// See [AvatarImageContent.fallbackWhileLoading].
   final bool fallbackWhileLoading;
 
@@ -45,6 +51,8 @@ class AvatarImage extends StatelessWidget {
     required this.fallback,
     this.backgroundColor,
     this.isAgent = false,
+    this.captureKey,
+    this.pendingKey,
     this.fallbackWhileLoading = false,
     this.notificationSender,
   });
@@ -69,6 +77,7 @@ class AvatarImage extends StatelessWidget {
         fallback: fallback,
         preferThumbnail: true,
         fallbackWhileLoading: fallbackWhileLoading,
+        pendingKey: pendingKey,
         // An agent's artwork is not a person's picture.
         notificationSender: isAgent ? null : notificationSender,
       ),
@@ -79,12 +88,14 @@ class AvatarImage extends StatelessWidget {
           ? Transform.scale(scale: animatedAvatarArtworkScale, child: content)
           : content,
     );
+    Widget capture(Widget child) => captureKey == null
+        ? child
+        : RepaintBoundary(key: captureKey, child: child);
+
     // CircleAvatar keeps its theme default when people have no background.
     if (!isAgent) {
-      return CircleAvatar(
-        radius: radius,
-        backgroundColor: color,
-        child: clipped,
+      return capture(
+        CircleAvatar(radius: radius, backgroundColor: color, child: clipped),
       );
     }
     return DecoratedBox(
@@ -92,7 +103,7 @@ class AvatarImage extends StatelessWidget {
         color: color,
         shape: avatarShape(isAgent: true),
       ),
-      child: clipped,
+      child: capture(clipped),
     );
   }
 }
@@ -102,6 +113,7 @@ class AvatarImageContent extends ConsumerStatefulWidget {
   final String? imageUrl;
   final Widget fallback;
   final BoxFit fit;
+  final GlobalKey? pendingKey;
 
   /// Load the relay's small JPEG thumbnail for a small relay-hosted image
   /// (see [MediaImage.preferThumbnail]). People and agent avatars set this,
@@ -126,6 +138,7 @@ class AvatarImageContent extends ConsumerStatefulWidget {
     required this.imageUrl,
     required this.fallback,
     this.fit = BoxFit.cover,
+    this.pendingKey,
     this.preferThumbnail = false,
     this.fallbackWhileLoading = false,
     this.notificationSender,
@@ -208,10 +221,13 @@ class _AvatarImageContentState extends ConsumerState<AvatarImageContent> {
             : (bytes) => unawaited(
                 writer.save(sender: sender!, picture: url, image: bytes),
               ),
-        frameBuilder: widget.fallbackWhileLoading
-            ? (_, child, frame, synchronous) =>
-                  synchronous || frame != null ? child : centeredFallback
-            : null,
+        frameBuilder: widget.pendingKey == null && !widget.fallbackWhileLoading
+            ? null
+            : (_, child, frame, synchronous) {
+                if (synchronous || frame != null) return child;
+                if (widget.fallbackWhileLoading) return centeredFallback;
+                return KeyedSubtree(key: widget.pendingKey, child: child);
+              },
         errorBuilder: (_, _, _) => centeredFallback,
       ),
       null => centeredFallback,

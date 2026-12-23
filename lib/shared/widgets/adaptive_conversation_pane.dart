@@ -158,7 +158,16 @@ const voiceNoteHeldNotice = 'Finish or discard your voice note first';
 /// covered, so they don't count. [navigator] defaults to the one above
 /// [context].
 bool mayCoverConversation(BuildContext context, {NavigatorState? navigator}) {
-  if (!_losesWorkWhenHidden(navigator ?? Navigator.of(context))) return true;
+  final stack = navigator ?? Navigator.of(context);
+  // A root presentation also covers recordings in nested detail panes.
+  final covered = _coverGuards.entries.any((entry) {
+    final owner = entry.key.navigator;
+    if (owner == null || !owner.mounted) return false;
+    return (owner == stack ||
+            Navigator.of(owner.context, rootNavigator: true) == stack) &&
+        entry.value.any((guard) => guard());
+  });
+  if (!covered) return true;
   ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
     const SnackBar(content: Text(voiceNoteHeldNotice)),
     kind: ToastKind.error,

@@ -798,6 +798,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         threadRootId: queryRootId,
         isRootThread: threadHead.parentId == null,
         onCatchUp: endCatchUp,
+        onRelayRead: relayReadRecorder(ref),
       );
       final notifier = ref.read(readStateProvider.notifier);
       for (final mark in marks.entries) {

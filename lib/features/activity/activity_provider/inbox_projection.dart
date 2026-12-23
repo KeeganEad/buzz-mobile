@@ -32,7 +32,33 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
 /// Conversation-grouped inbox rows derived from the raw feed. DM messages
 /// group by DM channel so one conversation renders as one row.
 final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
-  final feed = ref.watch(activityProvider).value;
+  return _projectInbox(ref, ref.watch(activityProvider).value?.all ?? const []);
+});
+
+/// Reconcile only the carryover snapshot. The visible Inbox keeps its normal
+/// reload behavior, even when an entire source failed.
+final carryInboxItemsProvider = Provider.autoDispose
+    .family<List<InboxItem>, HomeFeedResponse>((ref, held) {
+      final next = ref.read(activityProvider).asData?.value;
+      if (next == null) return ref.read(inboxItemsProvider);
+      final merged = identical(held, next)
+          ? held
+          : ref.read(activityProvider.notifier)._keepFailed(held, next);
+      final joined = {
+        for (final channel
+            in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
+          if (channel.isDm && channel.isMember) channel.id,
+      };
+      return _projectInbox(
+        ref,
+        merged.all.where(
+          (item) =>
+              item.category != 'activity' || joined.contains(item.channelId),
+        ),
+      );
+    });
+
+List<InboxItem> _projectInbox(Ref ref, Iterable<FeedItem> items) {
   final channelsNotifier = ref.read(channelsProvider.notifier);
   // A mute applies to DM traffic the feed already read, as the channel list
   // applies it to what it received; follows count only while it's muted, and
@@ -63,13 +89,13 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
     for (final item in ref.watch(observedActivityItemsProvider)) item.id: item,
     // The addressed feed owns category precedence for overlapping events.
     // The channel list applies live deletions; the feed does not see them.
-    for (final item in feed?.all ?? const <FeedItem>[])
+    for (final item in items)
       if (!quieted(item) &&
           !channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
         item.id: item,
   };
   return _inboxRows(ref, byId.values);
-});
+}
 
 /// Whether [item], read by the feed earlier, is quiet now.
 bool _isQuietItem(

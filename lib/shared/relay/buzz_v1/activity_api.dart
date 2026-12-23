@@ -35,6 +35,12 @@ bool followSyncAdvertised(Object? info) {
   return extensions is List && extensions.contains('buzz-v1-follow-sync');
 }
 
+/// A migration may seed mute state without overwriting an explicit choice.
+bool carryStateAdvertised(Object? info) {
+  final extensions = info is Map ? info['supported_extensions'] : null;
+  return extensions is List && extensions.contains('buzz-v1-carry-state');
+}
+
 /// Who signs the read-state signal, by which the relay tells a person's
 /// connections that another of their devices changed read state: the relay's
 /// own key, or null when its NIP-11 document lists no signal or no key.
@@ -175,6 +181,7 @@ class ActivityPage {
     this.next,
     this.marker,
     this.reset = false,
+    this.unchangedFollows,
   });
 
   final List<ActivityRow> rows;
@@ -189,6 +196,9 @@ class ActivityPage {
 
   /// The marker is too old or too much changed: read page one again.
   final bool reset;
+
+  /// A relay guarantee for the interval (after, next] of a since read.
+  final ({int after, int next})? unchangedFollows;
 }
 
 /// A page, row or response this client cannot read. Skipping a malformed
@@ -331,6 +341,15 @@ ActivityPage parseActivityPage(Object? raw) {
     next: _token(raw['next'], _cursor),
     marker: marker,
     reset: reset == true,
+    unchangedFollows: switch (raw['follow_changes']) {
+      {'changed': false, 'after': int after, 'next': int next}
+          when reset != true &&
+              raw['next'] == null &&
+              after >= 0 &&
+              next >= after =>
+        (after: after, next: next),
+      _ => null,
+    },
   );
 }
 
@@ -432,6 +451,7 @@ enum ReadIntentType {
   markRead,
   markUnread,
   carryUnread,
+  carryState,
   setState,
   setFollow,
 }
@@ -490,6 +510,9 @@ class ReadIntent {
   const ReadIntent.carryUnread(String channelId, {String? rootId})
     : this._(ReadIntentType.carryUnread, channelId, rootId: rootId);
 
+  const ReadIntent.carryState(String channelId, {required bool muted})
+    : this._(ReadIntentType.carryState, channelId, muted: muted);
+
   const ReadIntent.setState(
     String channelId, {
     required bool muted,
@@ -524,6 +547,7 @@ class ReadIntent {
     ReadIntentType.markRead: 'mark_read',
     ReadIntentType.markUnread: 'mark_unread',
     ReadIntentType.carryUnread: 'carry_unread',
+    ReadIntentType.carryState: 'carry_state',
     ReadIntentType.setState: 'set_state',
     ReadIntentType.setFollow: 'set_follow',
   };
@@ -541,7 +565,15 @@ class ReadIntent {
 enum IntentOutcome { applied, blocked, invalid, unknown }
 
 class IntentResponse {
-  const IntentResponse(this.outcomes, this.rows, [this.follows = const []]);
+  const IntentResponse(
+    this.outcomes,
+    this.rows, [
+    this.follows = const [],
+    this.signal,
+  ]);
+
+  /// Content of the signal reserved for this write alone, with intact rows.
+  final String? signal;
 
   /// One per intent, in request order.
   final List<IntentOutcome> outcomes;
@@ -590,6 +622,7 @@ IntentResponse parseIntentResponse(Object? raw, int count) {
       continue;
     }
   }
+  final signal = body['signal'];
   return IntentResponse(
     [
       for (var i = 0; i < count; i++)
@@ -597,5 +630,12 @@ IntentResponse parseIntentResponse(Object? raw, int count) {
     ],
     rows,
     follows,
+    signal is String &&
+            signal.isNotEmpty &&
+            signal.length <= 256 &&
+            body['rows'] is List &&
+            rows.length == (body['rows'] as List).length
+        ? signal
+        : null,
   );
 }

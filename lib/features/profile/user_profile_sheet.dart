@@ -29,6 +29,7 @@ import '../../shared/widgets/avatar_shape.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/native_profile_sheet.dart';
 import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
@@ -56,6 +57,7 @@ part 'user_profile_sheet/status_ticker.dart';
 Future<void> showUserProfileSheet(
   BuildContext context,
   String? pubkey, {
+  ({Rect rect, GlobalKey key, String? imageUrl})? avatarOrigin,
   ProfileLead? initialPerson,
   bool initiallyExpanded = false,
   ProviderListenable<IdentityNames>? names,
@@ -88,6 +90,7 @@ Future<void> showUserProfileSheet(
       showRailCloseButton: true,
       detentCorners: true,
       nativeDuoProfile: true,
+      avatarOrigin: person == null ? avatarOrigin : null,
       // ProfileSheetLayout insets the scroll content and paints to every edge.
       padHorizontal: false,
       padBottom: false,
@@ -292,7 +295,12 @@ class UserProfileSheet extends HookConsumerWidget {
     final photoTransform = useTransformationController(keys: [photoOpen.value]);
     final swipeStart = useRef<Offset?>(null);
     final pointers = useMemoized(() => <int>{}, [photoOpen.value]);
-    final portraitKey = useMemoized(GlobalKey.new);
+    // The flight is fixed for this route. Detent changes belong to the layout.
+    final flight = context
+        .getInheritedWidgetOfExactType<NativeProfileSheet>()
+        ?.avatarFlight;
+    final localPortraitKey = useMemoized(GlobalKey.new);
+    final portraitKey = flight?.portraitKey ?? localPortraitKey;
 
     final isAgent = agentPresentation || profile?.isAgent == true;
     final copied = useState(false);
@@ -411,6 +419,17 @@ class UserProfileSheet extends HookConsumerWidget {
 
     final edgeToEdgeRoster =
         !isAgent && Theme.of(context).platform == TargetPlatform.iOS;
+    Widget portrait({required Widget child}) {
+      final hidden = hideHeaderPortrait.value && avatarUrl != null;
+      if (flight == null) return Opacity(opacity: hidden ? 0 : 1, child: child);
+      return ValueListenableBuilder<bool>(
+        valueListenable: flight,
+        builder: (_, flying, child) =>
+            Opacity(opacity: flying || hidden ? 0 : 1, child: child),
+        child: child,
+      );
+    }
+
     return ProfileSheetLayout(
       avatarUrl: avatarUrl,
       agent: isAgent,
@@ -441,8 +460,7 @@ class UserProfileSheet extends HookConsumerWidget {
               dimension: edgeToEdgeRoster
                   ? teamPortraitSize
                   : profilePortraitSize,
-              child: Opacity(
-                opacity: hideHeaderPortrait.value && avatarUrl != null ? 0 : 1,
+              child: portrait(
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [

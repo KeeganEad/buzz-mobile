@@ -60,6 +60,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// How each source of a feed this notifier read went ([_keepFailed]).
   final _reads = Expando<_Reads>();
 
+  /// A successful read may predate the first channel list and omit DMs.
+  bool coversCurrentDms(HomeFeedResponse feed) {
+    final filters = _reads[feed]?.filters;
+    final queried = [
+      for (final filter in filters ?? const <NostrFilter>[])
+        ...?filter.tags['#h'],
+    ]..sort();
+    return queried.join(',') ==
+        (_dmChannelKey(ref.read(channelsProvider)) ?? '');
+  }
+
   /// For each partial feed, the newest page per source of rows that fell off
   /// the list, so a websocket read can still show how far it read.
   final _fellOff = Expando<List<FeedItem>>();
@@ -516,19 +527,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       channels.asData?.value
           .map((channel) => '${channel.id}:${channel.channelType}')
           .join(',');
-
-  /// Stable identity for the joined DM channel set: null while channels are
-  /// loading, otherwise the sorted member-DM ids. Keeps unrelated channel
-  /// updates from refetching the feed.
-  static String? _dmChannelKey(AsyncValue<List<Channel>> channels) {
-    final value = channels.asData?.value;
-    if (value == null) return null;
-    final ids = [
-      for (final channel in value)
-        if (channel.isDm && channel.isMember) channel.id,
-    ]..sort();
-    return ids.join(',');
-  }
 
   Future<HomeFeedResponse> _fetch() async {
     final myPk = ref.read(myPubkeyProvider);
@@ -1138,7 +1136,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         for (var index = start; index < end; index++)
           () async {
             try {
-              return await session.fetchHistory(filters[index]);
+              return await session.fetchHistoryWithRetry(
+                filters[index],
+                isCurrent: () =>
+                    ref.mounted && generation == _subscriptionGeneration,
+              );
             } catch (_) {
               failed.add(index);
               return const <NostrEvent>[];
@@ -1172,14 +1174,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     await _queueRefresh(_subscriptionGeneration);
   }
 }
-
-/// A history read's events, the filters it failed for, and each filter's own
-/// events over the websocket fallback (null over HTTP's one batch).
-typedef _Fetched = ({
-  List<NostrEvent> events,
-  Set<int> failed,
-  List<List<NostrEvent>>? reads,
-});
 
 /// A generation-owned, in-flight hidden-DM resurface attempt. `generation` ties
 /// the entry to the subscription that started it so a follower on a rebuilt

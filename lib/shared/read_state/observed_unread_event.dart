@@ -1,7 +1,7 @@
 import 'dart:collection';
 
-import '../../../shared/read_state/read_state_format.dart';
-import '../../../shared/relay/nostr_models.dart';
+import 'read_state_format.dart';
+import '../relay/nostr_models.dart';
 
 class ObservedUnreadEvent {
   final String id;

@@ -35,6 +35,7 @@ class _NativeChannelActions extends HookConsumerWidget {
     this.title,
     this.detailsChannel,
     this.heroAvatarUrl,
+    this.profileRow,
     this.heroIsAgent = false,
     this.memberLabel,
     this.solo = false,
@@ -44,6 +45,7 @@ class _NativeChannelActions extends HookConsumerWidget {
   final MeChatSettings? settings;
   final Channel? detailsChannel;
   final String? heroAvatarUrl;
+  final AppListRow? profileRow;
   final bool heroIsAgent;
   final String? memberLabel;
   final String? title;
@@ -237,6 +239,7 @@ class _NativeChannelActions extends HookConsumerWidget {
       'solo': solo,
       'title': title ?? '',
       if (detailsChannel != null) 'details': detailsChannel!.toJson(),
+      if (profileRow != null) 'profileAction': profileRow!.title,
       'heroAvatarUrl': imageSource(heroAvatarUrl),
       'heroIsAgent': heroIsAgent,
       'memberLabel': memberLabel ?? '',

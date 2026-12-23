@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:buzz/shared/push/push_avatar_cache.dart';
 import 'package:buzz/shared/push/push_avatar_writer.dart';
@@ -11,6 +12,7 @@ import 'package:buzz/shared/widgets/avatar_shape.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/shared/emoji/native_emoji_glyph.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -44,6 +46,44 @@ void main() {
       ),
     ),
   );
+
+  testWidgets('transition leaves the agent backing on the source page', (
+    tester,
+  ) async {
+    final key = GlobalKey();
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Center(
+            child: AvatarImage(
+              captureKey: key,
+              imageUrl: null,
+              radius: 16,
+              isAgent: true,
+              backgroundColor: Colors.red,
+              fallback: const SizedBox.square(
+                dimension: 8,
+                child: ColoredBox(color: Colors.blue),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(key),
+    );
+    final pixels = await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      try {
+        return await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      } finally {
+        image.dispose();
+      }
+    });
+    expect(pixels!.getUint8((16 * 32 + 6) * 4 + 3), 0);
+    expect(pixels.getUint8((16 * 32 + 16) * 4 + 3), 255);
+  });
 
   testWidgets('only animated agent artwork shrinks inside its unchanged frame', (
     tester,
@@ -305,7 +345,9 @@ void main() {
         bool showsPicture() =>
             find.text('M').evaluate().isEmpty &&
             tester.widget<RawImage>(find.byType(RawImage)).image != null;
+        final pendingKey = GlobalKey();
         Widget avatar(String url, double radius) => AvatarImage(
+          pendingKey: pendingKey,
           imageUrl: url,
           radius: radius,
           fallback: const Text('M'),
@@ -315,6 +357,8 @@ void main() {
         await show(tester, avatar(first, 20));
         expect(showsPicture(), isTrue);
 
+        expect(pendingKey.currentContext, isNull);
+
         // Later loads hang, so the next size and the next picture stay
         // pending while the old picture is checked.
         final pending = Completer<http.Response>();
@@ -323,6 +367,7 @@ void main() {
         expect(showsPicture(), isTrue, reason: 'new size');
         await show(tester, avatar('https://elsewhere.example/next.png', 32));
         expect(showsPicture(), isTrue, reason: 'new picture');
+        expect(pendingKey.currentContext, isNotNull);
         pending.complete(http.Response('', 404));
         await show(tester, const SizedBox());
       },

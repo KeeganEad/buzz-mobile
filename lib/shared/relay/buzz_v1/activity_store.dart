@@ -10,6 +10,8 @@ import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import 'activity_api.dart';
 import 'activity_client.dart';
 import 'activity_storage.dart';
+import 'activity_flags.dart';
+import 'activity_mute_edits.dart';
 
 export 'activity_storage.dart';
 
@@ -260,19 +262,90 @@ class ActivityStore extends ChangeNotifier {
   ActivityStore({
     required ActivityRead read,
     this.onRead,
+    this.onReadIdle,
+    this.muteEdits,
+    ActivityFlagStorage? flags,
     this.onRefused,
     required ActivityStorage storage,
     math.Random? random,
   }) : _read = read,
        _storage = storage,
        _random = random ?? math.Random() {
+    _flagStorage = flags;
+    final saved = flags?.load();
+    _flagsKnown = saved != null;
+    _flags = saved ?? const ActivityFlags();
     loaded = _load();
   }
 
+  Map<String, dynamic> get migrationJournal => _flags.journal;
+  Future<bool> checkpoint(String progress) =>
+      _saveFlags(ActivityFlags(progress: progress));
+
+  bool get mutesMoved => _flags.mutesMoved;
+  bool get carried => _flags.carried;
+
+  /// The flags were readable when the store was made: unknown flags run
+  /// neither one-time step.
+  bool get flagsKnown => _flagsKnown;
+
+  /// A list read has answered since this store was made or last cleared:
+  /// its rows are the relay's now, not only the saved copy.
+  bool get listLoaded => _answered;
+
+  Object get access => _access;
+  Object _access = Object();
+
+  Future<bool> settleCarryover() =>
+      _saveFlags(const ActivityFlags(carried: true));
+  final ActivityMuteEdits? muteEdits;
+  late final ActivityFlagStorage? _flagStorage;
+  late final bool _flagsKnown;
+  late ActivityFlags _flags;
+  bool _answered = false;
+
+  /// Every mute the carryover sent has a known outcome: saves [mutesMoved].
+  /// False when the save failed.
+  Future<bool> settleMutes() =>
+      _saveFlags(const ActivityFlags(mutesMoved: true));
+
+  /// Saves the flags with [set] added, apart from the list: a clear, a close
+  /// or a list the caches directory lost leaves them. They change here only
+  /// once the save succeeded. Flags that couldn't be read are never saved
+  /// over, as they may say a step has run.
+  Future<bool> _saveFlags(ActivityFlags set) async {
+    if (_closed || !_flagsKnown) return false;
+    final next = _flags.merge(set);
+    if (next == _flags) return true;
+    if (!await _flagStorage!.save(next) || _closed) return false;
+    _flags = next;
+    return true;
+  }
+
+  /// Only a network answer can release transfers, never a saved marker.
   final VoidCallback? onRead;
+
+  /// Once after the last successful pass, including an automatic retry.
+  final VoidCallback? onReadIdle;
+
+  // A ready list may still be from a previous pass or from disk.
+  bool _readSucceeded = false;
+  bool get readyForFollows =>
+      _reading == null &&
+      _readSucceeded &&
+      !paused &&
+      _retryAt == null &&
+      _status == ActivityStatus.ready;
+
   final void Function(int)? onRefused;
   DateTime? _blockedUntil;
+  Duration? get remainingWait {
+    final remaining = _blockedUntil?.difference(clock.now());
+    return remaining != null && remaining > Duration.zero ? remaining : null;
+  }
+
   DateTime? get blockedUntil => _blockedUntil;
+
   bool get canSend =>
       !paused &&
       (_blockedUntil == null || !clock.now().isBefore(_blockedUntil!));
@@ -283,6 +356,7 @@ class ActivityStore extends ChangeNotifier {
         error.status == 403 ||
         error.status == 404 ||
         error.status == 410) {
+      _answered = false;
       _epoch++;
       _again = false;
       _resume = null;
@@ -343,6 +417,10 @@ class ActivityStore extends ChangeNotifier {
 
   int _readsStarted = 0;
   int get readsStarted => _readsStarted;
+
+  // Only the latest successful delta can cover a follow read.
+  ({int after, int next})? _unchangedFollows;
+  ({int after, int next})? get unchangedFollows => _unchangedFollows;
 
   /// Whether the store holds a valid `since` marker from cache or a completed
   /// read, so cached rows are already available and a `since` read suffices.
@@ -561,10 +639,17 @@ class ActivityStore extends ChangeNotifier {
   /// page one), and whether its rows or totals changed.
   Future<({_ActivityList list, ActivityChanges? changes, bool changed})>
   _readOnce(_ActivityList list, bool Function() dropped) async {
+    _unchangedFollows = null;
     // A fill stopped part way resumes before anything is read `since`.
     if (list.marker case final marker? when _resume == null) {
       final page = await _request(since: marker);
-      if (!page.reset) return list.after(page);
+      if (!page.reset) {
+        final result = await list.after(page);
+        if (!dropped()) {
+          _unchangedFollows = page.unchangedFollows;
+        }
+        return result;
+      }
     }
     return (list: await _fill(dropped), changes: null, changed: true);
   }
@@ -598,6 +683,46 @@ class ActivityStore extends ChangeNotifier {
     });
   }
 
+  /// A write returns rows without a new marker or totals. Keep reading deltas
+  /// from the previous marker. A racing list read wins, as does a newer preview.
+  Future<bool> applyWriteRows(
+    List<ActivityRow> rows,
+    int started,
+    bool Function() isolated,
+  ) async {
+    final before = _list;
+    bool current() =>
+        !_closed &&
+        !paused &&
+        _reading == null &&
+        _resume == null &&
+        isolated() &&
+        started == readsStarted &&
+        identical(before, _list);
+    if (!current()) return false;
+    for (final row in rows) {
+      final old = before.rows[row.key];
+      if (old == null) continue;
+      if (old.at > row.at ||
+          (old.at == row.at && old.preview?.id != row.preview?.id) ||
+          (old.preview != null && row.preview == null)) {
+        return false;
+      }
+    }
+    final (:list, :changes, :changed) = await before.after(
+      ActivityPage(rows: rows, removed: const []),
+    );
+    if (!current() || rows.any((row) => list.rows[row.key] != row)) {
+      return false;
+    }
+    if (changed) {
+      _list = list;
+      _persist(changes);
+      _emit();
+    }
+    return true;
+  }
+
   /// One read, applied unless [clear] or [dispose] came first. Returns
   /// whether [state] changed.
   Future<bool> _readAndApply() async {
@@ -612,7 +737,9 @@ class ActivityStore extends ChangeNotifier {
       _retryAt = null;
       _status = ActivityStatus.ready;
       if (changed || _markerDue) _persist(changes);
+      _answered = true;
       if (changed || before != _status) _state = null;
+      _readSucceeded = !paused;
       onRead?.call();
       return changed || before != _status;
     } on Object catch (error) {
@@ -647,6 +774,7 @@ class ActivityStore extends ChangeNotifier {
         _status = ActivityStatus.loading;
         _emit();
       }
+      _readSucceeded = false;
       if (await _readAndApply()) _emit();
     } while (_again && !_closed && !_paused);
   }
@@ -679,6 +807,7 @@ class ActivityStore extends ChangeNotifier {
       _run().whenComplete(() {
         _reading = null;
         done.complete();
+        if (readyForFollows) onReadIdle?.call();
       }),
     );
     return done.future;
@@ -689,6 +818,7 @@ class ActivityStore extends ChangeNotifier {
   /// its rows and cursor for the next read after [unpause].
   void pause() {
     _paused = true;
+    _readSucceeded = false;
     _retryTimer?.cancel();
   }
 
@@ -705,6 +835,8 @@ class ActivityStore extends ChangeNotifier {
   /// Access changed: forget the list, saved copy included. A read in flight
   /// is dropped when it lands, and the next read starts from page one.
   void clear() {
+    _access = Object();
+    _answered = false;
     _epoch++;
     _resume = null;
     _list = _ActivityList();

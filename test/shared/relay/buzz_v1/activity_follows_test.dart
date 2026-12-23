@@ -224,6 +224,75 @@ void main() {
     ]);
   });
 
+  for (final reset in [false, true]) {
+    test(
+      'page 20 with ${reset ? "reset" : "more"} still needs a final page',
+      () async {
+        final phone = _Device(relay, {_key('1'): (follow: true, at: 80)});
+        for (var i = 1; i <= 20; i++) {
+          relay.queued.add(
+            http.Response(
+              jsonEncode({
+                'follows': [
+                  {
+                    'channel_id': _channel,
+                    'root_id': hex('2'),
+                    'follow': 'followed',
+                    'at': i,
+                  },
+                ],
+                'next': i,
+                'more': true,
+                'reset': reset && i == 20,
+              }),
+              200,
+            ),
+          );
+        }
+        await phone.follows.sync();
+        expect(phone.published, 0);
+        expect(relay.intents, isEmpty);
+        await phone.follows.sync(unchanged: (after: 0, next: 30));
+        expect(reads()[20], 'after=${reset ? 0 : 20}&limit=500');
+        expect(relay.intents, hasLength(1));
+      },
+    );
+  }
+
+  test('an overflowing relay copy stays incomplete across passes', () async {
+    var calls = 0;
+    var published = 0;
+    final sync = RelayFollowSync(
+      read: (after) async {
+        calls++;
+        return FollowPage(
+          follows: [
+            for (var i = 1; i <= activityPageLimit; i++)
+              RelayFollow(
+                channelId: _channel,
+                rootId: (after + i).toRadixString(16).padLeft(64, '0'),
+                follow: RelayFollowState.followed,
+                at: 60,
+              ),
+          ],
+          next: after + activityPageLimit,
+          more: calls < 21,
+          reset: false,
+        );
+      },
+      write: (_) => throw StateError('unexpected write'),
+      entries: () => null,
+      channels: () => const {},
+      publish: (_) => published++,
+      random: math.Random(1),
+    );
+    addTearDown(sync.dispose);
+    await sync.sync();
+    await sync.sync(force: true);
+    expect(calls, 21);
+    expect(published, 0);
+  });
+
   test('sends only where the relay takes it, and joining a channel reads from '
       'the start', () async {
     const joined = 'b5f83450-f4a9-41a6-8190-73d99d534a8e';
@@ -300,6 +369,31 @@ void main() {
         random: math.Random(1),
       );
       addTearDown(follows.dispose);
+    });
+
+    test('background reset keeps the previous copy until recovery', () async {
+      final first = follows.sync();
+      reads.last.page.complete(
+        page([choice('1', RelayFollowState.unfollowed, 90)], 3),
+      );
+      await first;
+      final next = follows.sync(force: true);
+      follows.pause();
+      reads.last.page.complete(
+        const FollowPage(follows: [], next: 0, more: false, reset: true),
+      );
+      await next;
+      follows.unpause();
+      unawaited(follows.check());
+      await pumpEventQueue();
+      expect(known[_key('1')]?.at, 90);
+      final recovery = follows.sync(unchanged: (after: 0, next: 6));
+      expect(reads.last.after, 0);
+      reads.last.page.complete(
+        page([choice('1', RelayFollowState.unfollowed, 91)], 6),
+      );
+      await recovery;
+      expect(known[_key('1')]?.at, 91);
     });
 
     for (final (state, at) in [

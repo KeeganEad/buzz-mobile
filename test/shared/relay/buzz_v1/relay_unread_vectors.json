@@ -1,0 +1,1182 @@
+{
+  "version": 1,
+  "about": "Shared vectors for the /buzz/v1 NIP-RS carryover set and the one-time self-heal. Both Buzz apps load this file unchanged. Rows and intents are in the relay's wire shape (docs/buzz-v1-activity.md in block/buzz). Times are Unix seconds on the author's clock, as NIP-RS stores them.",
+  "heal_inputs": {
+    "own": "read positions this installation advanced itself, keyed as NIP-RS keys them",
+    "channel_override": "a synced channel unread (ov_s/ov_c/ov_b) and the merged read position it is judged against",
+    "local_unread": "none, scope (this scope marked unread on this device) or message (a message in this scope marked unread on this device)"
+  },
+  "carry_inputs": {
+    "state": "NIP-RS read positions and channel unread overrides as loaded",
+    "channels": "member channels the sidebar lists, with how NIP-RS shows each row (observed and attention counts, manual unread, messages marked unread) and the threads it lists with unread replies"
+  },
+  "heal": [
+    {
+      "name": "H1 own read after the newest message heals",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005 },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": { "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e" },
+          "message_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "H2 a tie (own read equals the newest message's created_at) heals",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1000 },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": { "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e" },
+          "message_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "H3 own read before the newest message stays unread",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 999 },
+      "local_unread": "none",
+      "expect": []
+    },
+    {
+      "name": "H4 no own read for the scope (a peer's read never counts)",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": {},
+      "local_unread": "none",
+      "expect": []
+    },
+    {
+      "name": "H5 only a seen: cut and catch-up keys, no read position",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": {
+        "seen:a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005,
+        "activity:a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005
+      },
+      "local_unread": "none",
+      "expect": []
+    },
+    {
+      "name": "H6 synced channel unread still in force (no read since the mark)",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005 },
+      "local_unread": "none",
+      "expect": [],
+      "channel_override": {
+        "set": 1010,
+        "clear": 0,
+        "baseline": 1005,
+        "frontier": 1005
+      }
+    },
+    {
+      "name": "H7 synced channel unread ended by a later read",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1020 },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": { "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e" },
+          "message_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "channel_override": {
+        "set": 1010,
+        "clear": 0,
+        "baseline": 1005,
+        "frontier": 1020
+      }
+    },
+    {
+      "name": "H8 a message in the channel marked unread on this device",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005 },
+      "local_unread": "message",
+      "expect": []
+    },
+    {
+      "name": "H8b the channel itself marked unread on this device",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005 },
+      "local_unread": "scope",
+      "expect": []
+    },
+    {
+      "name": "H9 DM heals",
+      "row": {
+        "kind": "dm",
+        "id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "channel_id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 1005 },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": { "channel_id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" },
+          "message_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "H10 Solo heals on a tie",
+      "row": {
+        "kind": "solo",
+        "id": "d3e4f5a6-b7c8-4d9e-8f1a-2b3c4d5e6f70",
+        "channel_id": "d3e4f5a6-b7c8-4d9e-8f1a-2b3c4d5e6f70",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "d3e4f5a6-b7c8-4d9e-8f1a-2b3c4d5e6f70": 1000 },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": { "channel_id": "d3e4f5a6-b7c8-4d9e-8f1a-2b3c4d5e6f70" },
+          "message_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "H11 thread with its own thread read heals",
+      "row": {
+        "kind": "thread",
+        "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "at": 1001,
+        "preview": {
+          "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": {
+        "thread:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd": 1003
+      },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": {
+            "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+            "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "message_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    },
+    {
+      "name": "H12 thread rows never count a channel-wide read",
+      "row": {
+        "kind": "thread",
+        "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "at": 1001,
+        "preview": {
+          "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1050 },
+      "local_unread": "none",
+      "expect": []
+    },
+    {
+      "name": "H13 thread marked unread on this device",
+      "row": {
+        "kind": "thread",
+        "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "at": 1001,
+        "preview": {
+          "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": {
+        "thread:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd": 1003
+      },
+      "local_unread": "scope",
+      "expect": []
+    },
+    {
+      "name": "H13b a reply in the thread marked unread on this device",
+      "row": {
+        "kind": "thread",
+        "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "at": 1001,
+        "preview": {
+          "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": {
+        "thread:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd": 1003
+      },
+      "local_unread": "message",
+      "expect": []
+    },
+    {
+      "name": "H14 a muted row heals even though it is not unread (reads its mentions)",
+      "row": {
+        "kind": "channel",
+        "id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+        "channel_id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": false,
+        "state": "muted"
+      },
+      "own": { "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f": 1005 },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": { "channel_id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f" },
+          "message_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "H14b a muted thread row heals",
+      "row": {
+        "kind": "thread",
+        "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "at": 1001,
+        "preview": {
+          "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": false,
+        "state": "muted"
+      },
+      "own": {
+        "thread:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd": 1003
+      },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": {
+            "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+            "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "message_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    },
+    {
+      "name": "H15 a read, unmuted row is left alone",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": false,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005 },
+      "local_unread": "none",
+      "expect": []
+    },
+    {
+      "name": "H16 no preview, nothing to anchor to",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": null,
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005 },
+      "local_unread": "none",
+      "expect": []
+    },
+    {
+      "name": "H17 a flagged row whose newest message is the viewer's own heals",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1001,
+        "preview": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pubkey": "8888888888888888888888888888888888888888888888888888888888888888",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1005 },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": { "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e" },
+          "message_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    {
+      "name": "H18 the anchor is the listed preview even when at (arrival) is later",
+      "row": {
+        "kind": "channel",
+        "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+        "at": 1300,
+        "preview": {
+          "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+          "created_at": 1000,
+          "text": ""
+        },
+        "unread": true,
+        "state": "default"
+      },
+      "own": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 1000 },
+      "local_unread": "none",
+      "expect": [
+        {
+          "type": "mark_through",
+          "target": { "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e" },
+          "message_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    }
+  ],
+  "carry": [
+    {
+      "name": "C1 unread channel and its listed unread thread, both stored",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        },
+        {
+          "kind": "thread",
+          "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "at": 1001,
+          "preview": {
+            "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": {
+          "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5,
+          "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 5
+        },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "dm": false,
+          "muted": false,
+          "nip_rs": {
+            "observed": 1,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": [
+            {
+              "root": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "unread_count": 1
+            }
+          ]
+        }
+      ],
+      "expect_mutes": [],
+      "expect": [
+        {
+          "type": "carry_unread",
+          "target": { "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e" }
+        },
+        {
+          "type": "carry_unread",
+          "target": {
+            "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+            "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        }
+      ]
+    },
+    {
+      "name": "C2 a read DM is not carried",
+      "rows": [
+        {
+          "kind": "dm",
+          "id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "channel_id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": {
+          "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5,
+          "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 5
+        },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "dm": true,
+          "muted": false,
+          "nip_rs": {
+            "observed": 0,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        }
+      ],
+      "expect_mutes": [],
+      "expect": []
+    },
+    {
+      "name": "C3 unread only for lack of stored state",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+          "channel_id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": {
+          "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5,
+          "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 5
+        },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+          "dm": false,
+          "muted": false,
+          "nip_rs": {
+            "observed": 3,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        }
+      ],
+      "expect_mutes": [],
+      "expect": []
+    },
+    {
+      "name": "C4 NIP-RS stores nothing at all",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        },
+        {
+          "kind": "channel",
+          "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+          "channel_id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": { "frontiers": {}, "overrides": {} },
+      "channels": [
+        {
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "dm": false,
+          "muted": false,
+          "nip_rs": {
+            "observed": 2,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        },
+        {
+          "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d5e",
+          "dm": false,
+          "muted": false,
+          "nip_rs": {
+            "observed": 1,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        }
+      ],
+      "expect_mutes": [],
+      "expect": []
+    },
+    {
+      "name": "C5 the relay does not list the channel",
+      "rows": [
+        {
+          "kind": "dm",
+          "id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "channel_id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": {
+          "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5,
+          "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 5
+        },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "dm": false,
+          "muted": false,
+          "nip_rs": {
+            "observed": 1,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": [
+            {
+              "root": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "unread_count": 1
+            }
+          ]
+        }
+      ],
+      "expect_mutes": [],
+      "expect": []
+    },
+    {
+      "name": "C6 the relay does not list the thread",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": {
+          "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5,
+          "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 5
+        },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "dm": false,
+          "muted": false,
+          "nip_rs": {
+            "observed": 0,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": [
+            {
+              "root": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "unread_count": 1
+            }
+          ]
+        }
+      ],
+      "expect_mutes": [],
+      "expect": []
+    },
+    {
+      "name": "C7 mutes move first, only for listed conversations not muted yet",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        },
+        {
+          "kind": "dm",
+          "id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "channel_id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "muted"
+        },
+        {
+          "kind": "thread",
+          "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "at": 1001,
+          "preview": {
+            "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": {
+          "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5,
+          "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 5
+        },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "dm": false,
+          "muted": true,
+          "nip_rs": {
+            "observed": 0,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        },
+        {
+          "id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "dm": true,
+          "muted": true,
+          "nip_rs": {
+            "observed": 0,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        }
+      ],
+      "expect_mutes": [
+        {
+          "type": "set_state",
+          "target": { "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e" },
+          "state": "muted"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "name": "C8a a muted channel with only plain unread is not carried",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+          "channel_id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": { "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f": 5 },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+          "dm": false,
+          "muted": true,
+          "nip_rs": {
+            "observed": 4,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        }
+      ],
+      "expect_mutes": [
+        {
+          "type": "set_state",
+          "target": { "channel_id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f" },
+          "state": "muted"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "name": "C8b a muted channel with an unread mention is carried",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+          "channel_id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "muted"
+        }
+      ],
+      "state": {
+        "frontiers": { "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f": 5 },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f",
+          "dm": false,
+          "muted": true,
+          "nip_rs": {
+            "observed": 4,
+            "attention": 1,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        }
+      ],
+      "expect_mutes": [],
+      "expect": [
+        {
+          "type": "carry_unread",
+          "target": { "channel_id": "c2d3e4f5-a6b7-4c8d-9e0f-1a2b3c4d5e6f" }
+        }
+      ]
+    },
+    {
+      "name": "C9 a muted DM with unread is carried",
+      "rows": [
+        {
+          "kind": "dm",
+          "id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "channel_id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "muted"
+        }
+      ],
+      "state": {
+        "frontiers": {
+          "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5,
+          "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 5
+        },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "dm": true,
+          "muted": true,
+          "nip_rs": {
+            "observed": 1,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": []
+        }
+      ],
+      "expect_mutes": [],
+      "expect": [
+        {
+          "type": "carry_unread",
+          "target": { "channel_id": "0d1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" }
+        }
+      ]
+    },
+    {
+      "name": "C10 a manual unread with stored state is carried",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5 },
+        "overrides": {
+          "a5f83450-f4a9-41a6-8190-73d99d534a8e": {
+            "set": 9,
+            "clear": 0,
+            "baseline": 5
+          }
+        }
+      },
+      "channels": [
+        {
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "dm": false,
+          "muted": false,
+          "nip_rs": {
+            "observed": 0,
+            "attention": 0,
+            "manual": "remote",
+            "marked": 0
+          },
+          "threads": []
+        }
+      ],
+      "expect_mutes": [],
+      "expect": [
+        {
+          "type": "carry_unread",
+          "target": { "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e" }
+        }
+      ]
+    },
+    {
+      "name": "C11 a thread with only a channel read position is carried",
+      "rows": [
+        {
+          "kind": "channel",
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "at": 1001,
+          "preview": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        },
+        {
+          "kind": "thread",
+          "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "at": 1001,
+          "preview": {
+            "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "pubkey": "6666666666666666666666666666666666666666666666666666666666666666",
+            "created_at": 1000,
+            "text": ""
+          },
+          "unread": false,
+          "state": "default"
+        }
+      ],
+      "state": {
+        "frontiers": { "a5f83450-f4a9-41a6-8190-73d99d534a8e": 5 },
+        "overrides": {}
+      },
+      "channels": [
+        {
+          "id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+          "dm": false,
+          "muted": false,
+          "nip_rs": {
+            "observed": 0,
+            "attention": 0,
+            "manual": "none",
+            "marked": 0
+          },
+          "threads": [
+            {
+              "root": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "unread_count": 2
+            }
+          ]
+        }
+      ],
+      "expect_mutes": [],
+      "expect": [
+        {
+          "type": "carry_unread",
+          "target": {
+            "channel_id": "a5f83450-f4a9-41a6-8190-73d99d534a8e",
+            "root_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        }
+      ]
+    }
+  ]
+}

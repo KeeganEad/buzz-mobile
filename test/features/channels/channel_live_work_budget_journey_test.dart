@@ -1,5 +1,15 @@
-import 'package:flutter/rendering.dart';
+import 'dart:async';
+import 'dart:io';
 import 'dart:convert';
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
+
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/http/app_http_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
+import '../../shared/relay/buzz_v1/fake_buzz_v1_relay.dart';
+import '../../shared/relay/buzz_v1/memory_activity_storage.dart';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -17,19 +27,22 @@ import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
+import 'package:buzz/shared/http/data_saver.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
-import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
-    show memberChannelsProvider;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1163,6 +1176,82 @@ void main() {
     expect(debugLatestOwnMessageChecks, ownMessageChecks);
   });
 
+  testWidgets('a data saver answer rebuilds only the image previews that '
+      'choose a size from it', (tester) async {
+    var dataSaver = false;
+    const channel = MethodChannel('buzz/data_saver');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => dataSaver);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final url = 'https://relay.example/media/${'ab' * 32}.png';
+    // The preview subscribes while its download is pending; no decode needed.
+    final response = Completer<http.Response>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appLifecycleProvider.overrideWith(_Resumed.new),
+          mediaHttpClientProvider.overrideWithValue(
+            MockClient((_) => response.future),
+          ),
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(baseUrl: 'https://relay.example', nsec: null),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                MessageContent(
+                  content: '![photo]($url)',
+                  tags: [
+                    ['imeta', 'url $url', 'm image/png', 'dim 4000x3000'],
+                  ],
+                ),
+                const MessageContent(content: 'plain text row'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final notifier = ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold)),
+    ).read(dataSaverProvider.notifier);
+
+    final rebuilt = <Widget>[];
+    final previousRebuildHook = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildHook);
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      rebuilt.add(element.widget);
+      previousRebuildHook?.call(element, builtOnce);
+    };
+    int builds(String type) =>
+        rebuilt.where((w) => w.runtimeType.toString() == type).length;
+
+    await tester.runAsync(notifier.refresh);
+    await tester.pump();
+    expect(
+      builds('_MessageImagePreview'),
+      0,
+      reason: 'an unchanged answer rebuilds nothing',
+    );
+
+    dataSaver = true;
+    await tester.runAsync(notifier.refresh);
+    await tester.pump();
+    expect(builds('_MessageImagePreview'), 1);
+    expect(
+      rebuilt.whereType<MessageContent>(),
+      isEmpty,
+      reason: 'a changed answer rebuilds the image preview, not its rows',
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    response.complete(http.Response('', 404));
+  });
+
   testWidgets('long scroll reuses LRU-cached rows past 400 and huddle end '
       'updates its card without rebuilding untouched siblings', (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -1705,6 +1794,76 @@ void main() {
     },
   );
 
+  testWidgets('completed unread carryover does no work for a live burst', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final decode = debugRunBuzzV1Decode;
+    BuzzV1ActivitySwitch.debugEnabledOverride = true;
+    debugRunBuzzV1Decode = <T>(T Function() work) async => work();
+    addTearDown(() {
+      BuzzV1ActivitySwitch.debugEnabledOverride = null;
+      debugRunBuzzV1Decode = decode;
+    });
+    late FakeBuzzV1Relay activity;
+    late String nsec;
+    final flags = MemoryActivityFlagStorage();
+    final app = await AppJourney.start(
+      tester,
+      channels: {_channelId: 'general'},
+      beforeLaunch: (app) {
+        nsec = app.relay.keys.nsec;
+        activity = FakeBuzzV1Relay(pubkey: app.relay.pubkey)
+          ..put(channelRow(_channelId, at: 1));
+      },
+      overrides: [
+        communityListProvider.overrideWith(() => _ActivityMembership(nsec)),
+        buzzV1DiscoveryProvider.overrideWithValue(
+          (origin, {canSend}) async => (
+            activity: true,
+            carryState: false,
+            followSync: false,
+            signalAuthor: null,
+          ),
+        ),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
+        buzzV1ActivityStorageProvider.overrideWithValue(
+          (_) => MemoryActivityStorage(),
+        ),
+        buzzV1ActivityFlagsProvider.overrideWithValue((_) => flags),
+        hostedHttpClientFactoryProvider.overrideWithValue(
+          ({
+            HttpTraffic traffic = HttpTraffic.api,
+            bool Function()? canSend,
+            bool Function()? canPost,
+          }) => activity.client,
+        ),
+      ],
+    );
+    await app.openTab('Messages');
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp).first),
+    );
+    final reader = container.listen(buzzV1ActivityProvider, (_, _) {});
+    addTearDown(reader.close);
+    await app.settle();
+    expect(flags.flags?.carried, isTrue);
+    final requests = activity.requests.length;
+    final saves = flags.saves;
+    final sender = nostr.Keys.generate();
+    final posts = AgentPosts(app);
+    for (var i = 0; i < 10; i++) {
+      posts.by(sender, _channelId, 'update $i');
+    }
+    await app.settle();
+    expect(app.badges, {'general': 'Unread'});
+    expect(container.exists(buzzV1CarryChangesProvider), isFalse);
+    expect(activity.requests, hasLength(requests));
+    expect(flags.saves, saves);
+    await app.quit();
+  });
+
   testWidgets('a retained update stays idle across an unrelated live burst', (
     tester,
   ) async {
@@ -1875,5 +2034,14 @@ class _LinkChannels extends ChannelsNotifier {
       createdAt: DateTime(2025),
       memberCount: 1,
     ),
+  ];
+}
+
+class _ActivityMembership extends CommunityListNotifier {
+  _ActivityMembership(this.nsec);
+  final String nsec;
+  @override
+  Future<List<Community>> build() async => [
+    Community.create(name: 'Test', relayUrl: 'https://relay.test', nsec: nsec),
   ];
 }
