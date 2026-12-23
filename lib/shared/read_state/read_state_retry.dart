@@ -78,8 +78,8 @@ extension ReadStateRetry on ReadStateManager {
     if (wasCurrent && !snapshotRead && !_disposed) onSnapshotChanged?.call();
   }
 
-  /// Retry now after a failed sync: the remote snapshot again if the last one
-  /// failed, else any unpublished state. Does nothing while in sync.
+  /// Retry a failed snapshot or unpublished state. A tap also checks the
+  /// snapshot for reading clears that could not yet be applied.
   Future<void> retrySync({bool automatic = false}) async {
     if (_disposed ||
         !_remoteEnabled ||
@@ -100,7 +100,13 @@ extension ReadStateRetry on ReadStateManager {
       }
       return;
     }
-    if (!_lastSnapshotSucceeded || _unreadable) {
+    // A held clear needs a complete view before it can become publishable.
+    // An idle flush would skip the snapshot and leave the notice in place.
+    final retryClears =
+        !automatic &&
+        BuzzV1ActivitySwitch.enabled &&
+        _refusedReadingClears.isNotEmpty;
+    if (!_lastSnapshotSucceeded || _unreadable || retryClears) {
       _snapshotRetryTimer?.cancel();
       _snapshotRetryTimer = null;
       // A successful read hands any unpublished marks to publication.

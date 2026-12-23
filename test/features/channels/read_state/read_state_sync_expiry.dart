@@ -673,6 +673,43 @@ extension on _SyncFixture {
             createdAt: clock - 10,
           );
 
+      for (final enabled in [false, true]) {
+        test(
+          'tap retries a held reading clear with relay activity: $enabled',
+          () async {
+            final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+            BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
+            addTearDown(
+              () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+            );
+            final phone = await device('phone');
+            phone.markContextRead(channel, clock - 100);
+            expect(phone.markChannelUnread(channel), isTrue);
+            await phone.flush();
+
+            final other = '${channel}b';
+            relay.retained['${readStateUnreadDTagPrefix}peer'] = heldPeer(
+              other,
+            );
+            await reconnect(phone);
+            expect(phone.clearChannelOverride(channel, reading: true), isFalse);
+            final before = relay.fetches;
+            await phone.retrySync();
+            expect(relay.fetches, enabled ? before + 1 : before);
+            expect(phone.syncFailed, isTrue);
+            expect(phone.activeChannelOverrides, {channel});
+
+            clock += 700;
+            await phone.retrySync();
+            expect(phone.syncFailed, isFalse);
+            expect(phone.activeChannelOverrides, {other});
+            await phone.flush();
+            final desktop = await device('desktop');
+            expect(desktop.activeChannelOverrides, {other});
+          },
+        );
+      }
+
       bool ownRecordPublished() => relay.retained.values.any(
         (event) =>
             hasValidUnreadStateTags(event) &&
