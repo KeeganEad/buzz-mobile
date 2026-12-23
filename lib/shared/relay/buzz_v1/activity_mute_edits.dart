@@ -251,7 +251,8 @@ class ActivityMuteEdits extends ChangeNotifier {
 
   List<ReadIntent>? _submitted;
   Future<List<ReadIntent>> savedBatch() async {
-    if (!await flush()) return const [];
+    // An empty batch means nothing is ready, never a failed save.
+    if (!await flush()) throw StateError('Activity queue could not be saved');
     final batch = <ReadIntent>[];
     final channels = <String>{};
     final exclusive = <String>{};

@@ -458,7 +458,8 @@ class ActivityCarryover {
       if (!_ready) return _Stop.waiting;
       final batch = await edits.savedBatch();
       if (batch.isEmpty) {
-        if (edits.hasWork) return _Stop.unknown;
+        // A pending first row waits for discovery to wake the writer.
+        if (edits.hasWork) return _Stop.waiting;
         break;
       }
       if (!_ready) return _Stop.waiting;

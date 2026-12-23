@@ -1309,8 +1309,8 @@ void main() {
       () async {
         final writer = reopen();
         writer.record('general', false);
-        final sent = await writer.savedBatch();
-        await writer.checkpointBatch(sent, [IntentOutcome.unknown]);
+        final initialBatch = await writer.savedBatch();
+        await writer.checkpointBatch(initialBatch, [IntentOutcome.unknown]);
         writer.record('general', true, pending: true);
         writer.recordMarks([ReadIntent.markRead('general', 'later')]);
         expect(await writer.flush(), isTrue);
@@ -1340,6 +1340,20 @@ void main() {
           await restored.checkpointBatch(mute, [IntentOutcome.applied]);
         }
         expect((await restored.savedBatch()).single.messageId, 'later');
+
+        flags.flags = const ActivityFlags(mutesMoved: true, carried: true);
+        final run = start(_Source(), writer: restored);
+        final mark = ReadIntent.markUnread('general');
+        restored.recordMarks([mark], pending: true);
+        await trigger(run);
+        expect(sent(), [ReadIntent.markRead('general', 'later').toWire()]);
+        restored.resolveDiscovery(supported);
+        await run.carryover.run();
+        expect(sent(), [
+          ReadIntent.markRead('general', 'later').toWire(),
+          if (supported) mark.toWire(),
+        ]);
+        expect(restored.hasWork, isFalse);
       },
     );
   }
