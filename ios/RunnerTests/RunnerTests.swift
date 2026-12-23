@@ -1941,6 +1941,39 @@ class RunnerTests: XCTestCase {
     XCTAssertFalse(healthyPlayer.isPlaying, "The terminal failure should end the tick.")
   }
 
+  func testHuddleAudioFailureSurvivesTeardownBeforeNotification() throws {
+    var state = HuddleAudioRunState.running
+    let firstFailure = try XCTUnwrap(
+      state.recordFailure(
+        code: "audio_route_failed",
+        error: HuddleNativeMediaError.unsupported("The microphone format is unavailable.")
+      )
+    )
+
+    state.stop()
+    // A request can check the engine here, before reportFailure sends its callback.
+    XCTAssertThrowsError(try state.requireRunning()) { error in
+      let reply = error as? HuddleAudioFailure
+      XCTAssertEqual(reply?.code, "audio_route_failed")
+      XCTAssertEqual(reply?.message, "The microphone format is unavailable.")
+      XCTAssertEqual(reply?.code, firstFailure.code)
+      XCTAssertEqual(reply?.message, firstFailure.message)
+    }
+    XCTAssertNil(
+      state.recordFailure(
+        code: "playback_failed",
+        error: HuddleNativeMediaError.invalidState("Huddle audio is not running.")
+      )
+    )
+
+    state = .running
+    XCTAssertNoThrow(try state.requireRunning())
+    state.stop()
+    XCTAssertThrowsError(try state.requireRunning()) { error in
+      XCTAssertEqual(error.localizedDescription, "Huddle audio is not running.")
+    }
+  }
+
   func testHuddleAudioLevelsReportDbovWithoutPersistingAudio() {
     let silence = Array(repeating: Float.zero, count: HuddleAudioFormats.frameSamples)
     let halfScale = Array(repeating: Float(0.5), count: HuddleAudioFormats.frameSamples)

@@ -90,6 +90,46 @@ enum HuddleNativeMediaError: LocalizedError {
   }
 }
 
+struct HuddleAudioFailure: LocalizedError {
+  let code: String
+  let message: String
+
+  var errorDescription: String? { message }
+}
+
+enum HuddleAudioRunState {
+  case stopped
+  case running
+  case failed(HuddleAudioFailure)
+
+  var isRunning: Bool {
+    if case .running = self { return true }
+    return false
+  }
+
+  func requireRunning() throws {
+    switch self {
+    case .running:
+      return
+    case .failed(let failure):
+      throw failure
+    case .stopped:
+      throw HuddleNativeMediaError.invalidState("Huddle audio is not running.")
+    }
+  }
+
+  mutating func recordFailure(code: String, error: Error) -> HuddleAudioFailure? {
+    guard isRunning else { return nil }
+    let failure = HuddleAudioFailure(code: code, message: error.localizedDescription)
+    self = .failed(failure)
+    return failure
+  }
+
+  mutating func stop() {
+    if isRunning { self = .stopped }
+  }
+}
+
 enum HuddleAudioFormats {
   static let sampleRate = 48_000.0
   static let channels: AVAudioChannelCount = 1
@@ -425,10 +465,10 @@ final class HuddleAudioEngine {
   private let pcmFormat: AVAudioFormat
   private let encoder: HuddleOpusEncoder
 
-  private var running = false
+  // Only processingQueue changes runState. Other threads read it under stateLock.
+  private var runState = HuddleAudioRunState.stopped
   private var muted = false
   private var interrupted = false
-  private var failureReported = false
   private var pendingCaptureBuffers = 0
   private var pendingRemotePackets = 0
   private var captureConverter: AVAudioConverter?
@@ -502,22 +542,18 @@ final class HuddleAudioEngine {
   func setMuted(_ value: Bool) throws {
     stateLock.lock()
     defer { stateLock.unlock() }
-    guard running else {
-      throw HuddleNativeMediaError.invalidState(
-        "Huddle audio is not running."
-      )
-    }
+    try runState.requireRunning()
     muted = value
   }
 
   func setInterrupted(_ value: Bool) {
     stateLock.lock()
-    let shouldUpdate = running
+    let shouldUpdate = runState.isRunning
     interrupted = value
     stateLock.unlock()
     guard shouldUpdate else { return }
     processingQueue.async { [weak self] in
-      guard let self else { return }
+      guard let self, runState.isRunning else { return }
       if value {
         for playback in peerPlaybacks.values {
           playback.pause()
@@ -535,22 +571,17 @@ final class HuddleAudioEngine {
   }
 
   func enqueueRemote(_ packet: HuddleRemoteOpusPacket) throws {
-    stateLock.lock()
-    guard running else {
-      stateLock.unlock()
-      throw HuddleNativeMediaError.invalidState(
-        "Huddle audio is not running."
-      )
+    let accepted = try stateLock.withLock {
+      try runState.requireRunning()
+      guard pendingRemotePackets < 50 else { return false }
+      pendingRemotePackets += 1
+      return true
     }
-    guard pendingRemotePackets < 50 else {
-      stateLock.unlock()
-      return
-    }
-    pendingRemotePackets += 1
-    stateLock.unlock()
+    guard accepted else { return }
     processingQueue.async { [weak self] in
       guard let self else { return }
       defer { completeRemotePacket() }
+      guard runState.isRunning else { return }
       do {
         let selection = activeTalkers.activate(
           peerIndex: packet.peerIndex,
@@ -606,12 +637,11 @@ final class HuddleAudioEngine {
 
   private func startOnQueue() throws {
     stateLock.lock()
-    let wasRunning = running
+    let wasRunning = runState.isRunning
     if !wasRunning {
-      running = true
+      runState = .running
       muted = false
       interrupted = false
-      failureReported = false
     }
     stateLock.unlock()
     guard !wasRunning else {
@@ -661,7 +691,7 @@ final class HuddleAudioEngine {
 
   private func stopOnQueue() {
     stateLock.lock()
-    running = false
+    runState.stop()
     muted = false
     interrupted = false
     pendingCaptureBuffers = 0
@@ -696,7 +726,7 @@ final class HuddleAudioEngine {
 
   private func acceptCapturedBuffer(_ buffer: AVAudioPCMBuffer) {
     stateLock.lock()
-    guard running, pendingCaptureBuffers < 8 else {
+    guard runState.isRunning, pendingCaptureBuffers < 8 else {
       stateLock.unlock()
       return
     }
@@ -726,7 +756,7 @@ final class HuddleAudioEngine {
 
   private func processCapturedBuffer(_ input: AVAudioPCMBuffer) throws {
     stateLock.lock()
-    let isRunning = running
+    let isRunning = runState.isRunning
     stateLock.unlock()
     guard isRunning else { return }
 
@@ -816,7 +846,7 @@ final class HuddleAudioEngine {
 
   private func processCaptureFrame(_ frame: [Float]) throws {
     stateLock.lock()
-    let shouldSend = running && !muted && !interrupted
+    let shouldSend = runState.isRunning && !muted && !interrupted
     stateLock.unlock()
     guard shouldSend else { return }
 
@@ -863,7 +893,7 @@ final class HuddleAudioEngine {
 
   private func drainPlaybackTick() {
     stateLock.lock()
-    let shouldPlay = running && !interrupted
+    let shouldPlay = runState.isRunning && !interrupted
     stateLock.unlock()
     guard shouldPlay else { return }
     do {
@@ -881,7 +911,7 @@ final class HuddleAudioEngine {
 
   private func restartAfterConfigurationChange() {
     stateLock.lock()
-    let shouldRestart = running && !interrupted
+    let shouldRestart = runState.isRunning && !interrupted
     stateLock.unlock()
     guard shouldRestart else { return }
     do {
@@ -923,21 +953,16 @@ final class HuddleAudioEngine {
   }
 
   private func reportFailure(code: String, error: Error) {
-    stateLock.lock()
-    guard running, !failureReported else {
-      stateLock.unlock()
-      return
+    // Requests racing teardown must see this failure before the callback arrives.
+    let failure = stateLock.withLock {
+      runState.recordFailure(code: code, error: error)
     }
-    let message =
-      (error as? LocalizedError)?.errorDescription
-      ?? error.localizedDescription
-    failureReported = true
-    stateLock.unlock()
+    guard let failure else { return }
     // Fail closed on the native queue. Flutter will perform the durable session
     // teardown too, but microphone and playout lifetime must not depend on a
     // platform-channel callback making a successful round trip.
     stopOnQueue()
-    onFailure(code, message)
+    onFailure(failure.code, failure.message)
   }
 
   private func matchesTargetPCM(_ format: AVAudioFormat) -> Bool {

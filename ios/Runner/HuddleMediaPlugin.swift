@@ -292,13 +292,7 @@ final class HuddleMediaPlugin {
       try audioEngine.setMuted(muted)
       result(nil)
     } catch {
-      result(
-        FlutterError(
-          code: "invalid_state",
-          message: error.localizedDescription,
-          details: nil
-        )
-      )
+      result(mediaError(error, fallbackCode: "invalid_state"))
     }
   }
 
@@ -388,14 +382,16 @@ final class HuddleMediaPlugin {
       )
       result(nil)
     } catch {
-      result(
-        FlutterError(
-          code: "playback_failed",
-          message: error.localizedDescription,
-          details: nil
-        )
-      )
+      result(mediaError(error, fallbackCode: "playback_failed"))
     }
+  }
+
+  private func mediaError(_ error: Error, fallbackCode: String) -> FlutterError {
+    FlutterError(
+      code: (error as? HuddleAudioFailure)?.code ?? fallbackCode,
+      message: error.localizedDescription,
+      details: nil
+    )
   }
 
   private func removeRemotePeer(

@@ -654,13 +654,16 @@ final class MethodChannelHuddleMedia implements HuddleMedia {
         }
       case 'nativeError':
         final arguments = call.arguments;
+        final code = arguments is Map ? arguments['code'] : null;
         final message = arguments is Map ? arguments['message'] : null;
         _fail(
-          HuddleMediaError(
-            code: HuddleMediaErrorCode.platformFailure,
-            message: message is String && message.isNotEmpty
-                ? message
-                : 'Native Huddle audio failed.',
+          _platformFailure(
+            PlatformException(
+              code: code is String ? code : 'native_error',
+              message: message is String && message.isNotEmpty
+                  ? message
+                  : 'Native Huddle audio failed.',
+            ),
           ),
         );
       case 'interruptionChanged':
