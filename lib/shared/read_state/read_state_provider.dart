@@ -276,6 +276,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
     var removed = _forcedUnreadContexts.remove(contextId) != null;
     if (clearForcedMessages) {
@@ -290,6 +291,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       unixTimestamp,
       explicit: explicit,
       fromReadingDwell: fromReadingDwell,
+      fromOpen: fromOpen,
     );
     if (removed) _refreshForcedState();
     if (explicit) clearCovered(scope: contextId);
@@ -397,14 +399,18 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// seen.
   /// A synced clear refused for an incomplete view is retried after the next
   /// usable sync, if the mark is unchanged.
-  /// Returns false when a synced clear failed; [ReadStateState.syncError]
-  /// then says why.
-  bool clearForcedUnread(String contextId) {
+  /// Returns false when a synced clear failed. A pending retry keeps
+  /// [ReadStateState.syncFailed] set even without a transport error.
+  bool clearForcedUnread(String contextId, {bool automatic = false}) {
     if (_forcedUnreadContexts.remove(contextId) != null) {
       _refreshForcedState();
       return true;
     }
-    return _currentManager?.clearChannelOverride(contextId, reading: true) ??
+    return _currentManager?.clearChannelOverride(
+          contextId,
+          reading: true,
+          automatic: automatic,
+        ) ??
         true;
   }
 

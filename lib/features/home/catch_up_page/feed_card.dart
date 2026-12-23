@@ -5,6 +5,7 @@ class _FeedCard extends HookConsumerWidget {
     required super.key,
     required this.item,
     this.openOnStack = false,
+    this.expandedMessages,
     this.onSwipedRead,
     this.onOpened,
     required this.strokeColor,
@@ -16,6 +17,7 @@ class _FeedCard extends HookConsumerWidget {
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
   final bool openOnStack;
+  final Map<String, String>? expandedMessages;
 
   /// A swipe marked this card read; the height is the slot it may vacate.
   final ValueChanged<double>? onSwipedRead;
@@ -286,6 +288,15 @@ class _FeedCard extends HookConsumerWidget {
         item.section == 'Thread replies' ||
         (item.section == 'Mentions' && !standaloneMention) ||
         (item.section == 'DMs' && item.threadId != null);
+    // Remember only the visible messages and, for threads, the opener.
+    final expansion = useMemoized(
+      () => expandedMessages ?? <String, String>{},
+      [expandedMessages, item.channel.id, item.id, community.baseUrl, viewer],
+    );
+    final anchor = threadCard ? item.replyRootId : item.messageId;
+    expansion.removeWhere(
+      (id, _) => id != anchor && !messages.any((message) => message.id == id),
+    );
     Widget reactionBubble(
       String channelId,
       NostrEvent event,
@@ -424,11 +435,7 @@ class _FeedCard extends HookConsumerWidget {
         },
       ),
     );
-    Widget senderAvatar(
-      String author, {
-      double size = 64,
-      bool alignWithHeading = false,
-    }) {
+    Widget senderAvatar(String author, {double size = 64}) {
       return ExcludeSemantics(
         child: Consumer(
           builder: (context, ref, _) {
@@ -467,20 +474,13 @@ class _FeedCard extends HookConsumerWidget {
                   preferPosterThumbnail: false,
                 );
               }
-              final portrait = SizedBox.square(
+              return SizedBox.square(
                 dimension: size,
                 child: Padding(
                   padding: const EdgeInsets.all(inset),
                   child: artwork,
                 ),
               );
-              // The portrait canvas includes transparent space around the character.
-              return alignWithHeading
-                  ? Transform.translate(
-                      offset: const Offset(-Grid.xxs, 0),
-                      child: portrait,
-                    )
-                  : portrait;
             }
             return AvatarImage(
               imageUrl: profile?.avatarUrl,
@@ -523,7 +523,7 @@ class _FeedCard extends HookConsumerWidget {
               shortPubkey(item.author)
         : null;
     final groupAvatar = directMessage && peers.length > 1;
-    final shownPeers = groupAvatar ? peers.take(4).toList() : const <String>[];
+    final shownPeers = groupAvatar ? peers.take(5).toList() : const <String>[];
     ref.read(userCacheProvider.notifier).requestLinked({
       item.author,
       ...shownPeers,
@@ -536,16 +536,15 @@ class _FeedCard extends HookConsumerWidget {
       // Fill the swipe area even when a short preview has no footer.
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(
-          horizontal: Grid.sm,
-          vertical: Grid.md,
-        ),
+        padding: const EdgeInsets.all(Grid.sm),
         child: _ChannelRecap(
           messages: messages,
+          expansion: expansion,
           showSenderAvatars: groupAvatar,
           exchange: threadCard && item.channelMessages.isNotEmpty
               ? _UnreadThreadExchange(
                   replies: messages,
+                  expansion: expansion,
                   cachedPreview: openOnStack,
                   item: item,
                   avatar: senderAvatar,
@@ -567,47 +566,31 @@ class _FeedCard extends HookConsumerWidget {
               ? null
               : groupAvatar
               ? _PreviewAuthors(
+                  cardColor: cardColor,
                   authors: shownPeers,
-                  size: 64,
+                  size: _cardMessageAvatarSize(context),
                   avatar: senderAvatar,
                 )
-              : senderAvatar(item.author, alignWithHeading: true),
-          senderTitle: directMessage
-              ? item.source
-              : mentionAuthor != null
-              ? openOnStack
-                    ? '$mentionAuthor mentioned you'
-                    : '$mentionAuthor mentioned you in'
-              : null,
+              : senderAvatar(item.author),
+          mentionAuthor: mentionAuthor,
           source: switch ((threadCard, openOnStack)) {
             (true, true) => 'Thread reply',
             (true, false) => 'Thread in ${item.source}',
-            _ => openOnStack || directMessage ? null : item.source,
+            _ => openOnStack && !directMessage ? null : item.source,
           },
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: showReplyFooter || (hasMore && !threadCard)
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (hasMore && !threadCard)
-                      TextButton(
-                        onPressed: () =>
-                            openMessage(item, selectedId: allMessages.first.id),
-                        child: const Text('View full conversation'),
-                      ),
-                    if (showReplyFooter)
-                      _ReplyFooter(
-                        onReact: reactTo(
-                          item.channel.id,
-                          _originalMessage(
-                            messages.lastOrNull ?? _recapEvent(item),
-                          ),
-                        ),
-                        onReply: replyToCard,
-                      ),
-                  ],
+          openEarlier: hasMore && !threadCard
+              ? () => openMessage(item, selectedId: allMessages.first.id)
+              : null,
+          footer: showReplyFooter
+              ? _ReplyFooter(
+                  onReact: reactTo(
+                    item.channel.id,
+                    _originalMessage(messages.lastOrNull ?? _recapEvent(item)),
+                  ),
+                  onReply: replyToCard,
                 )
               : null,
         ),

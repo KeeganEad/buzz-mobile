@@ -623,6 +623,8 @@ final class HuddleAudioEngine {
     do {
       let input = audioEngine.inputNode
       try input.setVoiceProcessingEnabled(true)
+      // Wire the mixer before starting so it uses the voice-processing output format.
+      _ = audioEngine.mainMixerNode
       try startEngineIfNeeded()
       startPlaybackTimer()
       if diagnosticsEnabled {

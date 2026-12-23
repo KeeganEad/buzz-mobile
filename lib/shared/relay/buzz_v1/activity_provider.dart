@@ -40,6 +40,7 @@ import 'activity_thread_carry.dart';
 
 export 'activity_switch.dart';
 
+part 'activity_mute_target.dart';
 part 'activity_transfer.dart';
 
 /// What a relay's NIP-11 document offers: `buzz_v1` version 2,
@@ -198,18 +199,6 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   bool get _accepting =>
       _binding?._absent == false && _binding?._store?.flagsKnown != false;
 
-  void recordMute(String key, String channelId, bool muted) {
-    if (!_accepting) return;
-    final edits = ref.read(activityMuteEditsProvider(key));
-    if (!identical(edits, _edits)) return;
-    // Discovery can still be in flight before the store loads its flags.
-    if (_binding!._store == null &&
-        ref.read(buzzV1ActivityFlagsProvider)(key).load() == null) {
-      return;
-    }
-    edits.record(channelId, muted, pending: _binding!._checkingSupport);
-  }
-
   void recordMarks(List<ReadIntent> marks) {
     if (_accepting) _edits?.recordMarks(marks);
   }
@@ -231,31 +220,19 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     _binding = null;
     _edits = null;
     if (!BuzzV1ActivitySwitch.enabled) return null;
+    // Close the old binding immediately, even when Home stops listening.
     if (ref.watch(ageSignalProvider) == AgeSignalState.restricted) return null;
     final config = ref.watch(relayConfigProvider);
-    final nsec = config.nsec;
-    final pubkey = pubkeyFromNsec(nsec);
-    if (nsec == null || nsec.isEmpty || pubkey == null) return null;
-    final base = Uri.tryParse(config.baseUrl);
-    final web =
-        base != null && (base.isScheme('https') || base.isScheme('http'));
-    if (!web || base.host.isEmpty) return null;
-    // Active ID resolution can still expose the old config after leave.
-    bool member(AsyncValue<List<Community>> list) =>
-        list.value?.any(
-          (c) =>
-              !c.accountSyncRemoved &&
-              config.isSameCommunity(
-                RelayConfig(baseUrl: c.relayUrl, nsec: c.nsec),
-              ),
-        ) ==
-        true;
-    if (!ref.watch(communityListProvider.select(member))) return null;
-    bool retained() => ref.mounted && member(ref.read(communityListProvider));
-    final origin = Uri.parse(base.origin);
-
-    final key = activityStorageKey(pubkey, config.baseUrl);
-    final edits = ref.read(activityMuteEditsProvider(key));
+    final target = ref.watch(activityMuteTargetProvider);
+    if (target == null) return null;
+    if (!ref.watch(communityListProvider.select(target._member))) return null;
+    final nsec = config.nsec!;
+    final pubkey = target._pubkey;
+    final origin = target._origin;
+    final key = target._key;
+    final edits = target._edits;
+    bool retained() =>
+        ref.mounted && target._member(ref.read(communityListProvider));
     _edits = edits;
     final random = ref.read(buzzV1RandomProvider);
     final carrySource = ref.read(buzzV1CarrySourceProvider);
@@ -443,6 +420,10 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       if (binding._hidden) _refusedLists.add(key);
     });
     _binding = binding;
+    target._binding = binding;
+    ref.onDispose(() {
+      if (identical(target._binding, binding)) target._binding = null;
+    });
     if (carrySource is _DeviceCarrySource) {
       final history = carrySource._history;
       history.onRecovered = binding.evidenceChanged;

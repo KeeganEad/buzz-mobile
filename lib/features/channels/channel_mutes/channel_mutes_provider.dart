@@ -2,7 +2,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../shared/relay/relay.dart';
 import '../../../shared/relay/buzz_v1/activity_provider.dart'
-    show buzzV1ActivityProvider;
+    show activityMuteTargetProvider;
 import '../../../shared/relay/buzz_v1/activity_storage.dart'
     show activityStorageKey;
 import '../../../shared/relay/buzz_v1/activity_switch.dart';
@@ -124,9 +124,7 @@ class ChannelMutesNotifier extends Notifier<ChannelMutesState> {
     final scope = _confirmationScope;
     if (BuzzV1ActivitySwitch.enabled && scope != null) {
       final key = activityStorageKey(scope.$1, scope.$2);
-      ref
-          .read(buzzV1ActivityProvider.notifier)
-          .recordMute(key, channelId, muted);
+      ref.read(activityMuteTargetProvider)?.recordMute(key, channelId, muted);
     }
     if (muted) {
       manager.muteChannel(channelId);

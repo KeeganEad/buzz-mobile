@@ -6,7 +6,7 @@ import '../../../features/activity/activity_provider.dart';
 import '../../../features/activity/inbox_item.dart';
 import '../../../features/activity/inbox_local_state_provider.dart';
 import '../../../features/activity/inbox_read_state.dart';
-import '../../../features/channels/unread_badge/observed_unread_event.dart';
+import '../../read_state/observed_unread_event.dart';
 import '../../activity/feed_item.dart';
 import '../../read_state/read_state_format.dart';
 import '../../read_state/read_state_provider.dart';

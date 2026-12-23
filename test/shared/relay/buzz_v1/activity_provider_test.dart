@@ -98,6 +98,7 @@ void main() {
   late TestSettled settled;
   late _Members members;
   final other = nostr.Keys.generate();
+  late void Function() stopWatching;
   ProviderContainer start({
     Future<Directory?> Function()? lookup,
     bool enabled = true,
@@ -185,8 +186,8 @@ void main() {
     // Held as the app root holds them.
     container
       ..listen(appLifecycleProvider, (_, _) {})
-      ..listen(relaySessionProvider, (_, _) {})
-      ..listen(buzzV1ActivityProvider, (_, _) {});
+      ..listen(relaySessionProvider, (_, _) {});
+    stopWatching = container.listen(buzzV1ActivityProvider, (_, _) {}).close;
     container.read(_settledProvider);
     return container;
   }
@@ -216,7 +217,12 @@ void main() {
           'https://relay.example.org',
         );
         final writer = container.read(activityMuteEditsProvider(key));
-        final action = ReadIntent.markThrough('general', 'a' * 64);
+        // A thread read survives a carry on its parent channel.
+        final action = ReadIntent.markThrough(
+          'general',
+          'a' * 64,
+          rootId: 'c' * 64,
+        );
         container.read(buzzV1ActivityProvider.notifier).recordMarks([action]);
         clock.flushMicrotasks();
         expect(relay.intents, isEmpty);
@@ -418,8 +424,7 @@ void main() {
         'type': 'carry_unread',
         'target': {'channel_id': 'general'},
       },
-      read.toWire(),
-    ]);
+    ], reason: 'The earlier read must not clear the newly carried unread');
 
     final before = relay.requests.length;
     session.set(SessionStatus.reconnecting);
@@ -1815,6 +1820,47 @@ void main() {
     );
     expect(queries(), ['limit=500']);
   });
+
+  for (final watched in [true, false]) {
+    for (final restrict in [true, false]) {
+      test(
+        'old Activity closes immediately on ${restrict ? "restriction" : "switch"} (watched: $watched)',
+        () {
+          fakeAsync((clock) {
+            signalListed = true;
+            final container = start();
+            clock.flushMicrotasks();
+            final allowed = lastCanSend!;
+            expect(allowed(), isTrue);
+            expect(session.follows.single.filter.toJson()['#p'], [
+              _keys.public,
+            ]);
+            final before = relay.requests.length;
+            if (!watched) stopWatching();
+            if (restrict) {
+              unawaited(container.read(ageSignalProvider.notifier).request());
+              clock.flushMicrotasks();
+            } else {
+              config.switchTo('https://other.example.org', nsec: other.nsec);
+            }
+            expect(allowed(), isFalse);
+            session.owner = Object();
+            reconnect();
+            clock.elapse(const Duration(minutes: 1));
+            for (final sub in session.follows.skip(1)) {
+              expect(sub.filter.toJson()['#p'], [other.public]);
+            }
+            for (final request in relay.requests.skip(before)) {
+              final token = request.headers['authorization']!.split(' ').last;
+              final event =
+                  jsonDecode(utf8.decode(base64.decode(token))) as Map;
+              expect(event['pubkey'], other.public);
+            }
+          });
+        },
+      );
+    }
+  }
 
   test('another relay gets its own discovery and saved list', () async {
     final container = start();

@@ -69,7 +69,6 @@ import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
 import '../channels/open_conversation.dart';
-import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
 import 'rolling_count.dart';
@@ -84,6 +83,7 @@ import '../activity/inbox_local_state_provider.dart';
 
 part 'catch_up_page/held_position.dart';
 part 'catch_up_page/cards.dart';
+part 'catch_up_page/dm_heading.dart';
 part 'catch_up_page/feed_card.dart';
 part 'catch_up_page/channel_unreads.dart';
 part 'catch_up_page/unread_thread_exchange.dart';
@@ -401,6 +401,9 @@ class CatchUpPage extends HookConsumerWidget {
             ),
           );
     Widget buildCard(_FeedRow row) {
+      // The first card lives outside the list. Keep expansion with the cached
+      // row when a live update moves it between the two parents.
+      final expandedMessages = <String, String>{};
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
         initial: null,
@@ -416,6 +419,7 @@ class CatchUpPage extends HookConsumerWidget {
         equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
         builder: (item) => _FeedCard(
           key: ValueKey(('card-body', row.id)),
+          expandedMessages: expandedMessages,
           item: item,
           strokeColor: theme.brightness == Brightness.dark
               ? colors.card
@@ -446,14 +450,13 @@ class CatchUpPage extends HookConsumerWidget {
         children: [
           if (gap.value case final space? when space.below == row.id)
             _ClosingSwipe(height: space.height, closing: closing),
-          // Preserve the preview and avatar while a departure starts or reverses.
-          if (reducedMotion)
-            card
-          else
-            UnreadExit(
-              animation: exit ?? kAlwaysDismissedAnimation,
-              child: card,
-            ),
+          // Keep focus and reactions mounted when motion settings change.
+          UnreadExit(
+            animation: reducedMotion
+                ? kAlwaysDismissedAnimation
+                : exit ?? kAlwaysDismissedAnimation,
+            child: card,
+          ),
         ],
       );
     }

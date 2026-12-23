@@ -8,6 +8,7 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../crypto/nip44.dart';
+import '../relay/buzz_v1/activity_switch.dart';
 import '../relay/relay.dart';
 import '../relay/read_state_snapshot.dart';
 import 'read_state_format.dart';
@@ -71,15 +72,8 @@ class ReadStateManager {
   // successful syncs until the clear lands or the override ends.
   final Set<String> _failedClears = {};
   // Refused reading clears and the register each reader saw: retried once
-  // after the next usable snapshot, never journaled (a restart keeps it live).
+  // after the next usable snapshot. Relay reads survive an offline restart.
   final Map<String, OverrideRegister> _refusedReadingClears = {};
-
-  Object? get _standingError {
-    _failedClears.retainAll(activeChannelOverrides);
-    return _failedClears.isEmpty
-        ? null
-        : StateError('Channel mark read cannot be synchronized');
-  }
 
   // Whether the newest snapshot read succeeded. A publish that skips its own
   // snapshot clears [syncError] only on this evidence.
@@ -261,6 +255,7 @@ class ReadStateManager {
     int unixTimestamp, {
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
     if (_disposed ||
         !_ownsJournal ||
@@ -270,7 +265,15 @@ class ReadStateManager {
     }
     final publishable = explicit || !contextId.startsWith(msgContextPrefix);
     // Decide the clear before the read passes the baseline; save both.
-    final cleared = _clearChannelOverride(contextId) == true;
+    final reading =
+        (fromOpen || fromReadingDwell) && BuzzV1ActivitySwitch.enabled;
+    final cleared =
+        _clearChannelOverride(
+          contextId,
+          reading: reading,
+          automatic: reading,
+        ) ==
+        true;
     final advanced = _advanceContext(
       contextId,
       unixTimestamp,
@@ -307,22 +310,6 @@ class ReadStateManager {
   /// The merged stored frontier synced overrides use, 0 if absent: the
   /// retention floor decides message reads only, never override liveness.
   int _frontierOf(String contextId) => _effectiveState[contextId] ?? 0;
-
-  Map<String, int> _publishableLocalContexts() {
-    final horizon = _now() - readStateHorizonSeconds;
-    return {
-      for (final entry in _localContexts.entries)
-        if (entry.value >= horizon) entry.key: entry.value,
-    };
-  }
-
-  /// The read-position slot plan. Override groups travel in the unread
-  /// record instead ([_planUnread]).
-  List<Map<String, int>> _planSlots() => packReadStateContexts(
-    _publishableLocalContexts(),
-    clientId: _clientId,
-    previous: _placement,
-  );
 
   void seedContextRead(String contextId, int unixTimestamp) {
     seedContextsRead({contextId: unixTimestamp});

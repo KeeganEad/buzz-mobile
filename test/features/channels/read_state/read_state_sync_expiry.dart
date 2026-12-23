@@ -385,7 +385,222 @@ extension on _SyncFixture {
           expect(desktop.activeChannelOverrides, {channel});
         });
 
-        test('is dropped with its manager', () async {
+        test(
+          'a failed journal save retries on reconnect without another visit',
+          () async {
+            final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+            BuzzV1ActivitySwitch.debugEnabledOverride = true;
+            addTearDown(
+              () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+            );
+            final store = await recordJournalWrites();
+            final phone = await device('phone');
+            phone.markContextRead(channel, clock - 100);
+            marked = clock;
+            expect(phone.markChannelUnread(channel), isTrue);
+            await phone.flush();
+            relay.offline = true;
+            final offline = await device('phone');
+            store.fail = true;
+            clock += 10;
+            offline.clearChannelOverride(
+              channel,
+              reading: true,
+              automatic: true,
+            );
+            await pumpEventQueue();
+            expect(offline.failedClears, {channel});
+            expect(offline.syncError, isNotNull);
+            store.fail = false;
+            relay.offline = false;
+            await reconnect(offline);
+            await expectCleared(offline);
+          },
+        );
+
+        for (final open in [true, false]) {
+          for (final newer in [true, false]) {
+            test(
+              'offline resume keeps the pending notice for ${open ? "DM open" : "channel bottom"}, newer mark: $newer',
+              () async {
+                final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+                BuzzV1ActivitySwitch.debugEnabledOverride = true;
+                addTearDown(
+                  () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+                );
+                final phone = await device(
+                  'phone',
+                  isConnected: () => !relay.offline,
+                );
+                phone.markContextRead(channel, clock - 100);
+                expect(phone.markChannelUnread(channel), isTrue);
+                await phone.flush();
+                expect(phone.syncFailed, isFalse);
+                // No dirty slots and no frontier movement. The background
+                // flush can finish without attempting a network request.
+                relay.offline = true;
+                phone.liveInterrupted();
+                if (open) {
+                  phone.markContextRead(channel, clock - 100, fromOpen: true);
+                } else {
+                  phone.clearChannelOverride(
+                    channel,
+                    reading: true,
+                    automatic: true,
+                  );
+                }
+                void expectWaiting() {
+                  expect(phone.syncFailed, isTrue);
+                  expect(phone.failedClears, isEmpty);
+                  expect(phone.activeChannelOverrides, {channel});
+                }
+
+                expectWaiting();
+                await phone.flush(foldViewportReads: true);
+                expectWaiting();
+                phone.maintainOverrideClock();
+                await phone.retrySync(automatic: true);
+                expectWaiting();
+                relay.offline = false;
+                // Connectivity can return before the subscription is ready.
+                await phone.retrySync();
+                expectWaiting();
+                clock += 10;
+                if (newer) {
+                  final peer = await device('peer');
+                  expect(peer.markChannelUnread(channel), isTrue);
+                  await peer.flush();
+                }
+                await reconnect(phone);
+                expect(phone.syncFailed, isFalse);
+                expect(
+                  phone.activeChannelOverrides,
+                  newer ? {channel} : isEmpty,
+                );
+                await phone.flush();
+                expect(phone.syncFailed, isFalse);
+              },
+            );
+          }
+        }
+
+        test(
+          'automatic offline open and dwell keep a sync error without asking for a retry',
+          () async {
+            final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+            BuzzV1ActivitySwitch.debugEnabledOverride = true;
+            addTearDown(
+              () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+            );
+            final store = await recordJournalWrites();
+            final phone = await device('phone');
+            phone.markContextRead(channel, clock - 100);
+            expect(phone.markChannelUnread(channel), isTrue);
+            await phone.flush();
+            relay.offline = true;
+            final offline = await device('phone');
+            var writes = 0;
+            store.onJournal = (_) async {
+              writes++;
+            };
+            offline.markContextRead(channel, clock - 100, fromOpen: true);
+            expect(offline.failedClears, isEmpty);
+            await pumpEventQueue();
+            offline.clearChannelOverride(
+              channel,
+              reading: true,
+              automatic: true,
+            );
+            offline.markContextRead(
+              channel,
+              clock - 100,
+              fromReadingDwell: true,
+            );
+            await pumpEventQueue();
+            expect(writes, 1);
+            expect(offline.failedClears, isEmpty);
+            expect(offline.syncError, isNotNull);
+            expect(
+              offline.clearChannelOverride(channel, reading: true),
+              isFalse,
+            );
+            expect(offline.failedClears, {channel});
+          },
+        );
+
+        for (final (newer, failSave) in [
+          (false, false),
+          (true, false),
+          (false, true),
+        ]) {
+          test(
+            'relay reads retry offline clear across restart, newer mark: $newer, save failure: $failSave',
+            () async {
+              final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+              BuzzV1ActivitySwitch.debugEnabledOverride = true;
+              addTearDown(
+                () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+              );
+              final store = await recordJournalWrites();
+              final phone = await device('phone');
+              phone.markContextRead(channel, clock - 100);
+              marked = clock;
+              expect(phone.markChannelUnread(channel), isTrue);
+              await phone.flush();
+              relay.offline = true;
+              final offline = await device('phone');
+              store.fail = failSave;
+              clock += 10;
+              expect(
+                offline.clearChannelOverride(channel, reading: true),
+                isFalse,
+              );
+              expect(offline.activeChannelOverrides, {channel});
+              expect(offline.failedClears, {channel});
+              await pumpEventQueue();
+              if (failSave) {
+                expect(offline.failedClears, {channel});
+                expect(offline.syncError, isNotNull);
+                store.fail = false;
+                var writes = 0;
+                store.onJournal = (_) async {
+                  writes++;
+                };
+                for (var i = 0; i < 2; i++) {
+                  offline.markContextRead(
+                    channel,
+                    marked - 100,
+                    fromReadingDwell: true,
+                  );
+                  await pumpEventQueue();
+                }
+                expect(writes, 1);
+              }
+              offline.dispose(flushPending: false);
+              await reopenPrefs();
+              relay.offline = false;
+              if (newer) {
+                final peer = await device('peer');
+                clock += 10;
+                expect(peer.markChannelUnread(channel), isTrue);
+                await peer.flush();
+              }
+              final rebuilt = await device('phone');
+              if (newer) {
+                expect(rebuilt.activeChannelOverrides, {channel});
+              } else {
+                await expectCleared(rebuilt);
+              }
+            },
+          );
+        }
+
+        test('legacy retry is dropped with its manager', () async {
+          final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+          BuzzV1ActivitySwitch.debugEnabledOverride = false;
+          addTearDown(
+            () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+          );
           final phone = await refused();
           phone.dispose(flushPending: false);
           await reconnect(phone);

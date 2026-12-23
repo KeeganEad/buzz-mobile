@@ -41,6 +41,7 @@ void main() {
     final root = Directory.systemTemp.createTempSync('signal-');
     addTearDown(() => root.deleteSync(recursive: true));
     var posts = 0;
+    var useRelayWrites = false;
     late Completer<http.Response> response;
     final relayKeys = nostr.Keys.generate();
     late final FakeBuzzV1Relay activity;
@@ -70,6 +71,13 @@ void main() {
           }) => MockClient((request) async {
             if (request.url.path.endsWith('/me/read-state') &&
                 request.method == 'POST') {
+              if (useRelayWrites) {
+                return activity.client.post(
+                  request.url,
+                  headers: request.headers,
+                  body: request.bodyBytes,
+                );
+              }
               posts++;
               return response.future;
             }
@@ -318,6 +326,20 @@ void main() {
         expect(preview(), 80);
       }
     }
+    // Discovery and the membership listener are live before either tap.
+    useRelayWrites = true;
+    app.teammatePosts(_general, 'Welcome');
+    await app.openTab('Messages');
+    await app.tapText('general');
+    await app.tapText('general');
+    await app.tapText('Mute');
+    app.expectSees(['Unmute']);
+    await app.tapText('Unmute');
+    app.expectSees(['Mute']);
+    expect(activity.intents.where((i) => (i as Map)['type'] == 'set_state'), [
+      const ReadIntent.setState(_general, muted: true).toWire(),
+      const ReadIntent.setState(_general, muted: false).toWire(),
+    ]);
     await app.quit();
   });
 }

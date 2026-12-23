@@ -864,7 +864,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final readLabel = isUnread ? 'Mark read' : 'Mark unread';
     void markUnread() {
       if (isUnread) {
-        _markChannelReadNow(ref, resolvedChannel.id);
+        markChannelReadNow(ref, resolvedChannel.id);
         Navigator.of(context).pop();
         return;
       }

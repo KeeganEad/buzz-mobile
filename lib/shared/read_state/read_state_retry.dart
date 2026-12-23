@@ -54,7 +54,17 @@ extension ReadStateRetry on ReadStateManager {
     if (bad) onSnapshotChanged?.call();
   }
 
-  bool get syncFailed => syncError != null || _unreadable;
+  bool get syncFailed {
+    if (syncError != null || _unreadable) return true;
+    // An idle publish can clear a transport error without ever fetching a
+    // snapshot. The pending clear itself keeps the list notice visible.
+    if (!BuzzV1ActivitySwitch.enabled) return false;
+    return _refusedReadingClears.entries.any(
+      (entry) =>
+          _overrides[entry.key] == entry.value &&
+          _isLive(entry.key, entry.value),
+    );
+  }
 
   void _awaitLiveReady() {
     final wasCurrent = snapshotRead;
