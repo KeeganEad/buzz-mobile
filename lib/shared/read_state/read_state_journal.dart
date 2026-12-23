@@ -61,9 +61,14 @@ extension ReadStateJournal on ReadStateManager {
           }),
         );
         if (BuzzV1ActivitySwitch.enabled) {
+          // Keep the original four-value rows readable by older builds.
+          final stamps = journal['readingClearStamps'] as Map?;
           for (final row in (journal['readingClears'] as List?) ?? const []) {
             final [String id, int s, int c, int b] = row as List;
-            _refusedReadingClears[id] = (s: s, c: c, b: b);
+            _refusedReadingClears[id] = (
+              seen: (s: s, c: c, b: b),
+              stamp: stamps?[id] as int?,
+            );
           }
         }
         for (final held
@@ -268,12 +273,18 @@ extension ReadStateJournal on ReadStateManager {
         'unreadSlot': _unreadSlot,
         'unreadPublished': _unreadPublished,
         'expiryWatermark': watermark,
-        if (BuzzV1ActivitySwitch.enabled && _refusedReadingClears.isNotEmpty)
+        if (BuzzV1ActivitySwitch.enabled &&
+            _refusedReadingClears.isNotEmpty) ...{
           'readingClears': [
-            for (final MapEntry(key: id, value: r)
+            for (final MapEntry(key: id, value: (seen: r, stamp: _))
                 in _refusedReadingClears.entries)
               [id, r.s, r.c, r.b],
           ],
+          'readingClearStamps': {
+            for (final MapEntry(:key, :value) in _refusedReadingClears.entries)
+              key: ?value.stamp,
+          },
+        },
         'deferredOverrides': [
           for (final (:channelId, register: r, :local) in _deferredOverrides)
             [channelId, r.s, r.c, r.b, if (local) 1 else 0],

@@ -1,5 +1,9 @@
 part of 'read_state_manager.dart';
 
+// Older journals, refused allocations and sync-off reads have no stamp.
+// Those clears retain their existing retry-time allocation.
+typedef _ReadingClear = ({OverrideRegister seen, int? stamp});
+
 /// Synced whole-channel override actions and the version-2 unread record
 /// that carries them (NIP-RS, Expiring unread state).
 extension ReadStateOverrides on ReadStateManager {
@@ -96,7 +100,7 @@ extension ReadStateOverrides on ReadStateManager {
     return true;
   }
 
-  /// Ends a live channel override with a fresh clear stamp, even when no
+  /// Ends a live channel override with its original action stamp, even when no
   /// frontier moved. Returns null when no live override needs a clear, and
   /// false, reporting [syncFailed], when no stamp can be allocated or the
   /// record cannot carry the clear.
@@ -104,6 +108,7 @@ extension ReadStateOverrides on ReadStateManager {
     String channelId, {
     bool reading = false,
     bool automatic = false,
+    int? retryStamp,
   }) {
     // Resolve held-back groups first: one may be this channel's.
     final complete = _hasFullState;
@@ -111,19 +116,26 @@ extension ReadStateOverrides on ReadStateManager {
     if (register == null || !_isLive(channelId, register)) return null;
     if (reading && !complete) {
       final previous = _refusedReadingClears[channelId];
-      _refusedReadingClears[channelId] = register;
-      if (BuzzV1ActivitySwitch.enabled &&
-          _remoteEnabled &&
-          !_remoteUnsupported &&
-          _ownsJournal) {
+      // A repeated dwell on the same mark must not advance the clear.
+      // A later peer mark may still be in flight at the next snapshot.
+      final synced = BuzzV1ActivitySwitch.enabled;
+      int? stamp;
+      if (synced) {
+        stamp = previous != null && previous.seen == register
+            ? previous.stamp
+            : _allocateStamp(register);
+      }
+      final pending = (seen: register, stamp: stamp);
+      _refusedReadingClears[channelId] = pending;
+      if (synced && _remoteEnabled && !_remoteUnsupported && _ownsJournal) {
         // The override stays visible until a complete snapshot confirms it.
         // Keep the register in memory even if the full save fails.
-        if (previous != register || _foldScheduled) {
+        if (previous != pending || _foldScheduled) {
           unawaited(
             _persistLocalState().catchError((Object error) {
               if (_disposed ||
                   !_ownsJournal ||
-                  _refusedReadingClears[channelId] != register) {
+                  _refusedReadingClears[channelId] != pending) {
                 return;
               }
               _failedClears.add(channelId);
@@ -134,13 +146,13 @@ extension ReadStateOverrides on ReadStateManager {
         // Automatic reads need no user intervention. Keep sync status
         // visible until the snapshot settles. Explicit taps also need feedback.
         if (automatic) {
-          if (previous != register) _onChanged();
+          if (previous != pending) _onChanged();
           return false;
         }
       }
     }
     // An incomplete view refuses the clear, visibly.
-    final stamp = complete ? _allocateStamp(register) : null;
+    final stamp = complete ? retryStamp ?? _allocateStamp(register) : null;
     if (stamp != null) {
       _overrides[channelId] = (s: register.s, c: stamp, b: register.b);
       if (_primaryFits()) {
@@ -170,9 +182,12 @@ extension ReadStateOverrides on ReadStateManager {
     final refused = Map.of(_refusedReadingClears);
     _refusedReadingClears.clear();
     var cleared = false;
-    for (final MapEntry(key: channelId, value: seen) in refused.entries) {
+    for (final MapEntry(key: channelId, value: (:seen, :stamp))
+        in refused.entries) {
       if (_overrides[channelId] != seen) continue;
-      if (_clearChannelOverride(channelId) == true) cleared = true;
+      if (_clearChannelOverride(channelId, retryStamp: stamp) == true) {
+        cleared = true;
+      }
     }
     if (!cleared) return;
     syncError = _standingError;

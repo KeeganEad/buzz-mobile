@@ -162,7 +162,10 @@ extension on _SyncFixture {
 
         /// A phone restarted offline with [channel] marked: reading to the
         /// bottom is refused and reported. The relay is back afterwards.
-        Future<ReadStateManager> refused({bool reading = true}) async {
+        Future<ReadStateManager> refused({
+          bool reading = true,
+          int readOffset = 10,
+        }) async {
           final phone = await device('phone');
           phone.markContextRead(channel, clock - 100);
           marked = clock;
@@ -170,7 +173,7 @@ extension on _SyncFixture {
           await phone.flush();
           relay.offline = true;
           final restarted = await device('phone');
-          clock += 10;
+          clock += readOffset;
           expect(
             restarted.clearChannelOverride(channel, reading: reading),
             isFalse,
@@ -222,6 +225,81 @@ extension on _SyncFixture {
           expect(phone.activeChannelOverrides, {channel});
           expect(phone.failedClears, {channel});
         });
+
+        void enableRelayReads() {
+          final previous = BuzzV1ActivitySwitch.debugEnabledOverride;
+          BuzzV1ActivitySwitch.debugEnabledOverride = true;
+          addTearDown(
+            () => BuzzV1ActivitySwitch.debugEnabledOverride = previous,
+          );
+        }
+
+        for (final legacy in [true, false]) {
+          test(
+            'a missing stamp retries after restart (legacy: $legacy)',
+            () async {
+              enableRelayReads();
+              // A mark too far ahead cannot allocate until the clock catches up.
+              final phone = await refused(readOffset: legacy ? 10 : -61);
+              await pumpEventQueue();
+              phone.dispose(flushPending: false);
+              if (legacy) {
+                final key = journalKeyOf(prefs);
+                final journal = jsonDecode(prefs.getString(key)!) as Map;
+                journal.remove('readingClearStamps');
+                await prefs.setString(key, jsonEncode(journal));
+              }
+              await reopenPrefs();
+              clock = marked + 30;
+              final reader = await device('phone');
+              await reader.flush();
+              expect(ownGroup(reader)['ov_c:$channel'], clock);
+              expect(reader.syncFailed, isFalse);
+            },
+          );
+        }
+
+        test(
+          'a read uses the observed mark when the clock is behind',
+          () async {
+            enableRelayReads();
+            final phone = await refused(readOffset: -10);
+            clock += 30;
+            await reconnect(phone);
+            await phone.flush();
+            expect(ownGroup(phone)['ov_c:$channel'], marked + 1);
+            expect(phone.syncFailed, isFalse);
+          },
+        );
+
+        for (final restart in [false, true]) {
+          test(
+            'a later mark published after retry survives (restart: $restart)',
+            () async {
+              enableRelayReads();
+              final phone = await refused();
+              await pumpEventQueue();
+              if (restart) {
+                phone.dispose(flushPending: false);
+                await reopenPrefs();
+              }
+              final desktop = await device('desktop');
+              clock += 5;
+              expect(desktop.markChannelUnread(channel), isTrue);
+              // The desktop hasn't published when the phone catches up.
+              clock += 5;
+              final reader = restart ? await device('phone') : phone;
+              if (!restart) await reconnect(reader);
+              await reader.flush();
+              expect(reader.activeChannelOverrides, isEmpty);
+              expect(reader.syncFailed, isFalse);
+              await desktop.flush();
+              await pumpEventQueue();
+              expect(reader.activeChannelOverrides, {channel});
+              expect((await device('other')).activeChannelOverrides, {channel});
+            },
+          );
+        }
 
         test('keeps a mark with the same stamp and another baseline', () async {
           final phone = await refused();

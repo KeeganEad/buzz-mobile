@@ -73,7 +73,7 @@ class ReadStateManager {
   final Set<String> _failedClears = {};
   // Refused reading clears and the register each reader saw: retried once
   // after the next usable snapshot. Relay reads survive an offline restart.
-  final Map<String, OverrideRegister> _refusedReadingClears = {};
+  final Map<String, _ReadingClear> _refusedReadingClears = {};
 
   // Whether the newest snapshot read succeeded. A publish that skips its own
   // snapshot clears [syncError] only on this evidence.

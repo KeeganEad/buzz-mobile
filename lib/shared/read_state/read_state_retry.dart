@@ -61,8 +61,8 @@ extension ReadStateRetry on ReadStateManager {
     if (!BuzzV1ActivitySwitch.enabled) return false;
     return _refusedReadingClears.entries.any(
       (entry) =>
-          _overrides[entry.key] == entry.value &&
-          _isLive(entry.key, entry.value),
+          _overrides[entry.key] == entry.value.seen &&
+          _isLive(entry.key, entry.value.seen),
     );
   }
 
