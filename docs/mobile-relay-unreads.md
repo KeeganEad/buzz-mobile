@@ -224,6 +224,24 @@ This also protects mentions the phone had never loaded.
   Gate requests on discovery. Use the shared sync loop for signals and
   catch-up. Drop dependent threads and mentions on removal. Ignore late
   responses after account or community changes.
+- Leaving a community or signing out deletes unsent reads, unreads and mute
+  changes when the last membership using that queue is removed, even with
+  sync off. Leaving also deletes unreadable entries set aside in the same
+  file. The app never retries those entries.
+
+  If you leave a community before the one-time transfer of old unreads
+  finishes and then rejoin, a chat you read just before leaving can come
+  back as unread. The transfer plan can survive while the read that would
+  clear it is deleted.
+
+  If the transfer stops just as the phone saves its list, the queue can hold
+  the only copy. This can happen if the app closes or goes into the
+  background, the connection drops or you switch communities at that moment.
+  Removing the community before you open it online again deletes that copy.
+  When you rejoin, the phone builds a new list and an old unread might not
+  transfer.
+
+  Before this change, main kept the queue and avoided both outcomes.
 - Offline or on transient failure, keep the last good view with stale status
   and retry. Without a usable snapshot after cutover, keep conversations
   accessible and show loading or an error with retry, never an all-read screen.
