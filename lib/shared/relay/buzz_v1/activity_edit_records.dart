@@ -12,6 +12,21 @@ import 'activity_client.dart' show runBuzzV1OffIsolate;
 typedef EditRecord = ({int id, ReadIntent action, bool pending});
 typedef EditWindow = ({List<EditRecord> head, List<String>? cutoff, bool full});
 
+File editFile(Directory root, String scope) => File(
+  p.join(root.path, 'reads-${sha256.convert(utf8.encode(scope))}.sqlite'),
+);
+
+Future<void> removeEditFiles(Directory root, String scope) async {
+  final path = editFile(root, scope).path;
+  for (final suffix in ['', '-journal', '-wal', '-shm']) {
+    try {
+      await File('$path$suffix').delete();
+    } on PathNotFoundException {
+      // This account may never have queued an edit.
+    }
+  }
+}
+
 // Keep this isolate entry point separate from the provider and its listeners.
 Future<EditWindow> updateEditRecords({
   required Directory root,
@@ -25,9 +40,7 @@ Future<EditWindow> updateEditRecords({
   bool pendingMute = false,
   bool? support,
 }) => runBuzzV1OffIsolate(() {
-  final file = File(
-    p.join(root.path, 'reads-${sha256.convert(utf8.encode(scope))}.sqlite'),
-  );
+  final file = editFile(root, scope);
   file.parent.createSync(recursive: true);
   final db = sqlite3.open(file.path);
   try {

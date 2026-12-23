@@ -13,6 +13,9 @@ import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/channels/open_channel_directory_storage.dart';
 import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
@@ -483,6 +486,17 @@ class _CommunityTests {
           return file.exists();
         }
 
+        final outbox = Directory('${mediaRoot.path}/outbox');
+        final unrelated = File('${outbox.path}/outbox.sqlite');
+        await unrelated.create(recursive: true);
+        final other = ActivityMuteEdits(
+          prefs,
+          orphanActivity,
+          () async => outbox,
+        );
+        other.recordMarks([ReadIntent.markUnread('other')]);
+        expect(await other.flush(), isTrue);
+        final keptFiles = outbox.listSync().map((f) => f.path).toSet();
         final oldActivityFile = await seedActivity(oldActivity);
         final orphanActivityFile = await seedActivity(orphanActivity);
         final oldMedia = await seedMedia(
@@ -497,6 +511,7 @@ class _CommunityTests {
         final oldDirectory = await seedDirectory(community.id, oldKeys.public);
         container = createContainer(
           overrides: [
+            outboxDirectoryLookupProvider.overrideWithValue(() async => outbox),
             savedPrefsProvider.overrideWithValue(prefs),
             mediaCacheRootProvider.overrideWith((ref) async => mediaRoot),
           ],
@@ -505,6 +520,9 @@ class _CommunityTests {
         expect(cache.read(oldKeys.public, community.relayUrl), isNotNull);
         expect(cache.read('restored', 'https://orphan.example'), isNull);
         expect(await cache.write(restoredToken, snapshot), isFalse);
+        final writer = container.read(activityMuteEditsProvider(oldActivity));
+        writer.recordMarks([ReadIntent.markUnread('kept')]);
+        expect(await writer.flush(), isTrue);
         expect(await eventuallyFileExists(orphanActivityFile), isFalse);
         expect(await oldActivityFile.exists(), isTrue);
         expect(await eventuallyExists(orphanMedia), isFalse);
@@ -516,6 +534,16 @@ class _CommunityTests {
         await container
             .read(communityListProvider.notifier)
             .removeCommunity(community.id);
+        writer.recordMarks([ReadIntent.markUnread('late')]);
+        await writer.flush();
+        expect(unrelated.existsSync(), isTrue);
+        expect(outbox.listSync().map((f) => f.path).toSet(), keptFiles);
+        expect(
+          await container
+              .read(activityMuteEditsProvider(oldActivity))
+              .savedBatch(),
+          isEmpty,
+        );
         expect(await communityStorage.loadAll(), isEmpty);
         expect(prefs.getKeys(), {'unrelated'});
         expect(await cache.write(oldToken, snapshot), isFalse);
