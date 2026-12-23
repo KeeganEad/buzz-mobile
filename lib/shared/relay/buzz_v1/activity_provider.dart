@@ -211,11 +211,11 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   }
 
   void recordMarks(List<ReadIntent> marks) {
-    if (_accepting) _edits?.recordMarks(marks);
+    if (_accepting) _binding!.mark(ref, _edits!, marks, automatic: false);
   }
 
   void recordAutomaticMarks(List<ReadIntent> marks) {
-    if (_accepting) _edits?.recordAutomaticMarks(marks);
+    if (_accepting) _binding!.mark(ref, _edits!, marks, automatic: true);
   }
 
   Future<void> flushMarks() async {

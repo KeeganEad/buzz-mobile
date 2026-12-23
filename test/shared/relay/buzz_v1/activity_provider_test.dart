@@ -245,6 +245,9 @@ void main() {
       final edits = container.read(activityMuteEditsProvider(key));
       edits.record('previous', false);
       await edits.flush();
+      container.read(buzzV1ActivityProvider.notifier)
+        ..recordMarks([ReadIntent.markUnread('manual')])
+        ..recordAutomaticMarks([ReadIntent.markThrough('automatic', 'a' * 64)]);
       container.read(channelMutesProvider.notifier).muteChannel('general');
       await edits.flush();
       holdDiscovery!.complete();
@@ -282,7 +285,7 @@ void main() {
   for (final absence in [false, 404, 410]) {
     for (final pending in [false, true]) {
       test(
-        'mute stays local on upgrade (absence $absence, pending $pending)',
+        'edits stay local on upgrade (absence $absence, pending $pending)',
         () async {
           advertised = absence is int
               ? Nip11StatusException(
@@ -294,6 +297,11 @@ void main() {
           final container = start(carryState: true);
           await pumpEventQueue();
           expect(discovered, isNotEmpty);
+          container.read(buzzV1ActivityProvider.notifier)
+            ..recordMarks([ReadIntent.markUnread('manual')])
+            ..recordAutomaticMarks([
+              ReadIntent.markThrough('automatic', 'a' * 64),
+            ]);
           container.read(channelMutesProvider.notifier).muteChannel('general');
           final key = activityStorageKey(
             _keys.public,
@@ -328,6 +336,11 @@ void main() {
       container.read(channelMutesProvider.notifier).muteChannel('general');
       final key = activityStorageKey(_keys.public, 'https://relay.example.org');
       final edits = container.read(activityMuteEditsProvider(key));
+      final manual = ReadIntent.markUnread('manual');
+      final automatic = ReadIntent.markThrough('automatic', 'b' * 64);
+      container.read(buzzV1ActivityProvider.notifier)
+        ..recordMarks([manual])
+        ..recordAutomaticMarks([automatic]);
       holdDiscovery!.complete();
       await pumpEventQueue();
       expect(await edits.savedBatch(), isEmpty);
@@ -335,10 +348,11 @@ void main() {
       advertised = true;
       container.invalidate(buzzV1ActivityProvider);
       await pumpEventQueue();
-      expect(
-        (await edits.savedBatch()).single.toWire(),
+      expect((await edits.savedBatch()).map((edit) => edit.toWire()), [
         const ReadIntent.setState('general', muted: true).toWire(),
-      );
+        manual.toWire(),
+        automatic.toWire(),
+      ]);
     },
   );
 
@@ -352,13 +366,13 @@ void main() {
     expect(discovered, isNotEmpty);
     final key = activityStorageKey(_keys.public, 'https://relay.example.org');
     final edits = container.read(activityMuteEditsProvider(key));
-    expect((await edits.savedBatch()).single.channelId, 'pending');
+    expect(await edits.savedBatch(), isEmpty);
     final notifier = container.read(buzzV1ActivityProvider.notifier);
     for (var i = 0; i < 200; i++) {
       notifier.recordMarks([ReadIntent.markThrough('channel$i', 'a' * 64)]);
     }
     await pumpEventQueue();
-    expect((await edits.savedBatch()).single.channelId, 'pending');
+    expect(await edits.savedBatch(), isEmpty);
     expect(relay.intents, isEmpty);
   });
 

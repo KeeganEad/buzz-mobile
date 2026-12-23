@@ -35,4 +35,22 @@ extension _ActivityTransfer on _ActivityBinding {
     }
     return List.filled(intents.length, IntentOutcome.unknown);
   }
+
+  void mark(
+    Ref ref,
+    ActivityMuteEdits edits,
+    List<ReadIntent> marks, {
+    required bool automatic,
+  }) {
+    // Discovery can still be in flight before the store loads its flags.
+    if (_store == null &&
+        ref.read(buzzV1ActivityFlagsProvider)(edits.scope).load() == null) {
+      return;
+    }
+    if (automatic) {
+      edits.recordAutomaticMarks(marks, pending: _checkingSupport);
+    } else {
+      edits.recordMarks(marks, pending: _checkingSupport);
+    }
+  }
 }
