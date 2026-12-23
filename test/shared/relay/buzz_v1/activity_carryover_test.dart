@@ -1358,7 +1358,7 @@ void main() {
     },
   );
 
-  test('only an admitted bottom read covers a session rewind', () async {
+  test('only a queued bottom read covers a session rewind', () async {
     final writer = reopen();
     const unread = ReadIntent.markUnread('room', messageId: 'second');
     const bottom = ReadIntent.markThrough('room', 'last');
@@ -1378,7 +1378,7 @@ void main() {
     expect(writer.hasRewind('room', null), isFalse);
   });
 
-  test('a refused bottom read leaves the rewind for the next visit', () async {
+  test('a bottom read cut off in memory keeps the rewind', () async {
     final writer = reopen();
     writer.recordMarks([
       const ReadIntent.markUnread('room', messageId: 'anchor'),
@@ -1391,17 +1391,43 @@ void main() {
     writer.recordAutomaticMarks([bottom]);
     await writer.flush();
     expect(writer.hasRewind('room', null), isTrue);
-    final batch = await writer.savedBatch();
-    await writer.checkpointBatch(
-      batch,
-      List.filled(batch.length, IntentOutcome.applied),
-    );
-    writer.recordAutomaticMarks([
-      ...batch.map((m) => const ReadIntent.markRead('other', 'mention')),
-      bottom,
+  });
+
+  test('two visits before saving leave room for a mention read', () async {
+    final writer = reopen();
+    writer.recordMarks([
+      const ReadIntent.markUnread('room', rootId: 'thread', messageId: 'first'),
     ]);
-    await writer.flush();
-    expect(writer.hasRewind('room', null), isTrue);
+    final unread = await writer.savedBatch();
+    await writer.checkpointBatch(unread, [IntentOutcome.applied]);
+    writer.recordMarks([
+      for (var i = 0; i < 510; i++) ReadIntent.markRead('seed', 'msg$i'),
+    ]);
+    expect(await writer.flush(), isTrue);
+
+    const bottom = ReadIntent.markThrough('room', 'last', rootId: 'thread');
+    const mention = ReadIntent.markRead('other', 'mention');
+    // Both visits happen synchronously, before the first save can finish.
+    for (var visit = 0; visit < 2; visit++) {
+      if (writer.hasRewind('room', 'thread')) {
+        writer.recordAutomaticMarks([bottom]);
+      }
+    }
+    writer.recordAutomaticMarks([mention]);
+    expect(await writer.flush(), isTrue);
+
+    final saved = reopen();
+    final tail = <ReadIntent>[];
+    while (saved.hasWork) {
+      final batch = await saved.savedBatch();
+      expect(batch, isNotEmpty);
+      tail.addAll(batch.where((m) => m.channelId != 'seed'));
+      await saved.checkpointBatch(
+        batch,
+        List.filled(batch.length, IntentOutcome.applied),
+      );
+    }
+    expect(tail.map((m) => m.toWire()), [bottom.toWire(), mention.toWire()]);
   });
 
   test('a failed channel holds its next mark across restart', () async {

@@ -40,11 +40,10 @@ class ActivityMuteEdits extends ChangeNotifier {
   // Manual actions and retries always keep their place.
   static const automaticLimit = 512;
   bool _reportedFull = false;
-  // A key lasts until a bottom read commits. Count unsaved rewinds so
-  // an earlier read finishing on disk cannot clear a newer tap.
-  final _rewinds = <(String, String?), int>{};
+  // Remember a rewind until its bottom read joins the in-memory queue.
+  final _rewinds = <(String, String?)>{};
   bool hasRewind(String channelId, String? rootId) =>
-      _rewinds.containsKey((channelId, rootId));
+      _rewinds.contains((channelId, rootId));
   int _unsaved = 0;
   void _reportFull() {
     if (_reportedFull) return;
@@ -97,9 +96,11 @@ class ActivityMuteEdits extends ChangeNotifier {
       marks = marks.take(room).toList();
     }
     for (final mark in marks) {
+      final key = (mark.channelId, mark.rootId);
       if (mark.type == ReadIntentType.markUnread && mark.messageId != null) {
-        final key = (mark.channelId, mark.rootId);
-        _rewinds[key] = (_rewinds[key] ?? 0) + 1;
+        _rewinds.add(key);
+      } else if (automatic && mark.type == ReadIntentType.markThrough) {
+        _rewinds.remove(key);
       }
     }
     _enqueue(append: List.of(marks), automatic: automatic);
@@ -187,18 +188,7 @@ class ActivityMuteEdits extends ChangeNotifier {
           restoring: false,
         );
         _head = result.head;
-        if (result.admitted < change.append.length) _reportFull();
-        for (final mark in change.append.take(result.admitted)) {
-          final key = (mark.channelId, mark.rootId);
-          if (mark.type == ReadIntentType.markUnread &&
-              mark.messageId != null) {
-            _rewinds[key] = _rewinds[key]! - 1;
-          } else if (change.automatic &&
-              mark.type == ReadIntentType.markThrough &&
-              _rewinds[key] == 0) {
-            _rewinds.remove(key);
-          }
-        }
+        if (result.full) _reportFull();
         if (change.remove.isNotEmpty || change.support == false) {
           _reportedFull = false;
         }

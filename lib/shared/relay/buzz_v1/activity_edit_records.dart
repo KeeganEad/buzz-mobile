@@ -10,11 +10,7 @@ import 'activity_api.dart';
 import 'activity_client.dart' show runBuzzV1OffIsolate;
 
 typedef EditRecord = ({int id, ReadIntent action, bool pending});
-typedef EditWindow = ({
-  List<EditRecord> head,
-  List<String>? cutoff,
-  int admitted,
-});
+typedef EditWindow = ({List<EditRecord> head, List<String>? cutoff, bool full});
 
 // Keep this isolate entry point separate from the provider and its listeners.
 Future<EditWindow> updateEditRecords({
@@ -58,7 +54,7 @@ Future<EditWindow> updateEditRecords({
       db.execute('DELETE FROM pending_mutes');
     }
     final insert = db.prepare('INSERT INTO edits(action) VALUES (?)');
-    var admitted = append.length;
+    var full = false;
     try {
       // The migration marker commits with the records. A crash before
       // preferences cleanup must never replay an already acknowledged edit.
@@ -101,6 +97,7 @@ Future<EditWindow> updateEditRecords({
       for (final id in remove) {
         db.execute('DELETE FROM edits WHERE id=?', [id]);
       }
+      var room = append.length;
       if (automaticLimit != null) {
         // Bound the index scan even with a much larger manual backlog.
         final count =
@@ -113,9 +110,10 @@ Future<EditWindow> updateEditRecords({
                     .values
                     .first
                 as int;
-        admitted = append.length.clamp(0, automaticLimit - count);
+        room = automaticLimit - count;
+        full = room < append.length;
       }
-      for (final action in append.take(admitted)) {
+      for (final action in append.take(room)) {
         insert.execute([jsonEncode(action.toWire())]);
         if (pendingMute) {
           db.execute('INSERT INTO pending_mutes VALUES (?)', [
@@ -158,7 +156,7 @@ Future<EditWindow> updateEditRecords({
         ? null
         : List<String>.from(jsonDecode(frozen) as List);
     db.execute('COMMIT');
-    return (head: head, cutoff: plan, admitted: admitted);
+    return (head: head, cutoff: plan, full: full);
   } finally {
     db.close();
   }
