@@ -4844,7 +4844,7 @@ void main() {
       expect(readState.markedContexts, {_channelId: 1200});
     });
 
-    testWidgets('opening a DM reads the whole DM', (tester) async {
+    testWidgets('opening a DM waits for messages', (tester) async {
       final readState = _SynchronousReadStateNotifier(
         const ReadStateState(
           isReady: true,
@@ -4887,8 +4887,8 @@ void main() {
       );
       await tester.pump();
 
-      expect(readState.opened, contains(_channelId));
-      expect(readState.markedContexts[_channelId], 1300);
+      expect(readState.opened, isEmpty);
+      expect(readState.markedContexts, isEmpty);
       expect(sink.marks, isEmpty);
       history.setMessages([
         _textMsg(
@@ -4921,6 +4921,7 @@ void main() {
       );
       // No dwell needed: opening the DM reads through its newest message,
       // replies included.
+      expect(readState.opened, contains(_channelId));
       expect(readState.markedContexts[_channelId], 1300);
     });
 
@@ -6114,7 +6115,15 @@ void main() {
         isMember: true,
       );
 
-      var latest = 1200;
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {},
+          version: 0,
+        ),
+      );
+      var times = <int>[];
       final sink = RecordedMarks();
       BuzzV1ActivitySwitch.debugEnabledOverride = true;
       addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
@@ -6122,19 +6131,12 @@ void main() {
         _buildTestable(
           messages: const [],
           channel: forumChannel,
-          readStateNotifier: _SynchronousReadStateNotifier(
-            const ReadStateState(
-              isReady: true,
-              pubkey: 'self',
-              contexts: {},
-              version: 0,
-            ),
-          ),
+          readStateNotifier: readState,
           extraOverrides: [
             buzzV1ActivityProvider.overrideWith(() => sink),
             forumPostsProvider(_channelId).overrideWith(
               (ref) async => ForumPostsResponse.fromEvents([
-                for (final at in [1400, latest])
+                for (final at in times)
                   NostrEvent(
                     id: '$at',
                     pubkey: 'alice',
@@ -6153,10 +6155,8 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      expect(
-        sink.marks.single.toWire(),
-        ReadIntent.markThrough(_channelId, '1200').toWire(),
-      );
+      expect(readState.markedContexts, isEmpty);
+      expect(sink.marks, isEmpty);
       await tester.pumpAndSettle();
       final scope = ProviderScope.containerOf(
         tester.element(find.byType(ForumPostsView)),
@@ -6164,20 +6164,28 @@ void main() {
       );
       FrostedScaffold page() =>
           tester.widget<FrostedScaffold>(find.byType(FrostedScaffold).first);
-      final original = page();
+
       Future<void> refresh() async {
         scope.invalidate(forumPostsProvider(_channelId));
         await tester.pump();
         await tester.pumpAndSettle();
       }
 
+      times = [1400, 1200];
+      await refresh();
+      expect(readState.markedContexts[_channelId], 1300);
+      expect(
+        sink.marks.single.toWire(),
+        ReadIntent.markThrough(_channelId, '1200').toWire(),
+      );
+      final original = page();
       await refresh();
       expect(
         identical(original, page()),
         isTrue,
         reason: 'Identical forum posts should leave the parent alone',
       );
-      latest = 1250;
+      times = [1400, 1250];
       await refresh();
       expect(sink.marks.map((m) => m.messageId), ['1200', '1250']);
       // The old placeholder text should be gone.

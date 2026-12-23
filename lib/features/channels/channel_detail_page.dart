@@ -593,7 +593,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     // the reader. Other
     // timelines write their read marks while the reader looks at rows; see
     // `readingMarks`.
-    final openReadTimestamp = _openReadTimestamp(
+    final timestamp = _openReadTimestamp(
       channel: resolvedChannel,
       personalChat: personalChat,
       messagesState: relayMessagesState,
@@ -642,35 +642,41 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         ConversationPaneScope.isActiveOf(context);
     // The directory timestamp can precede the messages. Key the relay
     // effect on the actual timeline anchor, including when a reply is last.
-    String? openAnchor() {
-      if (!BuzzV1ActivitySwitch.enabled || openReadTimestamp == null) {
-        return null;
+    // With sync on, a directory timestamp alone must not clear an unread.
+    // A loaded reply or newer forum post can still lack a relay anchor.
+    (int?, String?) openRead() {
+      if (!BuzzV1ActivitySwitch.enabled || timestamp == null) {
+        return (timestamp, null);
       }
       if (resolvedChannel.isForum) {
         return ref.watch(
           forumPostsProvider(channel.id).select((state) {
             final posts = state.value?.posts;
-            if (posts == null) return null;
-            return latestReadAnchor(
+            if (posts == null || posts.isEmpty) return (null, null);
+            final anchor = latestReadAnchor(
               posts,
-              openReadTimestamp,
+              timestamp,
               time: (post) => post.createdAt,
               eligible: (post) => post.kind == EventKind.forumPost,
             )?.eventId;
+            return (timestamp, anchor);
           }),
         );
       }
-      return latestReadAnchor<NostrEvent>(
-        relayMessagesState.value ?? const <NostrEvent>[],
-        openReadTimestamp,
+      final messages = relayMessagesState.value;
+      if (messages == null || messages.isEmpty) return (null, null);
+      final anchor = latestReadAnchor<NostrEvent>(
+        messages,
+        timestamp,
         time: (e) => e.createdAt,
         eligible: (e) =>
             EventKind.channelMessageEventKinds.contains(e.kind) &&
             (e.threadReference.parentId == null || isBroadcastReply(e.tags)),
       )?.id;
+      return (timestamp, anchor);
     }
 
-    final anchor = openAnchor();
+    final (openReadTimestamp, anchor) = openRead();
     useEffect(() {
       if (!readStateReady || !openReadActive || anchor == null) return null;
       return deferReadStateUpdate(context, () {
