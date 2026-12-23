@@ -52,7 +52,7 @@ needs the row as well as your saved choice. It can miss the row if:
 
 If the mention shows as read after carryover, mark it unread again.
 
-Wait for a known outcome for each transfer
+Wait for a known outcome for each unread transfer
 and save completion before releasing queued marks.
 The first ordinary mark on any device closes carryover for the entire account.
 Only unread flags transfer. A chat read on this phone before it began
@@ -120,6 +120,66 @@ and rollback choices outside the disposable snapshot cache, keyed by origin
 and signer. Never repeat carryover to rebuild a cache.
 
 In the first enabled release, import mutes once under the [compatibility rules](https://github.com/block/buzz/blob/main/docs/buzz-v1-activity.md#compatibility).
+On mobile, wait for `buzz-v1-carry-state` before importing a mute. Never
+send an import as an explicit edit. Recheck support on every connection.
+Rebuild unsent batches from current preferences. Resolve a possibly sent
+batch with the same protected operands, then reconcile any later changes.
+An explicit choice on another device wins if the relay saved its timestamp.
+
+When the relay advertises protected imports, settle mutes before taking
+the unread snapshot. If a request hangs or repeatedly fails, unreads wait.
+An unmute during that import can therefore reveal an old unread in time
+for the snapshot.
+
+If Activity is available without protected imports, send visible unreads
+once as soon as the evidence is ready. Save unread completion separately
+and release queued edits. After a restart, resume from the saved plan.
+When a later connection advertises protected imports, reconcile current
+mutes without scanning unread history again. Until then another device
+can show the channel as unmuted. If you unmute during
+that gap, an old unread hidden at the snapshot can be missing on desktop.
+
+Recheck support immediately on reconnect for unfinished transfers. After
+a negative Activity answer, offline reads stay local. On reconnect the
+phone queues marks while discovery is in progress.
+
+**Known delay on any relay with sync.** If you tap Mute or Unmute while
+the phone rechecks support after a disconnect, the writer can mistake a
+saved tap waiting for that answer for a failed save. Queued mutes, reads
+and Mark Unread actions for that account on that relay can reach other
+devices late, even in other chats. The first retry waits 1 to 2 seconds.
+Repeated failures can raise the wait to 5 minutes per attempt. The phone
+retries automatically when ready. The delay itself loses no edits.
+
+**Before public builds enable sync**, fix these limits:
+
+- **Marks can stop reaching other devices.** If the phone first syncs
+  with a relay that offers sync without protected imports, a later
+  connection can advertise protection while the delayed mute import
+  keeps failing. Mark Read and Mark Unread stay saved on the phone but
+  wait for a definite import result while protection remains advertised.
+  This can last indefinitely. Restarting the app retries the same work.
+- **A channel can go quiet again.** If the phone first syncs with a relay
+  that offers sync without protected imports, you might unmute a channel
+  on another device before the delayed import. If the relay saved that
+  Unmute without a timestamp and the signed mute list still says muted,
+  the delayed import can mute the channel again.
+- **An unreadable signed mute record can leave an old list in use.**
+  After a restart or relay rollback, an older or empty answer can look
+  current. A later tap can republish the old list as new. A channel can
+  go quiet again after an unmute, dots can come back after a mute, or
+  an unread hidden by the stale mute may never carry over. The phone must
+  remember the newest verified revision for each identity and relay across
+  restarts. Pause publication and first transfer until that revision or a
+  newer one is readable, even if a relay rollback leaves them paused
+  indefinitely.
+
+Keep previously queued edits. For every account, even with a saved plan,
+discard mute taps pending a support check when it conclusively reports no
+Activity support. If the app stops after that answer but before the
+deletion is saved, and the next conclusive answer is positive, all mute taps
+still pending in that window will be sent. This is an accepted limit.
+
 As soon as import completes, stop writing mutes to synced preferences.
 Use relay `state` plus pending `set_state` edits for mute settings then,
 including when filtering local unreads. A mute changed on desktop can

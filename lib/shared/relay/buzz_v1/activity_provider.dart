@@ -199,12 +199,17 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   bool get _accepting =>
       _binding?._absent == false && _binding?._store?.flagsKnown != false;
 
+  bool get _acceptingReads =>
+      _accepting &&
+      (!_binding!._readsAbsent ||
+          ref.read(relaySessionProvider).status == SessionStatus.connected);
+
   void recordMarks(List<ReadIntent> marks) {
-    if (_accepting) _edits?.recordMarks(marks);
+    if (_acceptingReads) _edits?.recordMarks(marks);
   }
 
   void recordAutomaticMarks(List<ReadIntent> marks) {
-    if (_accepting) _edits?.recordAutomaticMarks(marks);
+    if (_acceptingReads) _edits?.recordAutomaticMarks(marks);
   }
 
   Future<void> flushMarks() async {
@@ -264,7 +269,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
             client: ref.read(hostedHttpClientFactoryProvider)(
               canSend: () => store.canSend && retained(),
               canPost: () =>
-                  identical(binding._store, store) && binding.canTransfer,
+                  identical(binding._store, store) && binding.canPost,
             ),
           ),
         );
@@ -472,7 +477,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         }
         if (was == true) return;
         connections++;
-        binding.carryTrigger();
+        binding.invalidateSupport();
         final reconnect = hadConnected;
         hadConnected = true;
         // The session replays its live streams right after it says it is
@@ -567,6 +572,8 @@ class _ActivityBinding {
   /// document for good: nothing to read until it reconnects or the provider
   /// rebuilds.
   bool _absent = false;
+  // While offline, keep the last negative answer for reads.
+  bool _readsAbsent = false;
 
   /// The app came back to the foreground and hasn't read since: the next
   /// connection, or the session found still connected, reads once.
@@ -596,8 +603,8 @@ class _ActivityBinding {
   Timer? _rediscover;
   int _discoveryFailures = 0;
 
-  /// Discovers once. A discovery that failed in a way that may clear by
-  /// itself runs again after about 5 s, doubling to about 5 min, or sooner
+  /// Discovers once per connection. A transient discovery failure
+  /// retries after about 5 s, doubling to about 5 min, or sooner
   /// on the next trigger. A relay with no NIP-11 document (404, 410) counts
   /// as not offering `buzz_v1`; any other refusal, or an account signed out
   /// or denied, waits for the next trigger.
@@ -614,7 +621,7 @@ class _ActivityBinding {
       switch (error) {
         case Nip11StatusException(statusCode: 404 || 410):
           _waitForTrigger();
-          _absent = true;
+          _readsAbsent = _absent = true;
           resolveDiscovery(false);
           _retireFollows();
           _signalAuthor = null;
@@ -635,7 +642,7 @@ class _ActivityBinding {
     if (_closed || generation != _discoveryGeneration) return null;
     _waitForTrigger();
     _checkingSupport = false;
-    _absent = !support.activity;
+    _readsAbsent = _absent = !support.activity;
     resolveDiscovery(support.activity);
     if (!support.activity) {
       _retireFollows();
@@ -709,9 +716,8 @@ class _ActivityBinding {
 
   bool _hidden = false;
   bool _fresh = false;
-  bool _posting = false;
+  int? _postingGeneration;
   bool _retriedMissingRoute = false;
-  bool _lostFollows = false;
 
   void _attachFollows(ActivityStore store) {
     try {
@@ -719,11 +725,9 @@ class _ActivityBinding {
       if (_background || _hidden) follows.pause();
       _follows = follows;
       _closeFollows = closeFollows;
-      _lostFollows = false;
       _followsDue = true;
     } on Object catch (error) {
       debugPrint('buzz_v1 follow client failed to open: ${error.runtimeType}');
-      _lostFollows = true;
     }
   }
 
@@ -735,7 +739,6 @@ class _ActivityBinding {
   }
 
   void _retireFollows() {
-    if (_follows != null) _lostFollows = true;
     _follows?.dispose();
     _follows = null;
     _closeFollows?.call();
@@ -863,9 +866,7 @@ class _ActivityBinding {
     _readyFallback = Timer(_signalReadyFallback, () {
       _readyFallback = null;
       if (_closed || _background) return;
-      if ((_store?.readsStarted ?? 0) == started) {
-        unawaited(sync());
-      }
+      unawaited(_catchUp(started));
     });
   }
 
@@ -953,7 +954,7 @@ class _ActivityBinding {
   /// retries its own failed reads.
   void connected() {
     if (_background) return;
-    if (_resuming || (_store == null && _opening == null)) {
+    if (_resuming || _checkingSupport) {
       _resuming = false;
       unawaited(_readOnReadyOrNow());
     }
@@ -963,8 +964,28 @@ class _ActivityBinding {
   /// (such as a notification reply) does not replay a signal REQ against the
   /// send quota.
   void disconnected() {
+    invalidateSupport();
     _signalReadyOnConnection = false;
     if (_background) _unfollowSignal();
+  }
+
+  // Retire both answers and requests before a tap or queued write can
+  // observe another connection's capabilities.
+  void invalidateSupport() {
+    _discoveryGeneration++;
+    _checkingSupport = true;
+    _absent = false;
+    _opening = null;
+    _rediscover?.cancel();
+    _carry?.carryStateAdvertised = false;
+  }
+
+  // An Activity retry can cover a list read, never discovery. If it
+  // already ran, just finish checking support and wake the writer.
+  Future<void> _catchUp(int? started) async {
+    if (_closed || _background || _absent) return;
+    if (_store?.readsStarted == started) return sync();
+    if (_checkingSupport) await _resumeQueue();
   }
 
   /// Back after a drop. Every client reconnects at once after a relay
@@ -973,11 +994,6 @@ class _ActivityBinding {
   /// app came back. A restart may also have turned `buzz_v1` on, so a relay
   /// that lacked it is asked again.
   void reconnected() {
-    if (_absent || _lostFollows || _carry?.waitingForCarryState == true) {
-      _checkingSupport = true;
-      _absent = false;
-      _opening = null;
-    }
     _jitter?.cancel();
     if (_background) return;
     if (_resuming) {
@@ -985,8 +1001,17 @@ class _ActivityBinding {
       unawaited(_readOnReadyOrNow());
       return;
     }
+    // Resume an existing queue as soon as support is confirmed. Keep
+    // the ordinary catch-up read spread across reconnecting clients.
+    if (_store?.carried == false || _store?.muteEdits?.hasWork == true) {
+      unawaited(_resumeQueue());
+    }
     if (_readyFallback != null) return;
     _readAfterJitter();
+  }
+
+  Future<void> _resumeQueue() async {
+    if (await _open() != null) carryTrigger();
   }
 
   /// One read after a random 0-10 s, unless another starts first. Asked
@@ -996,7 +1021,7 @@ class _ActivityBinding {
     _jitter?.cancel();
     final started = _store?.readsStarted;
     _jitter = Timer(Duration(milliseconds: random.nextInt(10001)), () {
-      if (_store?.readsStarted == started) unawaited(sync());
+      unawaited(_catchUp(started));
     });
   }
 

@@ -164,6 +164,7 @@ void main() {
       settled: gate,
       random: _Fixed(0.5),
     );
+    carryover.carryStateAdvertised = true;
     addTearDown(() {
       carryover.dispose();
       store.dispose();
@@ -212,11 +213,14 @@ void main() {
     'target': {'channel_id': channel},
   };
 
-  Map<String, Object?> mute(String channel, {bool muted = true}) => {
+  Map<String, Object?> explicitMute(String channel, {bool muted = true}) => {
     'type': 'set_state',
     'target': {'channel_id': channel},
     'state': muted ? 'muted' : 'default',
   };
+
+  Map<String, Object?> mute(String channel, {bool muted = true}) =>
+      ReadIntent.carryState(channel, muted: muted).toWire();
 
   const unreadGeneral = CarryChannel(id: 'general', dm: false, rowUnread: true);
 
@@ -288,7 +292,12 @@ void main() {
         final run = start(source);
         await trigger(run);
 
-        final mutes = vector['expect_mutes'] as List;
+        // The shared vectors describe the targets using the legacy verb.
+        // A mobile import requires the protected verb for those same rows.
+        final mutes = [
+          for (final intent in vector['expect_mutes'] as List)
+            {...intent as Map, 'type': 'carry_state'},
+        ];
         final carries = vector['expect'] as List;
         expect(posts(), [
           if (mutes.isNotEmpty) mutes,
@@ -431,9 +440,9 @@ void main() {
     run.store.muteEdits!.record('third', true);
     await trigger(run);
     expect(sent(), [
-      mute('first'),
-      mute('second', muted: false),
-      mute('third'),
+      explicitMute('first'),
+      explicitMute('second', muted: false),
+      explicitMute('third'),
     ]);
     expect(prefs.containsKey(key), isFalse);
   });
@@ -478,7 +487,7 @@ void main() {
         final hold = relay.hold = Completer<void>();
         final pass = run.carryover.run();
         await pumpEventQueue();
-        expect(sent(), [mute('general')]);
+        expect(sent(), [edit ? explicitMute('general') : mute('general')]);
         run.store.clear();
         relay.hold = null;
         hold.complete();
@@ -615,6 +624,29 @@ void main() {
       expect(run.store.mutesMoved, isTrue);
     });
   });
+
+  test(
+    'only the current import batch is at risk while awaiting a reply',
+    () async {
+      final ids = {for (var i = 0; i <= activityMaxIntents; i++) 'room$i'};
+      for (final id in ids) {
+        relay.put(channelRow(id, at: 1));
+      }
+      final source = _Source(mutes: ids, contexts: {});
+      final run = start(source);
+      await run.store.sync();
+      final held = relay.hold = Completer<void>();
+      final work = run.carryover.run();
+      await pumpEventQueue();
+      final batch = flags.flags!.journal['pending'] as Map;
+      expect(batch, hasLength(activityMaxIntents));
+      source.mutes = batch.keys.cast<String>().toSet();
+      held.complete();
+      await work;
+      expect(posts(), hasLength(1));
+      expect(run.store.carried, isTrue);
+    },
+  );
 
   test('a carried flag that fails to save sends no '
       'carry again; the save is tried again after a backoff', () {
@@ -828,7 +860,7 @@ void main() {
         expect(run.store.carried, isTrue);
         expect(posts().skip(before + 1), [
           if (mode == 'clear') [carry('general')],
-          if (mode == 'edit') [mute('general')],
+          if (mode == 'edit') [explicitMute('general')],
         ]);
       },
     );
@@ -879,19 +911,20 @@ void main() {
       final next = start(_Source());
       await trigger(next);
       expect(next.store.carried, isTrue);
-      expect(sent(), [mute('general', muted: false)]);
+      expect(sent(), [explicitMute('general', muted: false)]);
     },
   );
 
   test('invalid protected import waits for support across restart', () async {
     relay.put(channelRow('general', at: 1));
-    final source = _Source(mutes: {'general'});
+    relay.put(channelRow('quiet', at: 1));
+    final source = _Source(mutes: {'quiet'}, channels: [unreadGeneral]);
     final first = start(source);
     first.carryover.carryStateAdvertised = true;
     await first.store.sync();
     relay.queued.add(answer(['invalid']));
     await first.carryover.run();
-    final protected = {...mute('general'), 'type': 'carry_state'};
+    final protected = mute('quiet');
     expect(sent(), [protected]);
     expect(first.store.carried, isFalse);
     expect(flags.flags!.journal['carryState'], true);
@@ -899,28 +932,69 @@ void main() {
     first.store.dispose();
 
     final next = start(source);
+    next.carryover.carryStateAdvertised = false;
     await trigger(next);
-    expect(sent(), [protected]);
+    expect(sent(), [protected, carry('general')]);
     expect(next.store.carried, isFalse);
     next.carryover.carryStateAdvertised = true;
     await next.carryover.run();
-    expect(sent(), [protected, protected]);
+    expect(sent(), [protected, carry('general'), protected]);
     expect(next.store.carried, isTrue);
   });
 
-  test('an import begun on a legacy relay keeps its intent on retry', () async {
+  test(
+    'visible unreads and marks proceed once before delayed mute import',
+    () async {
+      relay
+        ..put(channelRow('general', at: 1))
+        ..put(channelRow('news', at: 1))
+        ..put(channelRow('quiet', at: 1));
+      final source = _Source(
+        mutes: {'news', 'quiet'},
+        channels: [
+          unreadGeneral,
+          const CarryChannel(id: 'news', dm: false, rowUnread: true),
+        ],
+        contexts: {'general': 5, 'news': 5},
+      );
+      final first = start(source);
+      first.carryover.carryStateAdvertised = false;
+      await trigger(first);
+      expect(sent(), [carry('general')]);
+      expect(flags.flags!.journal['plan'], isEmpty);
+      expect(first.store.carried, isFalse);
+      first.carryover.dispose();
+      first.store.dispose();
+
+      source.mutes = {'quiet'};
+      final next = start(source);
+      next.carryover.carryStateAdvertised = false;
+      final mark = ReadIntent.markUnread('general');
+      next.store.muteEdits!.recordMarks([mark]);
+      await trigger(next);
+      await next.carryover.run();
+      expect(sent(), [carry('general'), mark.toWire()]);
+      next.carryover.carryStateAdvertised = true;
+      await next.carryover.run();
+      expect(source.inputsReads, 1);
+      expect(sent(), [carry('general'), mark.toWire(), mute('quiet')]);
+      expect(next.store.carried, isTrue);
+    },
+  );
+
+  test('a support gap rebuilds unsent imports from current mutes', () async {
     relay.put(channelRow('general', at: 1));
+    relay.put(channelRow('other', at: 1));
     final source = _Source(mutes: {'general'});
     final first = start(source);
-    await first.store.sync();
-    relay.queued.add(answer(['unknown']));
+    first.carryover.carryStateAdvertised = false;
+    await trigger(first);
+    expect(sent(), isEmpty);
+    expect(first.store.carried, isFalse);
+    source.mutes = {'other'};
+    first.carryover.carryStateAdvertised = true;
     await first.carryover.run();
-    first.carryover.dispose();
-    first.store.dispose();
-    final next = start(source);
-    next.carryover.carryStateAdvertised = true;
-    await trigger(next);
-    expect(sent(), [mute('general'), mute('general')]);
+    expect(sent(), [mute('other')]);
   });
 
   test(
@@ -934,15 +1008,15 @@ void main() {
       source.mutes = {};
       await run.carryover.run();
       expect(sent(), [
-        {...mute('general'), 'type': 'carry_state'},
-        {...mute('general', muted: false), 'type': 'carry_state'},
+        {...explicitMute('general'), 'type': 'carry_state'},
+        {...explicitMute('general', muted: false), 'type': 'carry_state'},
       ]);
       run.store.muteEdits!.record('general', false);
       source.confirmed = true;
       await run.carryover.run();
       await pumpEventQueue();
       await run.carryover.run();
-      expect(sent().last, mute('general', muted: false));
+      expect(sent().last, explicitMute('general', muted: false));
     },
   );
 
@@ -963,7 +1037,7 @@ void main() {
     await pass;
     expect(posts(), [
       [mute('general')],
-      [mute('general', muted: false)],
+      [explicitMute('general', muted: false)],
     ]);
   });
 
@@ -991,7 +1065,7 @@ void main() {
       expect(next.store.carried, isTrue);
       expect(posts(), [
         [mute('general')],
-        [mute('general', muted: false)],
+        [explicitMute('general', muted: false)],
       ]);
     },
   );
@@ -1019,8 +1093,8 @@ void main() {
       expect(source.inputsReads, 1);
       expect(posts(), [
         [mute('general')],
-        [mute('general', muted: false)],
-        [mute('general')],
+        [explicitMute('general', muted: false)],
+        [explicitMute('general')],
       ]);
     },
   );
@@ -1048,7 +1122,7 @@ void main() {
       post.complete();
       await work;
       expect(dispatched, [
-        [mute('general')],
+        [explicitMute('general')],
       ]);
       expect(persisted?.channelId, 'general');
       expect(persisted?.muted, isTrue);
@@ -1074,7 +1148,7 @@ void main() {
       flags.failSaves = null;
       final next = start(_Source(mutes: {}, channels: [unreadGeneral]));
       await trigger(next);
-      expect(sent(), [mute('general'), mute('general', muted: false)]);
+      expect(sent(), [mute('general'), explicitMute('general', muted: false)]);
       expect(next.store.carried, isTrue);
     },
   );
@@ -1120,8 +1194,8 @@ void main() {
       carry('general'),
       thread.toWire(),
       later.toWire(),
-      mute('general'),
-      mute('general', muted: false),
+      explicitMute('general'),
+      explicitMute('general', muted: false),
     ]);
     expect(next.store.carried, isTrue);
     expect(writer.hasWork, isFalse);
@@ -1140,7 +1214,7 @@ void main() {
     );
     writer.record('general', true);
     await pumpEventQueue();
-    expect(sent(), [mute('general')]);
+    expect(sent(), [explicitMute('general')]);
     expect(disk.select('SELECT id FROM edits'), isNotEmpty);
     first.carryover.dispose();
     first.store.dispose();
@@ -1156,7 +1230,7 @@ void main() {
     // A later desktop unmute must survive a cold start.
     relay.put(channelRow('general', at: 2));
     await trigger(start(_Source(mutes: {})));
-    expect(sent(), [mute('general')]);
+    expect(sent(), [explicitMute('general')]);
   });
 
   test('opposite edits survive a switch during the final save', () async {
@@ -1180,8 +1254,8 @@ void main() {
     expect(next.store.carried, isTrue);
     expect(sent(), [
       mute('general'),
-      mute('general', muted: false),
-      mute('general'),
+      explicitMute('general', muted: false),
+      explicitMute('general'),
     ]);
     next.carryover.dispose();
     next.store.dispose();
