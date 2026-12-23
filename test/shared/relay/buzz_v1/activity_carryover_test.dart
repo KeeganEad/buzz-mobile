@@ -1211,6 +1211,44 @@ void main() {
     },
   );
 
+  for (final savedPlan in [true, false]) {
+    test('damaged cutoff keeps queued marks (saved plan $savedPlan)', () async {
+      relay.put(channelRow('general', at: 1));
+      relay.put(channelRow('other', at: 2));
+      if (savedPlan) {
+        flags = MemoryActivityFlagStorage(
+          ActivityFlags(mutesMoved: true, progress: '{"plan":["other"]}'),
+        );
+      }
+      final writer = reopen();
+      expect(await writer.flush(), isTrue);
+      writer.cutoff = ['general'];
+      final marks = [
+        ReadIntent.markRead('general', 'a' * 64),
+        const ReadIntent.markUnread('general'),
+      ];
+      writer.recordMarks(marks);
+      expect(await writer.flush(), isTrue);
+      final disk = sqlite3.open(root.listSync().single.path);
+      addTearDown(disk.close);
+      disk.execute("UPDATE metadata SET value=? WHERE key='cutoff'", [
+        savedPlan ? '{' : '[1]',
+      ]);
+      expect(disk.updatedRows, 1);
+
+      final restored = reopen();
+      expect(await restored.flush(), isTrue);
+      expect(disk.select("SELECT 1 FROM metadata WHERE key='cutoff'"), isEmpty);
+      final run = start(_Source(channels: [unreadGeneral]), writer: restored);
+      await trigger(run);
+      expect(sent(), [
+        carry(savedPlan ? 'other' : 'general'),
+        for (final mark in marks) mark.toWire(),
+      ]);
+      expect(restored.hasWork, isFalse);
+    });
+  }
+
   test('a frozen cutoff survives a corrupt edit and an early tap', () async {
     const key = 'buzz-v1-mute-edits.v1:scope';
     await prefs.setStringList(key, ['cutoff:["general"]', '{broken']);

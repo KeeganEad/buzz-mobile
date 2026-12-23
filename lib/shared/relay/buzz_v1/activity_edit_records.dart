@@ -146,21 +146,29 @@ Future<EditWindow> updateEditRecords({
     if (head.isEmpty && !restoring && support == null) {
       db.execute("DELETE FROM metadata WHERE key='cutoff'");
     }
-    final frozen = restoring
-        ? (db
-                  .select("SELECT value FROM metadata WHERE key='cutoff'")
-                  .firstOrNull?['value']
-              as String?)
-        : null;
-    final plan = frozen == null
-        ? null
-        : List<String>.from(jsonDecode(frozen) as List);
+    final plan = restoring ? _restoreCutoff(db) : null;
     db.execute('COMMIT');
     return (head: head, cutoff: plan, full: full);
   } finally {
     db.close();
   }
 });
+
+List<String>? _restoreCutoff(Database db) {
+  final raw = db
+      .select("SELECT value FROM metadata WHERE key='cutoff'")
+      .firstOrNull?['value'];
+  if (raw == null) return null;
+  try {
+    return List<String>.from(jsonDecode(raw as String) as List);
+  } on Object catch (error) {
+    if (error is! FormatException && error is! TypeError) rethrow;
+    // Let carryover use its journal or take a fresh snapshot. A broken
+    // cutoff would otherwise block both restore and the next cutoff insert.
+    db.execute("DELETE FROM metadata WHERE key='cutoff'");
+    return null;
+  }
+}
 
 ReadIntent _decode(String raw) {
   final value = jsonDecode(raw) as Map;

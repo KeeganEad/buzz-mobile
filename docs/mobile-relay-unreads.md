@@ -73,6 +73,12 @@ the phone can still send it. Recovery can request up to two batches per
 pass and retry later. Queued read and unread marks wait until carryover
 finishes.
 
+If the queue's saved cutoff is unreadable, the phone keeps the queued
+edits and uses the separately saved carryover plan. Without that plan,
+it takes a fresh snapshot. An unread that was visible at the original
+cutoff but is missing from the new snapshot may not transfer. The phone
+doesn't show a notice.
+
 Legacy per-message flags live only in memory. There is no durable message
 history to import from those flags. The first writer release must capture
 new Mark unread actions, including Activity overrides. For a message, queue
