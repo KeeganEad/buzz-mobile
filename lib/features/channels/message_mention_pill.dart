@@ -447,10 +447,15 @@ class _IdentityLinkPill extends HookConsumerWidget {
   Map<String, String> mentionNames,
 ) {
   final read = readMentionTags(tags);
-  // A workflow's owner attribution names no one in the text.
+  // Matched in any case, as [tagsAddress] and notifications match them, so a
+  // name an uppercase `p` key notified doesn't draw as not notified. A
+  // workflow's owner attribution names no one in the text.
   final addressed = {
-    for (final pubkey in read.mentions)
-      if (tagsAddress(tags, pubkey)) pubkey,
+    for (final tag in tags)
+      if (tag.length >= 2 && tag[0] == 'p')
+        if (tag[1].toLowerCase() case final pubkey
+            when isMentionKey(pubkey) && tagsAddress(tags, pubkey))
+          pubkey,
   };
   bool unnamed(String pubkey) =>
       mentionIdentityLinkName(pubkey, mentionNames[pubkey]) == null;
@@ -474,5 +479,8 @@ class _IdentityLinkPill extends HookConsumerWidget {
       }
     });
   }
-  return (named: {...read.mentions, ...read.references}, addressed: addressed);
+  return (
+    named: {...read.mentions, ...addressed, ...read.references},
+    addressed: addressed,
+  );
 }

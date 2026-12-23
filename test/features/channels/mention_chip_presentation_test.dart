@@ -324,6 +324,19 @@ void main() {
           false,
         ),
         (
+          // Notifications match a `p` key in any case.
+          'an uppercase p key',
+          [
+            ['h', 'room'],
+            ['mention', _personKey],
+            ['p', _alice.toUpperCase()],
+          ],
+          true,
+          false,
+          true,
+          false,
+        ),
+        (
           // Owner attribution names who owns a workflow's message; the relay
           // adds a plain `p` tag when the workflow notifies its owner.
           "a workflow's owner attribution",
