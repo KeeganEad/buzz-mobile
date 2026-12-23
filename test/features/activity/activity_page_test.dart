@@ -3,6 +3,10 @@ import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/shared/activity/marked_messages.dart';
 import 'package:buzz/shared/activity/solo_preview_invalidations.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import '../../shared/relay/buzz_v1/recorded_marks.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart'
+    show ObservedUnreadEvent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
@@ -1955,6 +1959,10 @@ void main() {
     testWidgets(
       'cleared DM preview respects coverage on the next read: $mode',
       (tester) async {
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+        final sink = RecordedMarks();
+        final self = '1' * 64;
         final type = ValueNotifier(InboxFilter.all);
         addTearDown(type.dispose);
         final mentionFirst = mode == 'mention first';
@@ -1977,7 +1985,9 @@ void main() {
           createdAt: now - age,
           channelId: chat.id,
           channelName: chat.name,
-          tags: const [],
+          tags: [
+            ['p', self],
+          ],
           category: mentionFirst && age == 1 ? 'mention' : 'activity',
         );
         final old = post('old', 1000);
@@ -1994,8 +2004,15 @@ void main() {
           await buildTestable(
             channels: [chat],
             typeFilter: type,
+            overrides: [
+              myPubkeyProvider.overrideWithValue(self),
+              buzzV1ActivityProvider.overrideWith(() => sink),
+            ],
             manualChannels: Provider<List<Channel>>((_) => []),
-            readContexts: {chat.id: now - 900},
+            readContexts: {
+              chat.id: now - 900,
+              if (partial) 'msg:new-2': now - 2,
+            },
             groups: groups,
             feed: HomeFeedResponse(
               mentions: [],
@@ -2017,11 +2034,14 @@ void main() {
         await tester.drag(_unreadRow(old.id), const Offset(-600, 0));
         await tester.pumpAndSettle();
         expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+        expect(sink.marks, isEmpty);
         final firstWrites = Map.of(reads.writes);
         reads.writes.clear();
         events = [
           for (var i = 1; i <= (partial || mentionFirst ? 2 : 500); i++)
             post('new-$i', i),
+          if (partial)
+            for (var i = 0; i < 28; i++) post('covered-$i', 900 + i),
         ];
         if (!home) {
           (scope.read(activityProvider.notifier) as _FakeActivityNotifier)
@@ -2035,6 +2055,9 @@ void main() {
                 ),
               );
         }
+        if (partial) {
+          reads.markContextUnread('msg:covered-0', channelId: chat.id);
+        }
         scope.invalidate(groups);
         await tester.pumpAndSettle();
         if (mentionFirst) {
@@ -2045,11 +2068,17 @@ void main() {
           expect(reads.writes[msgContextKey('new-1')], now - 1);
           expect(reads.writes[chat.id] ?? 0, lessThan(now - 2));
           reads.writes.clear();
+          sink.marks.clear();
           type.value = InboxFilter.all;
           await tester.pumpAndSettle();
         }
         await tester.drag(_unreadRow('new-1'), const Offset(-600, 0));
         await tester.pumpAndSettle();
+        expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+        expect(
+          sink.marks.map((m) => m.toWire()['message_id']),
+          unorderedEquals(['new-1', if (partial) 'new-2']),
+        );
         expect(
           [firstWrites, reads.writes],
           [
@@ -2060,6 +2089,20 @@ void main() {
               {chat.id: now - 1},
           ],
         );
+        if (partial) {
+          // Once the DM timestamp covers the entire group, clearing a new
+          // reminder should only remove the displayed flag.
+          reads.markContextRead(chat.id, now);
+          reads.writes.clear();
+          sink.marks.clear();
+          reads.markContextUnread('msg:covered-0', channelId: chat.id);
+          await tester.pumpAndSettle();
+          await tester.drag(_unreadRow('new-1'), const Offset(-600, 0));
+          await tester.pumpAndSettle();
+          expect(scope.read(readStateProvider).forcedUnreadContexts, isEmpty);
+          expect(sink.marks, isEmpty);
+          expect(reads.writes, isEmpty);
+        }
       },
     );
   }
@@ -3473,6 +3516,81 @@ void main() {
     expect(reads, {'msg:ag1': testAgent.createdAt});
   });
 
+  testWidgets(
+    'Solo recap swipe reads locally with or without a separate mention',
+    (tester) async {
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      final self = '1' * 64;
+      for (final separate in [true, false]) {
+        final shown = FeedItem(
+          id: testAgent.id,
+          kind: 9,
+          pubkey: testAgent.pubkey,
+          content: testAgent.content,
+          createdAt: testAgent.createdAt,
+          channelId: testAgent.channelId,
+          channelName: testAgent.channelName,
+          tags: [
+            if (separate) ['p', self],
+          ],
+          category: testAgent.category,
+        );
+        final sink = RecordedMarks();
+        final groups = Provider<List<AttentionGroup>?>(
+          (ref) => [
+            if (separate)
+              (events: [testMention], soloMarks: const <String, int>{}),
+            (events: [shown], soloMarks: {'ag1': testAgent.createdAt}),
+          ],
+        );
+        await tester.pumpWidget(
+          await buildTestable(
+            groups: groups,
+            overrides: [
+              myPubkeyProvider.overrideWithValue(self),
+              buzzV1ActivityProvider.overrideWith(() => sink),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+          listen: false,
+        );
+        final channels =
+            scope.read(channelsProvider.notifier) as _FakeChannelsNotifier;
+        channels.observed = {
+          'ch1': {
+            'ag1': ObservedUnreadEvent(
+              id: 'ag1',
+              createdAt: testAgent.createdAt,
+              rootId: null,
+              highPriority: false,
+              countsTowardBadge: true,
+              channelCatchUp: true,
+            ),
+          },
+        };
+        await tester.drag(_unreadRow('ag1'), const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        expect(
+          scope.read(readStateProvider).contexts['activity:ch1'],
+          testAgent.createdAt,
+        );
+        expect(sink.marks.map((m) => m.toWire()), [
+          if (separate)
+            {
+              'type': 'mark_read',
+              'target': {'channel_id': 'ch1'},
+              'message_id': 'ag1',
+            },
+        ]);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
   testWidgets('Solo coverage stays separate from unread agent activity', (
     tester,
   ) async {
@@ -4094,6 +4212,81 @@ void main() {
       agentActivity: const [],
     );
 
+    testWidgets(
+      'People keeps a saved channel bot opener out of a human broadcast read',
+      (tester) async {
+        BuzzV1ActivitySwitch.debugEnabledOverride = true;
+        addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+        final sink = RecordedMarks();
+        final self = '1' * 64;
+        final bot = FeedItem(
+          id: threadIdRoot1,
+          kind: 9,
+          pubkey: alice,
+          content: 'Bot opener',
+          createdAt: now - 300,
+          channelId: 'ch1',
+          channelName: 'general',
+          tags: [
+            ['p', self],
+          ],
+          category: 'mention',
+        );
+        final sender = ValueNotifier('Anyone');
+        addTearDown(sender.dispose);
+        await tester.pumpWidget(
+          await buildTestable(
+            manualChannels: Provider<List<Channel>>((_) => []),
+            groups: Provider<List<AttentionGroup>?>((_) => null),
+            senderFilter: sender,
+            feed: HomeFeedResponse(
+              mentions: [olderMention, bot],
+              activity: [broadcast],
+              agentActivity: [],
+              needsAction: [],
+            ),
+            overrides: [
+              myPubkeyProvider.overrideWithValue(self),
+              buzzV1ActivityProvider.overrideWith(() => sink),
+              channelMembersProvider('ch1').overrideWith(
+                (ref) async => [
+                  ChannelMember(
+                    pubkey: alice,
+                    role: 'bot',
+                    joinedAt: DateTime(2025),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(ActivityPage)),
+        );
+        final reads =
+            scope.read(readStateProvider.notifier) as _FakeReadStateNotifier;
+        scope.read(markedMessagesProvider.notifier).remember(bot);
+        reads.markContextUnread(msgContextKey(bot.id), channelId: 'ch1');
+        await tester.pumpAndSettle();
+        sender.value = 'Agents';
+        await tester.pumpAndSettle();
+        expect(_unreadRow(bot.id), findsOneWidget);
+        sender.value = 'People';
+        await tester.pumpAndSettle();
+        await tester.drag(_unreadRow(broadcast.id), const Offset(-600, 0));
+        await tester.pumpAndSettle();
+        expect(sink.marks, isEmpty);
+        expect(reads.writes, {
+          msgContextKey(broadcast.id): broadcast.createdAt,
+        });
+        expect(
+          scope.read(readStateProvider).isForcedUnread(msgContextKey(bot.id)),
+          isTrue,
+        );
+      },
+    );
+
     testWidgets('cleared preview preserves full thread and broadcast reads', (
       tester,
     ) async {
@@ -4235,6 +4428,11 @@ class _ErrorActivityNotifier extends ActivityNotifier {
 }
 
 class _FakeChannelsNotifier extends ChannelsNotifier {
+  Map<String, Map<String, ObservedUnreadEvent>>? observed;
+  @override
+  Map<String, Map<String, ObservedUnreadEvent>>
+  get observedUnreadEventsByChannel =>
+      observed ?? super.observedUnreadEventsByChannel;
   @override
   bool hasCompleteUnreadWindow(String id) => true;
   final List<Channel> _channels;
@@ -4294,7 +4492,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
   }
 
   @override
-  bool clearForcedUnread(String contextId) {
+  bool clearForcedUnread(String contextId, {bool automatic = false}) {
     state = ReadStateState(
       isReady: true,
       pubkey: state.pubkey,
@@ -4345,6 +4543,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
     writes[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);

@@ -1,9 +1,14 @@
+import 'dart:io';
+import 'package:buzz/shared/relay/buzz_v1/activity_mute_edits.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart'
+    show outboxDirectoryLookupProvider;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -15,6 +20,9 @@ import 'package:buzz/shared/read_state/thread_follows_format.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_carryover.dart';
+import 'package:buzz/shared/theme/theme_provider.dart' show savedPrefsProvider;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:fake_async/fake_async.dart';
@@ -60,7 +68,15 @@ void main() {
   bool Function()? lastCanSend;
   bool Function()? discoveryCanSend;
 
-  setUp(() {
+  late SharedPreferences prefs;
+  late Directory root;
+  late TestCarrySource carry;
+  setUp(() async {
+    root = Directory.systemTemp.createTempSync('activity-edits-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+    carry = TestCarrySource();
     saved = {};
     relay = FakeBuzzV1Relay(pubkey: _keys.public)
       ..put(channelRow('general', at: 1, unread: true));
@@ -82,8 +98,11 @@ void main() {
   late TestSettled settled;
   late _Members members;
   final other = nostr.Keys.generate();
+  late void Function() stopWatching;
   ProviderContainer start({
+    Future<Directory?> Function()? lookup,
     bool enabled = true,
+    bool carryState = false,
     HostedRelayAuth? auth,
     _Follows? readState,
   }) {
@@ -91,6 +110,12 @@ void main() {
     BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
     final container = ProviderContainer(
       overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        outboxDirectoryLookupProvider.overrideWithValue(
+          lookup ?? () async => root,
+        ),
+        buzzV1CarrySourceProvider.overrideWithValue(carry),
+        buzzV1CarryChangesProvider.overrideWith((ref) => null),
         ageSignalProvider.overrideWith(
           () => AgeSignalNotifier(
             requestSignal: () async => {'status': 'signal', 'ageUpper': 16},
@@ -119,6 +144,7 @@ void main() {
           if (answer is bool) {
             return (
               activity: answer,
+              carryState: carryState,
               followSync: followSync,
               signalAuthor: signalListed ? signalAuthor : null,
             );
@@ -160,13 +186,261 @@ void main() {
     // Held as the app root holds them.
     container
       ..listen(appLifecycleProvider, (_, _) {})
-      ..listen(relaySessionProvider, (_, _) {})
-      ..listen(buzzV1ActivityProvider, (_, _) {});
+      ..listen(relaySessionProvider, (_, _) {});
+    stopWatching = container.listen(buzzV1ActivityProvider, (_, _) {}).close;
     container.read(_settledProvider);
     return container;
   }
 
   List<String> queries() => [for (final r in relay.requests) r.url.query];
+
+  test(
+    'a temporary directory lookup failure retries in place before dispatch',
+    () {
+      fakeAsync((clock) {
+        carry.carryInputs = const CarryInputs(
+          contexts: {'general': 5},
+          overridden: {},
+          channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+        );
+        var attempts = 0;
+        final container = start(
+          lookup: () async {
+            if (++attempts == 1) {
+              throw StateError('Temporary directory failure');
+            }
+            return root;
+          },
+        );
+        final key = activityStorageKey(
+          _keys.public,
+          'https://relay.example.org',
+        );
+        final writer = container.read(activityMuteEditsProvider(key));
+        // A thread read survives a carry on its parent channel.
+        final action = ReadIntent.markThrough(
+          'general',
+          'a' * 64,
+          rootId: 'c' * 64,
+        );
+        container.read(buzzV1ActivityProvider.notifier).recordMarks([action]);
+        clock.flushMicrotasks();
+        expect(relay.intents, isEmpty);
+        settled.set(true);
+        clock.elapse(const Duration(seconds: 30));
+        expect(attempts, 2);
+        expect(relay.intents, [
+          const ReadIntent.carryUnread('general').toWire(),
+          action.toWire(),
+        ]);
+        expect(writer.hasWork, isFalse);
+      });
+    },
+  );
+
+  test(
+    'early tap with unreadable saved flags leaves only earlier work',
+    () async {
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      await prefs.setStringList('buzz-v1-activity-steps.v1:$key', [
+        'migration.v1:{',
+      ]);
+      holdDiscovery = Completer<void>();
+      final container = start(carryState: true);
+      await pumpEventQueue();
+      final edits = container.read(activityMuteEditsProvider(key));
+      edits.record('previous', false);
+      await edits.flush();
+      container.read(channelMutesProvider.notifier).muteChannel('general');
+      await edits.flush();
+      holdDiscovery!.complete();
+      await pumpEventQueue();
+      await edits.flush();
+      final restored = ActivityMuteEdits(prefs, key, () async => root);
+      expect((await restored.savedBatch()).map((e) => e.channelId), [
+        'previous',
+      ]);
+    },
+  );
+
+  for (final reason in ['restricted', 'removed', 'unreadable']) {
+    test('mute stays local when the account is $reason', () async {
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      if (reason == 'unreadable') {
+        await prefs.setStringList('buzz-v1-activity-steps.v1:$key', [
+          'migration.v1:{',
+        ]);
+      }
+      final container = start();
+      await pumpEventQueue();
+      if (reason == 'restricted') {
+        await container.read(ageSignalProvider.notifier).request();
+      }
+      if (reason == 'removed') members.leave();
+      container.read(channelMutesProvider.notifier).muteChannel('general');
+      expect(
+        await container.read(activityMuteEditsProvider(key)).savedBatch(),
+        isEmpty,
+      );
+    });
+  }
+
+  for (final absence in [false, 404, 410]) {
+    for (final pending in [false, true]) {
+      test(
+        'mute stays local on upgrade (absence $absence, pending $pending)',
+        () async {
+          advertised = absence is int
+              ? Nip11StatusException(
+                  absence,
+                  Uri.parse('https://relay.example.org'),
+                )
+              : false;
+          if (pending) holdDiscovery = Completer<void>();
+          final container = start(carryState: true);
+          await pumpEventQueue();
+          expect(discovered, isNotEmpty);
+          container.read(channelMutesProvider.notifier).muteChannel('general');
+          final key = activityStorageKey(
+            _keys.public,
+            'https://relay.example.org',
+          );
+          final edits = container.read(activityMuteEditsProvider(key));
+          await edits.flush();
+          holdDiscovery?.complete();
+          await pumpEventQueue();
+          carry.mutes = {};
+          advertised = true;
+          settled.set(true);
+          container.invalidate(buzzV1ActivityProvider);
+          await pumpEventQueue();
+          expect(discovered.length, greaterThan(1));
+          expect(relay.intents, isEmpty);
+          expect(await edits.savedBatch(), isEmpty);
+        },
+      );
+    }
+  }
+  test(
+    'a temporary discovery failure keeps a tap for the next successful check',
+    () async {
+      advertised = Nip11StatusException(
+        503,
+        Uri.parse('https://relay.example.org'),
+      );
+      holdDiscovery = Completer<void>();
+      final container = start(carryState: true);
+      await pumpEventQueue();
+      container.read(channelMutesProvider.notifier).muteChannel('general');
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      final edits = container.read(activityMuteEditsProvider(key));
+      holdDiscovery!.complete();
+      await pumpEventQueue();
+      expect(await edits.savedBatch(), isEmpty);
+      expect(edits.hasWork, isTrue);
+      advertised = true;
+      container.invalidate(buzzV1ActivityProvider);
+      await pumpEventQueue();
+      expect(
+        (await edits.savedBatch()).single.toWire(),
+        const ReadIntent.setState('general', muted: true).toWire(),
+      );
+    },
+  );
+
+  test('a known unsupported relay does not collect read marks', () async {
+    advertised = false;
+    final container = start();
+    container.read(buzzV1ActivityProvider.notifier).recordMarks([
+      ReadIntent.markUnread('pending'),
+    ]);
+    await pumpEventQueue();
+    expect(discovered, isNotEmpty);
+    final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+    final edits = container.read(activityMuteEditsProvider(key));
+    expect((await edits.savedBatch()).single.channelId, 'pending');
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    for (var i = 0; i < 200; i++) {
+      notifier.recordMarks([ReadIntent.markThrough('channel$i', 'a' * 64)]);
+    }
+    await pumpEventQueue();
+    expect((await edits.savedBatch()).single.channelId, 'pending');
+    expect(relay.intents, isEmpty);
+  });
+
+  test(
+    'discovery protects only the import, not an early explicit mute',
+    () async {
+      carry.mutes = {'general'};
+      final container = start(carryState: true);
+      container.read(buzzV1ActivityProvider);
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      final edits = container.read(activityMuteEditsProvider(key));
+      container.read(channelMutesProvider.notifier).muteChannel('general');
+      await edits.flush();
+      expect(relay.intents, isEmpty);
+      settled.set(true);
+      await pumpEventQueue();
+      expect(relay.intents, [
+        const ReadIntent.carryState('general', muted: true).toWire(),
+        const ReadIntent.setState('general', muted: true).toWire(),
+      ]);
+    },
+  );
+
+  test('the carryover follows NIP-RS live: while it reloads, nothing is '
+      'carried from what it shows', () async {
+    carry.mutes = null;
+    final container = start();
+    final read = ReadIntent.markThrough('general', 'a' * 64);
+    container.read(buzzV1ActivityProvider.notifier).recordMarks([read]);
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    settled.set(true);
+    await pumpEventQueue();
+    settled.set(false);
+    await pumpEventQueue();
+
+    carry
+      ..mutes = {}
+      ..carryInputs = const CarryInputs(
+        contexts: {},
+        overridden: {},
+        channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+      );
+    await notifier.syncActivity();
+    await pumpEventQueue();
+    expect(relay.intents, isEmpty, reason: 'NIP-RS is reloading');
+
+    carry.carryInputs = const CarryInputs(
+      contexts: {'general': 5},
+      overridden: {},
+      channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+    );
+    settled.set(true);
+    await pumpEventQueue();
+    expect(relay.intents, [
+      {
+        'type': 'carry_unread',
+        'target': {'channel_id': 'general'},
+      },
+    ], reason: 'The earlier read must not clear the newly carried unread');
+
+    final before = relay.requests.length;
+    session.set(SessionStatus.reconnecting);
+    final next = ReadIntent.markThrough('general', 'b' * 64);
+    notifier.recordMarks([next]);
+    await notifier.flushMarks();
+    expect(relay.requests.length, before);
+    session.set(SessionStatus.connected);
+    await pumpEventQueue();
+    expect(
+      relay.intents.last,
+      next.toWire(),
+      reason: 'Offline admission should not start a failed POST backoff',
+    );
+    expect(relay.requests.skip(before).map((r) => r.method), ['POST']);
+  });
 
   test(
     'committed leave blocks dispatch while the active config is stale',
@@ -407,7 +681,7 @@ void main() {
   });
 
   test('follow sync shares Retry-After both ways with transfers, runs while '
-      'transfer is ineligible, skips follows on applied transfer, and retires '
+      'transfer is ineligible, checks follows after transfer, and retires '
       'when 404 rediscovery drops follow support', () {
     fakeAsync((async) {
       const channel = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
@@ -429,7 +703,7 @@ void main() {
       async.flushMicrotasks();
       expect(relay.followOf(hex('1'))?['follow'], 'followed');
 
-      // 2. An applied transfer refreshes activity alone, not /me/follows.
+      // 2. The transfer refresh lacks a covered range, so check follows.
       settled.set(true);
       int followReads() => relay.requests
           .where((r) => r.url.path == '/buzz/v1/me/follows')
@@ -437,7 +711,7 @@ void main() {
       final readsBeforeTransfer = followReads();
       reader.transferUnreads(one);
       async.flushMicrotasks();
-      expect(followReads(), readsBeforeTransfer);
+      expect(followReads(), readsBeforeTransfer + 1);
 
       // 3. Transfer 429 Retry-After defers a follow tap until the shared
       // deadline expires, then retries and sends it.
@@ -483,6 +757,196 @@ void main() {
     });
   });
 
+  const room = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
+  int followReads() =>
+      relay.requests.where((r) => r.url.path.endsWith('/follows')).length;
+  void reconnect() {
+    session.set(SessionStatus.reconnecting);
+    session.set(SessionStatus.connected);
+  }
+
+  for (final missing in [404, 410]) {
+    test(
+      'follows alone lose support ($missing) and return with the same list',
+      () {
+        fakeAsync((async) {
+          followSync = true;
+          relay.follow(room, hex('1'), 'unfollowed', 60);
+          final container = start();
+          async.flushMicrotasks();
+          expect(container.read(relayThreadFollowsProvider), isNotEmpty);
+          followSync = false;
+          relay.failAfter(1, http.Response('', missing));
+          container.read(buzzV1ActivityProvider.notifier).syncActivity();
+          async.flushMicrotasks();
+          expect(discovered, hasLength(2));
+          expect(container.read(relayThreadFollowsProvider), isEmpty);
+          expect(container.read(buzzV1ActivityProvider), isNotNull);
+          followSync = true;
+          reconnect();
+          async.elapse(const Duration(seconds: 11));
+          expect(
+            container
+                .read(relayThreadFollowsProvider)[threadFollowKey(
+                  room,
+                  hex('1'),
+                )]
+                ?.follow,
+            RelayFollowState.unfollowed,
+          );
+          (container.read(readStateProvider.notifier) as _Follows).choose({
+            threadFollowKey(room, hex('2')): (follow: true, at: 80),
+          });
+          async.flushMicrotasks();
+          expect(relay.followOf(hex('2'))?['follow'], 'followed');
+        });
+      },
+    );
+  }
+
+  for (final pending in [false, true]) {
+    test(
+      'background during reconnect keeps forced follows (signal wait $pending)',
+      () {
+        fakeAsync((async) {
+          followSync = true;
+          signalListed = pending;
+          final container = start();
+          async.flushMicrotasks();
+          expect(followReads(), 1);
+          if (pending) lifecycle.set(AppLifecycleState.paused);
+          session.set(SessionStatus.reconnecting);
+          if (pending) lifecycle.set(AppLifecycleState.resumed);
+          session.set(SessionStatus.connected);
+          async.elapse(const Duration(milliseconds: 200));
+          expect(followReads(), 1);
+          lifecycle.set(AppLifecycleState.paused);
+          async.flushMicrotasks();
+          relay.follow(room, hex('1'), 'unfollowed', 60);
+          relay.queued.add(_delta(0, 1, changed: true));
+          lifecycle.set(AppLifecycleState.resumed);
+          async.elapse(const Duration(seconds: 12));
+          expect(followReads(), 2);
+          expect(
+            container.read(relayThreadFollowsProvider),
+            contains(threadFollowKey(room, hex('1'))),
+          );
+        });
+      },
+    );
+  }
+
+  test('a reconnect during an earlier follow GET takes one fresh pass', () {
+    fakeAsync((async) {
+      followSync = true;
+      final first = Completer<http.Response>();
+      relay.queued.addAll([
+        http.Response(
+          jsonEncode({
+            'rows': [],
+            'totals': {
+              'channel': 0,
+              'dm': 0,
+              'solo': 0,
+              'thread': 0,
+              'mention': 0,
+            },
+            'marker': '1.0',
+          }),
+          200,
+        ),
+        first.future,
+      ]);
+      final container = start();
+      async.flushMicrotasks();
+      expect(followReads(), 1);
+      relay.follow(room, hex('1'), 'unfollowed', 60);
+      reconnect();
+      async.elapse(const Duration(seconds: 11));
+      first.complete(
+        http.Response(
+          '{"follows":[],"next":0,"more":false,"reset":false}',
+          200,
+        ),
+      );
+      async.flushMicrotasks();
+      expect(followReads(), 2);
+      expect(
+        container.read(relayThreadFollowsProvider),
+        contains(threadFollowKey(room, hex('1'))),
+      );
+    });
+  });
+
+  for (final duringReady in [false, true]) {
+    for (final reset in [true, false]) {
+      test(
+        'signal without a follow range picks up a remote mute (reset $reset, ready $duringReady)',
+        () {
+          fakeAsync((async) {
+            followSync = true;
+            signalListed = true;
+            final container = start();
+            async.flushMicrotasks();
+            expect(followReads(), 1);
+            relay.follow(room, hex('1'), 'unfollowed', 60);
+            final before = relay.requests.length;
+            if (duringReady) {
+              session.follows.last.onStatus(RelaySubscriptionStatus.ready);
+              async.elapse(const Duration(seconds: 9));
+            }
+            if (reset) relay.expired.add(relay.marker);
+            session.signal();
+            async.elapse(const Duration(seconds: 3));
+            final pages = relay.requests
+                .skip(before)
+                .where((r) => r.url.path.endsWith('/activity'));
+            expect(pages.first.url.queryParameters, contains('since'));
+            expect(pages, hasLength(reset ? 2 : 1));
+            if (reset) {
+              expect(pages.last.url.queryParameters, isNot(contains('since')));
+            }
+            expect(followReads(), 2);
+            final choices = container.read(relayThreadFollowsProvider);
+            expect(
+              choices[threadFollowKey(room, hex('1'))]?.follow,
+              RelayFollowState.unfollowed,
+            );
+          });
+        },
+      );
+    }
+  }
+  test('signal reads consume covered ranges and fetch changes and gaps', () {
+    fakeAsync((async) {
+      followSync = true;
+      signalListed = true;
+      final container = start();
+      async.flushMicrotasks();
+      for (var i = 0; i < 5; i++) {
+        relay.queued.add(_delta(i, i + 1, changed: false));
+        session.signal();
+        async.elapse(const Duration(seconds: 3));
+        relay.queued.add(_delta(i + 1, i + 1, changed: false));
+        reconnect();
+        async.elapse(const Duration(seconds: 11));
+        expect(followReads(), 1);
+      }
+      relay.follow(room, hex('1'), 'unfollowed', 60);
+      relay.queued.add(_delta(5, 6, changed: true));
+      session.signal();
+      async.elapse(const Duration(seconds: 3));
+      expect(
+        container.read(relayThreadFollowsProvider),
+        contains(threadFollowKey(room, hex('1'))),
+      );
+      final before = followReads();
+      relay.queued.add(_delta(3, 4, changed: false));
+      session.signal();
+      async.elapse(const Duration(seconds: 3));
+      expect(followReads(), before + 1);
+    });
+  });
   test('first follows read waits for confirmed membership', () async {
     followSync = true;
     final container = start();
@@ -575,7 +1039,7 @@ void main() {
     });
   }
 
-  test('follows are read on every reconnect and join, but not again on a quick '
+  test('follows are read on reconnect, join and an uncovered quick '
       'return to the app', () async {
     const channel = 'a5f83450-f4a9-41a6-8190-73d99d534a8e';
     followSync = true;
@@ -587,28 +1051,28 @@ void main() {
     lifecycle.set(AppLifecycleState.paused);
     lifecycle.set(AppLifecycleState.resumed);
     await pumpEventQueue();
-    expect(reads(), 1);
+    expect(reads(), 2);
     lifecycle.set(AppLifecycleState.paused);
     session.set(SessionStatus.reconnecting);
     lifecycle.set(AppLifecycleState.resumed);
     session.set(SessionStatus.connected);
     await pumpEventQueue();
-    expect(reads(), 2);
+    expect(reads(), 3);
     container.read(memberOf.notifier).state = {channel: false, 'new': false};
     await pumpEventQueue();
-    expect(reads(), 3);
+    expect(reads(), 4);
     // Also when the person was in none.
     container.read(memberOf.notifier).state = {};
     await pumpEventQueue();
     container.read(memberOf.notifier).state = {channel: false};
     await pumpEventQueue();
-    expect(reads(), 4);
+    expect(reads(), 5);
     // The channel list loading is not a join.
     container.read(memberOf.notifier).state = null;
     await pumpEventQueue();
     container.read(memberOf.notifier).state = {channel: false};
     await pumpEventQueue();
-    expect(reads(), 4);
+    expect(reads(), 5);
   });
 
   test('follows still refresh on foreground reconnect when signal EOSE resets '
@@ -626,9 +1090,11 @@ void main() {
           .length;
       expect(followReads(), 1);
 
-      // Signal EOSE after empty startup and read-state signals skip /me/follows.
+      // Both readiness and signal reads have a covered unchanged range.
+      relay.queued.add(_delta(0, 0, changed: false));
       session.follows.last.onStatus(RelaySubscriptionStatus.ready);
       async.elapse(const Duration(seconds: 10));
+      relay.queued.add(_delta(0, 0, changed: false));
       session.signal();
       async.elapse(const Duration(seconds: 2));
       expect(followReads(), 1);
@@ -653,6 +1119,7 @@ void main() {
       session.set(SessionStatus.connected);
       async.elapse(const Duration(seconds: 2));
       expect(followReads(), 3);
+      relay.queued.add(_delta(0, 0, changed: false));
       session.follows.last.onStatus(RelaySubscriptionStatus.ready);
       async.elapse(const Duration(seconds: 10));
 
@@ -668,17 +1135,18 @@ void main() {
       async.flushMicrotasks();
       expect(relay.requests.where((r) => r.method == 'POST'), isEmpty);
 
+      relay.queued.add(_delta(0, 0, changed: false));
       session.signal();
       async.elapse(const Duration(seconds: 2));
-      // Recovery honors the one-minute follows floor while still sending the
+      // The covered range skips a follow read while still sending the
       // follow saved during the refusal.
       expect(followReads(), 3);
       expect(relay.requests.where((r) => r.method == 'POST'), hasLength(1));
 
-      // A quick return on the same connection keeps the one-minute follows
-      // floor, while reconnect forces follows in both orders: before the read
+      // A covered quick return skips follows. Exercise reconnect before a read
       // (interrupting a same-socket fallback) and during an in-flight resume
       // read sharing the same store.sync() future.
+      relay.queued.add(_delta(0, 0, changed: false));
       lifecycle.set(AppLifecycleState.paused);
       async.flushMicrotasks();
       lifecycle.set(AppLifecycleState.resumed);
@@ -1257,6 +1725,10 @@ void main() {
     bool Function()? given;
     final container = ProviderContainer(
       overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        outboxDirectoryLookupProvider.overrideWithValue(() async => root),
+        buzzV1CarrySourceProvider.overrideWithValue(carry),
+        buzzV1CarryChangesProvider.overrideWith((ref) => null),
         hostedHttpClientFactoryProvider.overrideWithValue(({
           HttpTraffic traffic = HttpTraffic.api,
           bool Function()? canSend,
@@ -1269,6 +1741,7 @@ void main() {
               jsonEncode({
                 'buzz_v1': {'version': 2, 'base_path': '/buzz/v1'},
                 'supported_extensions': [
+                  'buzz-v1-carry-state',
                   'buzz-v1-follow-sync',
                   'buzz-v1-read-state-signal',
                 ],
@@ -1286,7 +1759,12 @@ void main() {
     bool sending() => true;
     expect(
       await discover(Uri.parse('https://relay.example.org'), canSend: sending),
-      (activity: true, followSync: true, signalAuthor: hex('2')),
+      (
+        activity: true,
+        carryState: true,
+        followSync: true,
+        signalAuthor: hex('2'),
+      ),
     );
     expect(given, same(sending));
     expect(seen.single.url, Uri.parse('https://relay.example.org/'));
@@ -1342,6 +1820,47 @@ void main() {
     );
     expect(queries(), ['limit=500']);
   });
+
+  for (final watched in [true, false]) {
+    for (final restrict in [true, false]) {
+      test(
+        'old Activity closes immediately on ${restrict ? "restriction" : "switch"} (watched: $watched)',
+        () {
+          fakeAsync((clock) {
+            signalListed = true;
+            final container = start();
+            clock.flushMicrotasks();
+            final allowed = lastCanSend!;
+            expect(allowed(), isTrue);
+            expect(session.follows.single.filter.toJson()['#p'], [
+              _keys.public,
+            ]);
+            final before = relay.requests.length;
+            if (!watched) stopWatching();
+            if (restrict) {
+              unawaited(container.read(ageSignalProvider.notifier).request());
+              clock.flushMicrotasks();
+            } else {
+              config.switchTo('https://other.example.org', nsec: other.nsec);
+            }
+            expect(allowed(), isFalse);
+            session.owner = Object();
+            reconnect();
+            clock.elapse(const Duration(minutes: 1));
+            for (final sub in session.follows.skip(1)) {
+              expect(sub.filter.toJson()['#p'], [other.public]);
+            }
+            for (final request in relay.requests.skip(before)) {
+              final token = request.headers['authorization']!.split(' ').last;
+              final event =
+                  jsonDecode(utf8.decode(base64.decode(token))) as Map;
+              expect(event['pubkey'], other.public);
+            }
+          });
+        },
+      );
+    }
+  }
 
   test('another relay gets its own discovery and saved list', () async {
     final container = start();
@@ -1670,4 +2189,27 @@ void main() {
       expect(queries(), ['limit=500']);
     });
   });
+}
+
+class TestCarrySource implements CarryoverSource {
+  Set<String>? mutes = {};
+  @override
+  bool confirmed = true;
+  @override
+  bool evidenceReady = true;
+  CarryInputs carryInputs = const CarryInputs(
+    contexts: {},
+    overridden: {},
+    channels: [],
+  );
+
+  @override
+  Set<String>? muted() => mutes;
+
+  @override
+  bool get storesNothing =>
+      carryInputs.contexts.isEmpty && carryInputs.overridden.isEmpty;
+
+  @override
+  CarryInputs inputs() => carryInputs;
 }

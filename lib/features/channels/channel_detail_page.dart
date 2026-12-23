@@ -1,3 +1,7 @@
+import '../../shared/relay/thread_reference.dart' show isBroadcastReply;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'package:buzz/shared/theme/expressive.dart';
 import 'package:buzz/shared/widgets/expressive_list.dart';
 import '../../shared/outbox/text_outbox_store.dart';
@@ -104,7 +108,7 @@ import 'typing_motion_preview.dart';
 import 'huddle_agents_provider.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
-import 'unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
 import 'date_formatters.dart';
@@ -148,6 +152,7 @@ import 'timeline_message.dart';
 import 'edit_authority.dart';
 
 part 'channel_detail_page/message_list.dart';
+part 'channel_detail_page/reading_dwell.dart';
 part 'channel_detail_page/initial_thread_route.dart';
 part 'channel_detail_page/jump_to_oldest_unread_button.dart';
 part 'channel_detail_page/row_cache.dart';
@@ -635,6 +640,45 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isAppInUse(useAppLifecycleState()) &&
         (ModalRoute.of(context)?.isCurrent ?? true) &&
         ConversationPaneScope.isActiveOf(context);
+    // The directory timestamp can precede the messages. Key the relay
+    // effect on the actual timeline anchor, including when a reply is last.
+    String? openAnchor() {
+      if (!BuzzV1ActivitySwitch.enabled || openReadTimestamp == null) {
+        return null;
+      }
+      if (resolvedChannel.isForum) {
+        return ref.watch(
+          forumPostsProvider(channel.id).select((state) {
+            final posts = state.value?.posts;
+            if (posts == null) return null;
+            return latestReadAnchor(
+              posts,
+              openReadTimestamp,
+              time: (post) => post.createdAt,
+              eligible: (post) => post.kind == EventKind.forumPost,
+            )?.eventId;
+          }),
+        );
+      }
+      return latestReadAnchor<NostrEvent>(
+        relayMessagesState.value ?? const <NostrEvent>[],
+        openReadTimestamp,
+        time: (e) => e.createdAt,
+        eligible: (e) =>
+            EventKind.channelMessageEventKinds.contains(e.kind) &&
+            (e.threadReference.parentId == null || isBroadcastReply(e.tags)),
+      )?.id;
+    }
+
+    final anchor = openAnchor();
+    useEffect(() {
+      if (!readStateReady || !openReadActive || anchor == null) return null;
+      return deferReadStateUpdate(context, () {
+        ref.read(buzzV1ActivityProvider.notifier).recordAutomaticMarks([
+          ReadIntent.markThrough(channel.id, anchor),
+        ]);
+      });
+    }, [channel.id, readStateReady, openReadActive, anchor]);
     useEffect(() {
       if (!readStateReady || !openReadActive || openReadTimestamp == null) {
         return null;
@@ -642,7 +686,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return deferReadStateUpdate(context, () {
         ref
             .read(readStateProvider.notifier)
-            .markContextRead(channel.id, openReadTimestamp);
+            .markContextRead(channel.id, openReadTimestamp, fromOpen: true);
         ref
             .read(channelsProvider.notifier)
             .clearObservedUnreadCoveredByRead(channel.id, openReadTimestamp);

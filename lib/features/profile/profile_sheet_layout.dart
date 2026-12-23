@@ -125,6 +125,7 @@ class ProfileSheetLayout extends HookConsumerWidget {
     void measureHeader() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!context.mounted) return;
+        native?.avatarFlight?.checkReturn(avatarUrl);
         final box = heroKey.currentContext?.findRenderObject();
         final bubble = statusKey.currentContext?.findRenderObject();
         final actions = actionsKey.currentContext?.findRenderObject();

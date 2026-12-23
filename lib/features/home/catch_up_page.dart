@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import '../../shared/widgets/magnetic_stack.dart';
 import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/reduce_motion.dart';

@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'huddle_timeline.dart';
 import 'dart:async';
 
@@ -58,8 +61,10 @@ Map<String, int> readingMarks({
   bool flat = false,
   int? now,
   void Function(String scope)? onCatchUp,
+  void Function(List<ReadIntent>)? onRelayRead,
 }) {
   final marks = <String, int>{};
+  final direct = onRelayRead == null ? null : <ReadIntent>[];
   int? markerOf(String contextId) =>
       maxReadAt([marks[contextId], readState.effectiveTimestamp(contextId)]);
 
@@ -85,6 +90,17 @@ Map<String, int> readingMarks({
   void markMessage(TimelineMessage message) {
     if (needsMark(message)) {
       marks[msgContextKey(message.id)] = message.createdAt;
+      if (direct != null &&
+          self != null &&
+          isHighPriorityEvent(message.tags, self)) {
+        direct.add(
+          ReadIntent.markRead(
+            channelId,
+            message.id,
+            rootId: _threadRootOf(message),
+          ),
+        );
+      }
     }
   }
 
@@ -109,6 +125,8 @@ Map<String, int> readingMarks({
       markerOf: markerOf,
       now: now ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
       onCatchUp: onCatchUp,
+      direct: direct,
+      forced: threadRootId == null && readState.isForcedUnread(channelId),
     );
     if (catchUp != null) marks[catchUp.key] = catchUp.value;
   }
@@ -117,8 +135,14 @@ Map<String, int> readingMarks({
   if (liveBottom != null) markMessage(liveBottom);
 
   visible.forEach(markMessage);
+  if (direct != null && direct.isNotEmpty) onRelayRead!(direct);
   return marks;
 }
+
+void Function(List<ReadIntent>)? relayReadRecorder(WidgetRef ref) =>
+    BuzzV1ActivitySwitch.enabled
+    ? ref.read(buzzV1ActivityProvider.notifier).recordAutomaticMarks
+    : null;
 
 /// Ends the device-local unreads a dwell covers (NIP-RS Clearing). Call
 /// the result with each dwell's readable rows before reading them: rows
@@ -188,6 +212,26 @@ bool _showsNewest({
           : flat || message.parentId == null || _isBroadcast(message)),
 );
 
+/// A directory timestamp or a system notice can be newer than the
+/// last message the relay accepts as an anchor.
+T? latestReadAnchor<T extends Object>(
+  Iterable<T> messages,
+  int reached, {
+  required int Function(T) time,
+  required bool Function(T) eligible,
+}) {
+  T? latest;
+  for (final message in messages) {
+    final at = time(message);
+    if (at <= reached &&
+        (latest == null || at >= time(latest)) &&
+        eligible(message)) {
+      latest = message;
+    }
+  }
+  return latest;
+}
+
 /// The catch-up mark for [bottom], or null when it would read nothing new.
 MapEntry<String, int>? _catchUpMark({
   required String channelId,
@@ -196,30 +240,52 @@ MapEntry<String, int>? _catchUpMark({
   required String? threadRootId,
   required int? Function(String contextId) markerOf,
   required int now,
+  required List<ReadIntent>? direct,
+  required bool forced,
   void Function(String scope)? onCatchUp,
 }) {
   // The channel frontier covers top-level messages only (NIP-RS Write
   // Discipline), so a flat timeline whose bottom is a reply reads up to the
   // newest top-level message at or before it.
-  var reached = bottom.createdAt;
+  var anchor = bottom;
   if (threadRootId == null && _isThreadReply(bottom)) {
-    int? topLevel;
-    for (final message in loaded) {
-      if (_isThreadReply(message) || message.createdAt > reached) continue;
-      if (topLevel == null || message.createdAt > topLevel) {
-        topLevel = message.createdAt;
-      }
-    }
+    final topLevel = latestReadAnchor(
+      loaded,
+      bottom.createdAt,
+      time: (m) => m.createdAt,
+      eligible: (m) => !_isThreadReply(m),
+    );
     if (topLevel == null) return null;
-    reached = topLevel;
+    anchor = topLevel;
   }
   // Never read beyond the last rendered message: a message between that
   // row and a hidden lifecycle event may still arrive out of order.
+  final reached = anchor.createdAt;
   final cut = reached < now ? reached : now;
   final key = threadRootId != null ? threadContextKey(threadRootId) : channelId;
   onCatchUp?.call(key);
   final covered = markerOf(key);
-  if (covered != null && covered >= cut) return null;
+  final advances = covered == null || covered < cut;
+  if (direct != null && (advances || forced)) {
+    final target = anchor.isSystem
+        ? latestReadAnchor(
+            loaded,
+            reached,
+            time: (m) => m.createdAt,
+            eligible: (m) =>
+                !m.isSystem &&
+                (threadRootId == null
+                    ? !_isThreadReply(m)
+                    : _threadRootOf(m) == threadRootId),
+          )
+        : anchor;
+    if (target != null) {
+      direct.add(
+        ReadIntent.markThrough(channelId, target.id, rootId: threadRootId),
+      );
+    }
+  }
+  if (!advances) return null;
   return MapEntry(key, cut);
 }
 

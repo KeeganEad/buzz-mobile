@@ -1,3 +1,6 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import '../../shared/widgets/magnetic_stack.dart';
 import 'package:buzz/shared/widgets/expressive_list.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -88,10 +91,11 @@ import '../../shared/activity/thread_participation.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';
-import '../channels/unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';
+part 'activity_page/direct_reads.dart';
 part 'activity_page/sections.dart';
 part 'activity_page/retained_rows.dart';
 part 'activity_page/inbox_row.dart';
@@ -292,7 +296,7 @@ class ActivityPage extends HookConsumerWidget {
     }
     // Group saved and feed events together, once. A whole-conversation mark
     // has no message target and must never borrow an unrelated post.
-    final previewSources = <String, FeedItem>{};
+    final filteredFeed = _filterActivityFeed(allItems, covered, matches);
     final originalRows = <InboxItem, InboxItem>{};
     final previews = <String, FeedItem>{};
     final unavailable = <String>{};
@@ -302,7 +306,6 @@ class ActivityPage extends HookConsumerWidget {
         marks: marks,
         flagged: flagged,
         channelById: channelById,
-        allItems: allItems,
         manualHistory: manualHistory,
         covered: covered,
         localUnread: localState.unreadBaselines,
@@ -310,7 +313,7 @@ class ActivityPage extends HookConsumerWidget {
         matchesSender: (event) => includesSender(event, cached: true),
         legacy: legacy,
         manual: manual,
-        previewSources: previewSources,
+        filteredFeed: filteredFeed,
         recapRead: recapRead,
         reads: readState,
         previews: previews,
@@ -325,15 +328,13 @@ class ActivityPage extends HookConsumerWidget {
         originalRows,
         soloMarks,
         previews,
+        filteredFeed,
         isDm,
       );
     }
     final candidates = _activityRowsWithPreviews(
-      allItems,
-      covered,
-      matches,
+      filteredFeed,
       previews,
-      previewSources,
       originalRows,
       isDm,
     );
@@ -589,68 +590,6 @@ class ActivityPage extends HookConsumerWidget {
     // Sticky tablet dates and Android's segmented stack own different exits.
     final segmented =
         !stickyDates && expressiveToolbar && segmentControl != null;
-    void markFeedRead(InboxItem item) {
-      final notifier = ref.read(readStateProvider.notifier);
-      final inbox = ref.read(inboxLocalStateProvider.notifier);
-      inbox.clearUnread(groupedInboxItemIds(item));
-      notifier.clearCovered(displayed: groupedInboxItemIds(item));
-      final isDmRow = item.conversationId.startsWith('dm:');
-      final partialChannelId = rowsArePartial ? item.item.channelId : null;
-      if (partialChannelId != null) {
-        markPartialRowRead(item, partialChannelId, isDmRow: isDmRow);
-        return;
-      }
-      // Replies also sent to the channel are read by their own marks; the
-      // remaining events take the thread or channel marker as before.
-      var latestRemaining = item.latestActivityAt;
-      if (!isDmRow) {
-        final events = {
-          for (final e in [item.item, ...item.groupItems]) e.id: e,
-        }.values;
-        int? latest;
-        for (final e in events) {
-          if (readsByOwnMark(e)) {
-            // A user's read, so it syncs like the partial row's marks.
-            notifier.markContextRead(
-              msgContextKey(e.id),
-              e.createdAt,
-              explicit: true,
-            );
-          } else if (latest == null || e.createdAt > latest) {
-            latest = e.createdAt;
-          }
-        }
-        if (latest == null) return;
-        latestRemaining = latest;
-      }
-      // A DM row can group replies under several thread roots; its channel
-      // marker reads all of them.
-      final threadRootId = isDmRow ? null : item.threadRootId;
-      if (threadRootId != null) {
-        notifier.markContextRead(
-          threadContextKey(threadRootId),
-          latestRemaining,
-        );
-        final channelRead = groupedChannelReadTimestamp(item);
-        if (channelRead != null) {
-          notifier.markContextRead(
-            channelRead.channelId,
-            channelRead.timestamp,
-          );
-        }
-        return;
-      }
-      final channelId = item.item.channelId;
-      if (channelId != null) {
-        notifier.markContextRead(channelId, latestRemaining);
-        ref
-            .read(channelsProvider.notifier)
-            .clearObservedUnreadCoveredByRead(channelId, latestRemaining);
-        return;
-      }
-      ref.read(inboxLocalStateProvider.notifier).markDone(item.id);
-    }
-
     void markItemRead(InboxItem item, _ReadAction action) {
       releaseRow(item);
       // Commit the read immediately. Only the old slot stays for the slide.
@@ -692,6 +631,13 @@ class ActivityPage extends HookConsumerWidget {
         if (id != null) {
           final frontier = readFrontier(source, id, marks, feedDm: feedDm);
           if (frontier != null) {
+            _recordDirect(
+              ref,
+              myPk,
+              source,
+              partial: soloMarks.containsKey(source),
+              selected: marks,
+            );
             notifier.clearCovered(displayed: marks.keys);
             notifier.markContextRead(frontier, source.latestActivityAt);
             if (frontier == id) {
@@ -705,10 +651,16 @@ class ActivityPage extends HookConsumerWidget {
             return;
           }
         }
-        notifier.markMessagesRead(marks);
+        _readPartialGroup(
+          ref,
+          myPk,
+          source,
+          marks,
+          dm: id != null && isDm(id) && !soloMarks.containsKey(source),
+        );
         return;
       }
-      markFeedRead(source);
+      _markFeedRead(ref, myPk, source, rowsArePartial, markPartialRowRead);
     }
 
     void markItemUnread(InboxItem item) {

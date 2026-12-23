@@ -84,8 +84,12 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       final changed = before.difference(after).union(after.difference(before))
         ..remove('');
       if (changed.isEmpty) return;
-      // Evidence is kept and judged where it is read, so a mute or unmute
-      // only marks those channels' unread state as changed.
+      // While muted, Home can skip posts newer than an exhausted cursor.
+      // Keep the cutoff but invalidate only that channel's recovered pages.
+      for (final id in changed.where(after.contains)) {
+        final old = _discardedWhileMuted[id];
+        if (old != null) _discardedWhileMuted[id] = _Discard(old.through);
+      }
       changed.forEach(_observedUnreadRevisions.touch);
       state = state.whenData((channels) => List<Channel>.of(channels));
     });
@@ -303,6 +307,16 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         _observedUnreadRevisions.touch(channelId);
       }
     }
+    // Decided: only an older follow without a channel can affect all windows.
+    for (final root in changedRoots) {
+      final id = next.channelByRoot[root] ?? previous?.channelByRoot[root];
+      if (id == null) {
+        _discardedWhileMuted.updateAll((_, old) => _Discard(old.through));
+        break;
+      }
+      final old = _discardedWhileMuted[id];
+      if (old != null) _discardedWhileMuted[id] = _Discard(old.through);
+    }
     for (final entry in _restoredMarkers.entries) {
       if (entry.value.values.any(
         (marker) => changedRoots.contains(marker.rootId),
@@ -311,6 +325,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       }
     }
     if (widened.isNotEmpty) {
+      _followRevision++;
       // Only the widened threads' channels catch up again; a root whose
       // channel is unknown could be in any of them.
       final widenedChannels = {

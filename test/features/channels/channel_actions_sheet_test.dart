@@ -1991,6 +1991,7 @@ class _RecordingReadState extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) => marks.add((contextId, unixTimestamp, clearForcedMessages));
 }
 

@@ -45,6 +45,7 @@ class RelayFollowSync {
     required this.publish,
     required this.random,
     this.onWait,
+    this.onMissing,
     this.waitUntil,
   });
 
@@ -67,6 +68,7 @@ class RelayFollowSync {
   /// Shares a transient relay wait (such as 429/503 `Retry-After`) with the
   /// activity store and transfers.
   final void Function(BuzzV1Exception error)? onWait;
+  final void Function()? onMissing;
 
   /// Shared relay wait deadline from the activity store or transfers, if any.
   final DateTime? Function()? waitUntil;
@@ -80,6 +82,7 @@ class RelayFollowSync {
   int _after = 0;
   bool _overflow = false;
   bool _restart = false;
+  bool _again = false;
   bool _started = false;
   bool _loaded = false;
 
@@ -121,6 +124,7 @@ class RelayFollowSync {
     }
     if (!force && !_restart && recent) return check();
     // Only the read: one asked for while a send is in flight still runs.
+    if (force && _reading != null) _again = true;
     await (_reading ??= _readNew().whenComplete(() => _reading = null));
     await _send(_afterRead, all: true);
   }
@@ -128,10 +132,11 @@ class RelayFollowSync {
   Future<void> _readNew() async {
     try {
       do {
+        _again = false;
         await _readAll();
-      } while (_restart && !_stopped);
+      } while ((_again || _restart) && !_stopped);
     } on Object catch (error) {
-      _failed(error);
+      _failed(error, reading: true);
     }
   }
 
@@ -357,7 +362,7 @@ class RelayFollowSync {
   /// dropped while active (for example during a shared relay `Retry-After`
   /// wait) schedules a retry. One the relay refused for good waits for the
   /// next read.
-  void _failed(Object error) {
+  void _failed(Object error, {bool reading = false}) {
     if (_closed) return;
     if (error is HostedRequestExpired) {
       if (!_stopped) _retryLater(null);
@@ -369,6 +374,11 @@ class RelayFollowSync {
       return _retryLater(error);
     }
     _loaded = false;
+    if (reading &&
+        error is BuzzV1Exception &&
+        (error.status == 404 || error.status == 410)) {
+      onMissing?.call();
+    }
   }
 
   /// A retry reads first: another device may have chosen since.

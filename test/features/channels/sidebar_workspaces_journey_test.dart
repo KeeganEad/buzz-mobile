@@ -20,6 +20,7 @@ import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/me/me_groups.dart';
+import 'package:buzz/shared/me/me_project_creation.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/me/me_sync.dart';
@@ -40,6 +41,206 @@ import 'sidebar_sync_fixture.dart';
 /// order, its filings across team and Solo rows, and no edits mobile can't
 /// save.
 void main() {
+  testWidgets(
+    'shared workspace saves keep New chat available and recover by ID',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      var relay = SidebarRelay();
+      relay.session.debugRelayUrl = 'https://relay.example';
+      const layout = {
+        'version': 1,
+        'sections': [
+          {'id': 'launch', 'name': 'Launch', 'order': 0},
+        ],
+        'assignments': {'general': 'launch'},
+        'sectionOrder': ['group:launch'],
+        'legacyImportClosed': true,
+      };
+      final head = relay.event('channel-workspaces', layout, nowSeconds() - 30);
+      final chat = ValueNotifier<VoidCallback?>(null);
+      final workspace = ValueNotifier<VoidCallback?>(null);
+      addTearDown(chat.dispose);
+      addTearDown(workspace.dispose);
+      Future<void> open({bool failSolo = false}) async {
+        if (failSolo) {
+          relay.rejectHistoryFor = MeGroups.coordinate('https://relay.example');
+        }
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              savedPrefsProvider.overrideWithValue(prefs),
+              relayConfigProvider.overrideWith(() => _Config(relay.keys.nsec)),
+              relaySessionProvider.overrideWith(() => relay.session),
+              activeCommunityProvider.overrideWith(
+                (ref) async => Community(
+                  id: 'example',
+                  name: 'Example',
+                  relayUrl: 'https://relay.example',
+                  addedAt: DateTime(2026),
+                ),
+              ),
+              channelsProvider.overrideWith(_NoChannels.new),
+              if (!failSolo)
+                meGroupsProvider.overrideWith(
+                  (ref) => Stream.value(const MeGroups()),
+                ),
+              defaultAgentProvider.overrideWith((ref) => Stream.value(null)),
+              meAssistantsProvider.overrideWith((ref) async => []),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: MePage(newChatAction: chat, newWorkspaceAction: workspace),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // A shared layout arriving after submit cannot release the Solo writer.
+      await open();
+      final initial = ProviderScope.containerOf(
+        tester.element(find.byType(MePage)),
+      );
+      await const MeProjectCreation(
+        'draft',
+        'Legacy',
+      ).save(initial.read(meSyncProvider));
+      workspace.value!();
+      await tester.pumpAndSettle();
+      final legacyOk = relay.holdOk = Completer<void>();
+      await tester.tap(find.text('Resume'));
+      await tester.pumpAndSettle();
+      expect(
+        relay.published.single.getTagValue('d'),
+        MeGroups.coordinate('https://relay.example'),
+      );
+      relay.emit(head);
+      await tester.pumpAndSettle();
+      expect(initial.read(channelSectionsProvider).editable, isFalse);
+      expect(chat.value, isNull);
+      legacyOk.complete();
+      await tester.pumpAndSettle();
+      expect(chat.value, isNotNull);
+      await tester.pumpWidget(const SizedBox());
+      await prefs.clear();
+      relay = SidebarRelay(keys: relay.keys);
+      await open();
+      expect(chat.value, isNotNull);
+      final android =
+          Theme.of(tester.element(find.byType(MePage))).platform ==
+          TargetPlatform.android;
+      if (android) {
+        workspace.value!();
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Mobile draft');
+      }
+      // The first shared layout arrives while the fresh name is being typed.
+      relay
+        ..stored.add(head)
+        ..emit(head);
+      await tester.pumpAndSettle();
+      expect(
+        ProviderScope.containerOf(
+          tester.element(find.byType(MePage)),
+        ).read(channelSectionsProvider).editable,
+        isFalse,
+      );
+      if (!android) {
+        expect(workspace.value, isNull);
+        return;
+      }
+      final hold = relay.holdWriter = Completer<void>();
+      await tester.tap(find.widgetWithText(FilledButton, 'Create workspace'));
+      await tester.pumpAndSettle();
+      expect(relay.writerQueries, ['channel-workspaces']);
+      expect(chat.value, isNotNull);
+      expect(workspace.value, isNull);
+      relay.writerFailures = 1;
+      hold.complete();
+      await tester.pumpAndSettle();
+      expect(relay.published, isEmpty);
+      expect(find.textContaining('Workspace setup saved'), findsOneWidget);
+      expect(
+        prefs.getKeys().map(prefs.get).join(),
+        isNot(contains('Mobile draft')),
+      );
+      // A legacy filing can coexist with the new shared draft.
+      final sync = ProviderScope.containerOf(
+        tester.element(find.byType(MePage)),
+      ).read(meSyncProvider);
+      const legacy = MeProjectCreation('old', 'Earlier', channelId: 'chat');
+      await legacy.save(sync);
+      // Recreate the page and providers, leaving the encrypted intents on disk.
+      await tester.pumpWidget(const SizedBox());
+      final previous = relay;
+      relay = SidebarRelay(keys: previous.keys);
+      relay.session.debugRelayUrl = 'https://relay.example';
+      relay.stored.addAll(previous.stored);
+      await prefs.reload();
+      // No Solo cache and the first read fails. The shared layout is closed
+      // to legacy imports, so it can still resume, save and discard setup.
+      await open(failSolo: true);
+      final restarted = ProviderScope.containerOf(
+        tester.element(find.byType(MePage)),
+      );
+      expect(restarted.read(meGroupsProvider).hasError, isTrue);
+      expect(chat.value, isNull);
+      expect(workspace.value, isNotNull);
+      workspace.value!();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Mobile draft'), findsOneWidget);
+      expect(find.text('Discard setup'), findsOneWidget);
+      final confirm = relay.holdOk = Completer<void>();
+      await tester.tap(find.text('Resume'));
+      await tester.pumpAndSettle();
+      final created = relay.decrypt(relay.published.single) as Map;
+      expect(created['sections'].last['name'], 'Mobile draft');
+      expect(created['assignments'], layout['assignments']);
+      expect(created['sectionOrder'], layout['sectionOrder']);
+      // The write reached the relay, but the confirmation read fails.
+      relay.writerFailures = 1;
+      confirm.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Workspace setup saved'), findsOneWidget);
+      workspace.value!();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resume'));
+      await tester.pumpAndSettle();
+      expect(relay.published, hasLength(1));
+      workspace.value!();
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('Unfinished workspace'), findsNothing);
+
+      // Abandoning a later failed setup leaves the first workspace alone.
+      await tester.enterText(find.byType(TextField), 'Discard this');
+      await tester.pump();
+      relay.writerFailures = 1;
+      await tester.tap(find.widgetWithText(FilledButton, 'Create workspace'));
+      await tester.pumpAndSettle();
+      workspace.value!();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Discard this'), findsOneWidget);
+      await tester.tap(find.text('Discard setup'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      expect(relay.published, hasLength(1));
+      await prefs.reload();
+      final current = restarted.read(meSyncProvider);
+      expect(MeProjectCreation.pending(current, shared: true), isNull);
+      final retained = MeProjectCreation.pending(current)!;
+      expect(retained.name, legacy.name);
+      expect(retained.channelId, legacy.channelId);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.mobile(),
+  );
+
   testWidgets('Home renders workspaces and files Solo chats', (tester) async {
     tester.view.physicalSize = const Size(1170, 6000);
     tester.view.devicePixelRatio = 3;
@@ -813,6 +1014,51 @@ void main() {
         .fileSoloChat(chat, null, 'launch');
     final unfiled = relay.decrypt(relay.published.last) as Map;
     expect(unfiled['unfiled'], contains(chat));
+
+    // A late OK must not start a read on the next community's session.
+    final manager = container.read(channelSectionsProvider.notifier);
+    final lateOk = relay.holdOk = Completer<void>();
+    final saving = manager.createSharedWorkspace('trip', 'Trip');
+    await tester.pumpAndSettle();
+    final beforeSwitch = relay.writerQueries.length;
+    final trip = relay.decrypt(relay.published.last) as Map;
+    expect(trip['sections'].last['id'], 'trip');
+    relay.session.debugRelayUrl = 'https://other.example';
+    lateOk.complete();
+    await expectLater(saving, throwsStateError);
+    expect(relay.writerQueries, hasLength(beforeSwitch));
+    relay.session.debugRelayUrl = origin;
+    relay.holdOk = null;
+
+    // Resume on the original relay, then repeat with the same cached head.
+    relay.writerQueries.clear();
+    final beforeResume = container.read(channelSectionsProvider).version;
+    final beforeWrites = relay.published.length;
+    await manager.createSharedWorkspace('trip', 'Trip');
+    await manager.createSharedWorkspace('trip', 'Trip');
+    expect(relay.writerQueries, ['channel-workspaces', 'channel-workspaces']);
+    final emissions =
+        container.read(channelSectionsProvider).version - beforeResume;
+    expect(emissions, 1);
+    expect(relay.published, hasLength(beforeWrites));
+
+    // Desktop renames the new workspace before the phone reads it back.
+    relay.writerQueries.clear();
+    relay.replaceNextPublish = (event) {
+      final renamed = relay.decrypt(event) as Map;
+      renamed['sections'].singleWhere((s) => s['id'] == 'plans')['name'] =
+          'Roadmap';
+      return relay.event('channel-workspaces', renamed, event.createdAt + 1);
+    };
+    await manager.createSharedWorkspace('plans', 'Plans');
+    expect(relay.writerQueries, [
+      'channel-workspaces',
+      'channel-sections',
+      MeGroups.coordinate(origin),
+      'channel-workspaces',
+    ]);
+    final record = container.read(channelSectionsProvider).workspace!;
+    expect(record.resolve(null).section('plans')?.name, 'Roadmap');
     await tester.pumpWidget(const SizedBox());
   });
 

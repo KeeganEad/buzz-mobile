@@ -9,7 +9,6 @@ void _collectManualPreviews(
   required Map<String, String> marks,
   required List<Channel> flagged,
   required Map<String, Channel> channelById,
-  required Iterable<InboxItem> allItems,
   required Map<String, String> manualHistory,
   required Set<String> covered,
   required Map<String, int> localUnread,
@@ -19,7 +18,7 @@ void _collectManualPreviews(
   required List<_ManualTarget> manual,
   required Map<String, FeedItem> previews,
   required Set<String> unavailable,
-  required Map<String, FeedItem> previewSources,
+  required Map<String, FeedItem> filteredFeed,
   required Set<String> recapRead,
   required ReadStateState reads,
 }) {
@@ -30,13 +29,12 @@ void _collectManualPreviews(
       ? !snapshots.current(id, invalid)
       : invalid.contains(id);
   final relevant = <String>{};
-  final feedById = {
-    for (final row in allItems)
-      for (final e in row.groupItems) e.id: e,
-  };
   final flaggedIds = {for (final c in flagged) c.id};
   manualHistory.removeWhere(
-    (id, _) => !saved.containsKey(id) && !feedById.containsKey(id),
+    (id, _) =>
+        !saved.containsKey(id) &&
+        !filteredFeed.containsKey(id) &&
+        !covered.contains(id),
   );
   for (final entry in marks.entries) {
     final channel = channelById[entry.value];
@@ -52,7 +50,7 @@ void _collectManualPreviews(
     }
     final id = key.substring(4);
     if (covered.contains(id)) continue;
-    final event = saved[id] ?? feedById[id];
+    final event = saved[id] ?? filteredFeed[id];
     if (event == null || event.channelId != channel.id) {
       if (anyone) {
         manual.add((channel: channel, key: key));
@@ -63,22 +61,19 @@ void _collectManualPreviews(
   }
   for (final entry in manualHistory.entries) {
     final id = entry.key;
-    final event = saved[id] ?? feedById[id];
+    final event = saved[id] ?? filteredFeed[id];
     if (event == null || event.channelId != entry.value) continue;
     final channel = channelById[event.channelId];
     if (channel == null || covered.contains(id)) continue;
     final key = msgContextKey(id);
     final forced = marks[key] == channel.id;
     if (!forced && localUnread.containsKey(id)) continue;
-    if (!forced && !anyone && feedById.containsKey(id) && !stale(id)) {
+    if (!forced && !anyone && filteredFeed.containsKey(id) && !stale(id)) {
       continue;
     }
-    covered.add(id);
-    if (!matchesSender(event)) continue;
+    if (!filteredFeed.containsKey(id) && !matchesSender(event)) continue;
     relevant.add(id);
-    if (feedById[id] case final source?) {
-      previewSources[id] = source;
-    } else {
+    if (!filteredFeed.containsKey(id)) {
       // Check original tags before an unavailable preview drops mention tags.
       final viewer = reads.pubkey;
       if (viewer != null &&
@@ -93,6 +88,7 @@ void _collectManualPreviews(
       }
     }
     if (stale(id)) {
+      if (!forced) filteredFeed.remove(id);
       if (forced) {
         unavailable.add(id);
         previews[id] = _unavailable(event, channel, channel.isSoloChat(legacy));
@@ -245,6 +241,7 @@ void _joinHomeReminders(
   Map<InboxItem, InboxItem> originalRows,
   Map<InboxItem, Map<String, int>> soloMarks,
   Map<String, FeedItem> previews,
+  Map<String, FeedItem> filteredFeed,
   bool Function(String) isDm,
 ) {
   String group(FeedItem e) {
@@ -263,6 +260,7 @@ void _joinHomeReminders(
   bool attach(FeedItem event) {
     final row = byGroup[group(event)];
     if (row == null || row.item.channelId != event.channelId) return false;
+    filteredFeed.remove(event.id);
     (additions[row] ??= []).add(event);
     return true;
   }
@@ -282,24 +280,35 @@ void _joinHomeReminders(
   }
 }
 
-/// Capture the filtered feed before adding or substituting saved previews.
-/// Keep the original event tags and timestamps even for unavailable text.
-List<InboxItem> _activityRowsWithPreviews(
+/// Excluded feed messages cannot reappear through the saved-message cache.
+/// Apply channel roles here, reserving cached sender checks for off-feed posts.
+Map<String, FeedItem> _filterActivityFeed(
   Iterable<InboxItem> items,
   Set<String> covered,
   bool Function(FeedItem) matches,
+) {
+  final feed = <String, FeedItem>{};
+  for (final row in items) {
+    for (final event in row.groupItems) {
+      if (covered.contains(event.id)) continue;
+      if (matches(event)) {
+        feed[event.id] = event;
+      } else {
+        covered.add(event.id);
+      }
+    }
+  }
+  return feed;
+}
+
+/// Keep original feed tags and timestamps even for unavailable text.
+List<InboxItem> _activityRowsWithPreviews(
+  Map<String, FeedItem> feed,
   Map<String, FeedItem> previews,
-  Map<String, FeedItem> sources,
   Map<InboxItem, InboxItem> originals,
   bool Function(String) isDm,
 ) {
-  final feed = [
-    for (final row in items)
-      for (final e in row.groupItems)
-        if (!covered.contains(e.id) && matches(e)) e,
-    for (final id in previews.keys) ?sources[id],
-  ];
-  final rows = buildInboxItems(feed, isDmChannel: isDm);
+  final rows = buildInboxItems(feed.values, isDmChannel: isDm);
   if (previews.isEmpty) return rows;
   // Only regroup conversations that have a saved preview.
   final additions = <String, List<FeedItem>>{};

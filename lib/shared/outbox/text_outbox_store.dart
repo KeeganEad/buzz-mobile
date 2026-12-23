@@ -88,7 +88,17 @@ final class TextOutboxMessage {
 }
 
 /// Supplies a backup-excluded directory before SQLite can write any text.
-final textOutboxDirectoryProvider = FutureProvider<Directory?>((ref) async {
+final textOutboxDirectoryProvider = FutureProvider<Directory?>(
+  (ref) => ref.watch(outboxDirectoryLookupProvider)(),
+);
+
+/// The read queue retries on its own schedule. Share the platform lookup
+/// without making that queue reuse a failed future from the text outbox.
+final outboxDirectoryLookupProvider = Provider<Future<Directory?> Function()>(
+  (ref) => _lookupOutboxDirectory,
+);
+
+Future<Directory?> _lookupOutboxDirectory() async {
   if (Platform.isAndroid) {
     final support = await getApplicationSupportDirectory();
     return Directory(p.join(support.path, 'message-outbox'));
@@ -99,7 +109,7 @@ final textOutboxDirectoryProvider = FutureProvider<Directory?>((ref) async {
   ).invokeMethod<String>('messageOutboxDirectory');
   if (path == null) throw StateError('Message outbox storage unavailable.');
   return Directory(path);
-});
+}
 
 /// The app-wide serial writer for the durable text outbox.
 final textOutboxStoreProvider = Provider<TextOutboxStore>((ref) {

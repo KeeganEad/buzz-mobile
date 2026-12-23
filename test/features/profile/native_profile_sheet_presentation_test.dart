@@ -8,6 +8,56 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
+  for (final lateStatus in [true, false]) {
+    testWidgets(
+      'a late ${lateStatus ? "status" : "photo"} disables stale avatar return',
+      (tester) async {
+        const channel = MethodChannel('buzz/profile_sheet');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final invalidated = <int>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'invalidateAvatarReturn') {
+            invalidated.add(call.arguments['id'] as int);
+          }
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final flight = ProfileAvatarFlight(42, null);
+        final offset = ValueNotifier(0.0);
+        addTearDown(flight.dispose);
+        addTearDown(offset.dispose);
+        Widget sheet(bool loaded) => ProviderScope(
+          child: MaterialApp(
+            home: NativeProfileSheet(
+              id: 42,
+              expanded: true,
+              offset: offset,
+              avatarFlight: flight,
+              child: ProfileSheetLayout(
+                hero: SizedBox.square(key: flight.portraitKey, dimension: 80),
+                body: const SizedBox(height: 1000),
+                status: loaded && lateStatus
+                    ? const Text('Out for lunch')
+                    : null,
+                avatarUrl: loaded && !lateStatus
+                    ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+                    : null,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpWidget(sheet(false));
+        await tester.pumpAndSettle();
+        expect(flight.begin(), isNotNull);
+        await tester.pumpWidget(sheet(false));
+        expect(invalidated, isEmpty);
+        await tester.pumpWidget(sheet(true));
+        await tester.pumpAndSettle();
+        expect(invalidated, [42]);
+      },
+    );
+  }
+
   testWidgets(
     'queued chat cannot present the profile or reveal a rejected sheet',
     (tester) async {

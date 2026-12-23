@@ -158,13 +158,51 @@ class _FeedCard extends HookConsumerWidget {
             (mark) =>
                 mark.value <= item.at && !item.marks.containsKey(mark.key),
           );
-      if (hiddenMentions.isEmpty &&
+      final complete =
+          hiddenMentions.isEmpty &&
           frontier != null &&
           !overlapping &&
           ref
               .read(channelsProvider.notifier)
               .hasCompleteUnreadWindow(item.channel.id) &&
-          ref.read(catchUpCountReadyProvider)) {
+          ref.read(catchUpCountReadyProvider);
+      if (BuzzV1ActivitySwitch.enabled) {
+        // Solo swipes sync only the displayed mentions, even when
+        // the local recap covers every ordinary post.
+        if (complete && item.section != 'Solo') {
+          ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+            ReadIntent.markThrough(
+              item.channel.id,
+              item.messageId,
+              rootId: isBroadcastReply(item.tags)
+                  ? null
+                  : parseThreadReference(item.tags).rootId,
+            ),
+          ]);
+        } else {
+          ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+            if (marks.containsKey(item.messageId) &&
+                !item.channelMessages.any((e) => e.id == item.messageId) &&
+                viewer != null &&
+                tagsAddress(item.tags, viewer))
+              ReadIntent.markRead(
+                item.channel.id,
+                item.messageId,
+                rootId: parseThreadReference(item.tags).rootId,
+              ),
+            for (final event in item.channelMessages)
+              if (marks.containsKey(event.id) &&
+                  viewer != null &&
+                  tagsAddress(event.tags, viewer))
+                ReadIntent.markRead(
+                  item.channel.id,
+                  event.id,
+                  rootId: event.threadReference.rootId,
+                ),
+          ]);
+        }
+      }
+      if (complete) {
         ref
             .read(readStateProvider.notifier)
             .markContextRead(frontier, item.at, explicit: true);
