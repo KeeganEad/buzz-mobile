@@ -138,13 +138,24 @@ class QuietAgentMessages {
   }) {
     if (isQuietAgentMessage(event.tags)) return true;
     if (_memo.quiet.contains(event.id)) return true;
-    if (!_inScope(event, channelId, channelType)) return false;
-    final signer = event.pubkey.toLowerCase();
-    if (!_isAgent(signer) && _relayedAgent(event, signer) == null) {
+    if (!isNamedAgents(event, channelType: channelType, channelId: channelId)) {
       return false;
     }
     _memo.remember(event.id);
     return true;
+  }
+
+  /// Whether [event] is an agent's in a conversation an extension named, by
+  /// this classifier alone: unlike [isQuiet] it neither reads nor adds to
+  /// the messages remembered as quiet.
+  bool isNamedAgents(
+    NostrEvent event, {
+    required String? channelType,
+    String? channelId,
+  }) {
+    if (!_inScope(event, channelId, channelType)) return false;
+    final signer = event.pubkey.toLowerCase();
+    return _isAgent(signer) || _relayedAgent(event, signer) != null;
   }
 
   /// Whether any of [channelId]'s messages could be quiet for an agent.

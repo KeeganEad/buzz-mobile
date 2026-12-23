@@ -592,6 +592,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // paging past them; [inboxItemsProvider] applies the rule again as
     // agents become known.
     final generation = _subscriptionGeneration;
+    final quietedBefore = _namedAgentsTest(ref);
     // What the feed showed, or let fall off ([_fellOff]), before this
     // read began, from earlier reads only.
     final feed = state.asData?.value;
@@ -640,7 +641,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             categoryPriority(existing.category) <= categoryPriority(category)) {
           continue;
         }
-        byId[event.id] = _feedItem(event, category: category);
+        byId[event.id] = _feedItem(event, category, quietedBefore(event));
       }
     }
 
@@ -1158,7 +1159,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     );
   }
 
-  FeedItem _feedItem(NostrEvent event, {required String category}) {
+  FeedItem _feedItem(NostrEvent event, String category, bool unquieted) {
     return FeedItem(
       id: event.id,
       kind: event.kind,
@@ -1169,6 +1170,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       channelName: '',
       tags: event.tags,
       category: category,
+      unquieted: unquieted,
     );
   }
 

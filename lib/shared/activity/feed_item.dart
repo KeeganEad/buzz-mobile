@@ -15,6 +15,10 @@ class FeedItem {
   final String
   category; // "mention", "needs_action", "activity", "agent_activity"
 
+  /// Whether an agent's message was quiet when the read that returned it
+  /// began, in a conversation an extension stopped naming before it finished.
+  final bool unquieted;
+
   const FeedItem({
     required this.id,
     required this.kind,
@@ -25,6 +29,7 @@ class FeedItem {
     required this.channelName,
     required this.tags,
     required this.category,
+    this.unquieted = false,
   });
 
   factory FeedItem.fromJson(Map<String, dynamic> json) => FeedItem(

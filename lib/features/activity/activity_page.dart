@@ -251,54 +251,27 @@ class ActivityPage extends HookConsumerWidget {
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
-    // Under a sender filter, a roster read here stays watched while a
-    // conversation the type filter keeps lists its channel, so a change of
-    // filter reads none again. Under Anyone, rows own their rosters.
-    final held = useRef(<String>{}).value;
-    // Channels of known agents' rows whose rosters nothing reads yet.
-    final unread = useRef(<String>{}).value..clear();
-    // A row reads its channel's roster as it first shows. One a known agent's
-    // row reads is kept without rebuilding this page, which watches it on its
-    // next build.
-    final kept = useRef(<String, ProviderSubscription<Set<String>>>{}).value;
-    void rosterOpened(String channelId) {
-      if (!unread.remove(channelId)) return;
-      kept[channelId] = ref.listenManual(
-        agentMentionPubkeysProvider(channelId),
-        (_, _) {},
-      );
-    }
-
-    Set<String> roster(String channelId) =>
-        channelAgents.putIfAbsent(channelId, () {
-          held.add(channelId);
-          return ref.watch(agentMentionPubkeysProvider(channelId));
-        });
-    // [read] false uses only rosters already read, so it reads none.
-    bool isAgent(FeedItem e, {bool read = true}) {
+    // An agent People hides whose message is here only because its conversation
+    // stopped being quiet during the read. Nothing is looked up for one.
+    bool hiddenUnquieted(FeedItem e) {
+      if (!e.unquieted || sender.value != 'People') return false;
       final pk = e.pubkey.toLowerCase();
-      final channelId = e.channelId;
-      // The directory or a cached owner already names these agents, so no
-      // roster is opened for one; one its shown row already reads is kept.
-      if (agents.contains(pk) || profiles[pk]?.ownerPubkey != null) {
-        if (channelId != null && read) {
-          ref.exists(agentMentionPubkeysProvider(channelId))
-              ? roster(channelId)
-              : unread.add(channelId);
-        }
-        return true;
-      }
-      final known = channelId == null
-          ? agents
-          : read
-          ? roster(channelId)
-          : channelAgents[channelId] ?? agents;
-      return known.contains(pk);
+      return agents.contains(pk) || profiles[pk]?.ownerPubkey != null;
     }
 
     bool includesSender(FeedItem e) {
       if (sender.value == 'Anyone') return true;
-      return sender.value == 'Agents' ? isAgent(e) : !isAgent(e);
+      if (hiddenUnquieted(e)) return false;
+      final pk = e.pubkey.toLowerCase();
+      final channelId = e.channelId;
+      final known = channelId == null
+          ? agents
+          : channelAgents.putIfAbsent(
+              channelId,
+              () => ref.watch(agentMentionPubkeysProvider(channelId)),
+            );
+      final isAgent = known.contains(pk) || profiles[pk]?.ownerPubkey != null;
+      return sender.value == 'Agents' ? isAgent : !isAgent;
     }
 
     // Mentions, Threads and sender filters apply to each event before
@@ -328,24 +301,10 @@ class ActivityPage extends HookConsumerWidget {
               )
               .ids;
 
-    bool typeMatches(FeedItem e) =>
+    bool matches(FeedItem e) =>
         (!byMention || (e.category == 'mention' && !joined.contains(e.id))) &&
-        (!byThread || isThreadReply(e.tags) || joined.contains(e.id));
-    bool matches(FeedItem e) => typeMatches(e) && includesSender(e);
-    if (sender.value == 'Anyone') {
-      held.clear();
-    } else {
-      held.retainWhere(
-        {
-          for (final e in [
-            for (final i in allItems) ...i.groupItems,
-            for (final g in groups ?? const <AttentionGroup>[]) ...g.events,
-          ])
-            if (typeMatches(e)) e.channelId,
-        }.contains,
-      );
-      held.toList().forEach(roster);
-    }
+        (!byThread || isThreadReply(e.tags) || joined.contains(e.id)) &&
+        includesSender(e);
     bool isDm(String id) =>
         (channelById[id]?.isDm ?? false) ||
         ref.read(channelsProvider.notifier).hiddenDmIds.contains(id);
@@ -375,11 +334,6 @@ class ActivityPage extends HookConsumerWidget {
           .where((e) => !covered.contains(e.id) && matches(e)),
       isDmChannel: isDm,
     );
-    // A kept roster still needed is watched above by now.
-    for (final subscription in kept.values) {
-      subscription.close();
-    }
-    kept.clear();
     if (groups != null) {
       candidates.addAll(attentionRows);
       candidates.sort(
@@ -454,31 +408,21 @@ class ActivityPage extends HookConsumerWidget {
     );
 
     // Preload sender profiles for visible rows, and for every author while a
-    // sender filter needs their agent ownership. A known agent no row shows,
-    // or an author the type filter hides, is looked up in the background, so
-    // no shown avatar waits on it, and its owner is cached before the
-    // directory can stop listing it.
-    final authors = [
-      if (sender.value != 'Anyone')
-        for (final item in allItems) ...item.groupItems,
-    ];
+    // sender filter needs their agent ownership.
     final preloadPubkeys = {
-      for (final e in authors)
-        if (typeMatches(e) && !isAgent(e, read: false)) e.pubkey.toLowerCase(),
+      if (sender.value != 'Anyone')
+        for (final item in allItems)
+          for (final e in item.groupItems)
+            if (!hiddenUnquieted(e)) e.pubkey.toLowerCase(),
       for (final item in visibleItems) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
         ...mentionedPubkeysFromTags(item.item.tags),
     }.toList()..sort();
-    final recheckPubkeys = {
-      for (final e in authors) e.pubkey.toLowerCase(),
-    }.difference(preloadPubkeys.toSet()).toList()..sort();
+    final preloadPubkeysKey = preloadPubkeys.join('\u0000');
     useEffect(() {
-      final cache = ref.read(userCacheProvider.notifier);
-      cache.preload(preloadPubkeys);
-      if (recheckPubkeys.isEmpty) return null;
-      cache.requestInBackground(recheckPubkeys);
+      ref.read(userCacheProvider.notifier).preload(preloadPubkeys);
       return null;
-    }, [preloadPubkeys.join('\u0000'), recheckPubkeys.join('\u0000')]);
+    }, [preloadPubkeysKey]);
 
     // A filtered row holds only part of its conversation. Its synced thread
     // or channel marker is one watermark, so advance it through every event
@@ -1012,7 +956,6 @@ class ActivityPage extends HookConsumerWidget {
           onTap: () => unawaited(openItem(item)),
           onMarkRead: (action) => markItemRead(item, action),
           onMarkUnread: () => markItemUnread(item),
-          onRosterOpened: rosterOpened,
         ),
       );
     }

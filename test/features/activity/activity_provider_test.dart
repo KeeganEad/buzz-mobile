@@ -770,48 +770,59 @@ void main() {
     });
   }
 
-  test('a conversation no longer named when the read finishes is judged by '
-      'the scopes then, and nothing in it is remembered as quiet', () async {
-    final agent = 'a' * 64;
-    final session = _RecordingSessionNotifier()
-      ..seed(
-        NostrEvent(
-          id: 'agent-mention',
-          pubkey: agent,
-          createdAt: 1_700_000_100,
-          kind: 9,
-          tags: const [
-            ['p', 'me_pk'],
-            ['h', 'channel-1'],
-          ],
-          content: 'progress',
-          sig: '',
-        ),
+  test(
+    'a conversation no longer named when the read finishes is judged by '
+    'the scopes then, marked until the next read, and not remembered as quiet',
+    () async {
+      final agent = 'a' * 64;
+      final session = _RecordingSessionNotifier()
+        ..seed(
+          NostrEvent(
+            id: 'agent-mention',
+            pubkey: agent,
+            createdAt: 1_700_000_100,
+            kind: 9,
+            tags: const [
+              ['p', 'me_pk'],
+              ['h', 'channel-1'],
+            ],
+            content: 'progress',
+            sig: '',
+          ),
+        );
+      final container = _quietContainer(session, agent, const ['channel-1']);
+      // Every read is held from the start, so whichever read is current is
+      // still on the relay when the scopes change.
+      final gate = session.batchGate = Completer<void>();
+      final inbox = container.listen(inboxItemsProvider, (_, _) {});
+      addTearDown(inbox.close);
+      final scopes =
+          container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
+      scopes.set(
+        QuietAgentScopes.of(const [
+          QuietAgentConversation.channel('channel-1'),
+        ]),
       );
-    final container = _quietContainer(session, agent, const ['channel-1']);
-    // Every read is held from the start, so whichever read is current is
-    // still on the relay when the scopes change.
-    final gate = session.batchGate = Completer<void>();
-    final inbox = container.listen(inboxItemsProvider, (_, _) {});
-    addTearDown(inbox.close);
-    final scopes =
-        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
-    scopes.set(
-      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
-    );
-    await container.read(channelsProvider.future);
-    final read = container.read(activityProvider.future);
-    await _waitFor(() => session.queries.isNotEmpty);
-    await pumpEventQueue();
+      await container.read(channelsProvider.future);
+      final read = container.read(activityProvider.future);
+      await _waitFor(() => session.queries.isNotEmpty);
+      await pumpEventQueue();
 
-    // The extension stops naming the channel while the read is in flight.
-    scopes.set(QuietAgentScopes.none);
-    gate.complete();
-    final feed = await read;
+      // The extension stops naming the channel while the read is in flight.
+      scopes.set(QuietAgentScopes.none);
+      gate.complete();
+      final feed = await read;
 
-    expect(feed.mentions.map((item) => item.id), ['agent-mention']);
-    expect(inbox.read().map((item) => item.id), ['agent-mention']);
-  });
+      expect(feed.mentions.map((item) => item.id), ['agent-mention']);
+      expect(inbox.read().map((item) => item.id), ['agent-mention']);
+      expect(inbox.read().single.item.unquieted, isTrue);
+
+      // The next read finds the conversation unnamed from its start.
+      await container.read(activityProvider.notifier).refresh();
+      expect(inbox.read().map((item) => item.id), ['agent-mention']);
+      expect(inbox.read().single.item.unquieted, isFalse);
+    },
+  );
 
   test('a conversation an extension names while the read runs is quiet once '
       'it finishes, so the feed drops it', () async {

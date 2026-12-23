@@ -126,6 +126,17 @@ NostrEvent _itemEvent(FeedItem item) => NostrEvent(
   sig: '',
 );
 
+/// Which messages an extension makes quiet as an agent's now, tested later:
+/// a read takes this as it begins, to mark those no longer quiet as it ends.
+bool Function(NostrEvent event) _namedAgentsTest(Ref ref) {
+  final classifier = ref.read(quietAgentMessagesProvider);
+  final channelTypes = _channelTypes(ref.read(channelsProvider));
+  return (event) => classifier.isNamedAgents(
+    event,
+    channelType: channelTypes[event.channelId],
+  );
+}
+
 /// Each listed channel's type, for the quiet classifier: a channel that isn't
 /// listed has no type yet, so agents there aren't quiet.
 Map<String, String> _channelTypes(AsyncValue<List<Channel>> channels) => {
