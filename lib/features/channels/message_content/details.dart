@@ -10,7 +10,20 @@ final _detailsSpring = SpringDescription.withDampingRatio(
   stiffness: 380,
   ratio: .8,
 );
+final _longBlankRun = RegExp(r'\n(?:[ \t\r]*\n){16}');
 final _leadingHeading = RegExp(r'^#{1,6}[ \t]+[^\n]+\n\s*');
+
+/// Only a deliberate expansion should move the viewport with the row.
+class DetailsExpansion extends Notification {
+  VoidCallback? onSettled;
+  double _growth = 0;
+  bool _active = true;
+  double consumeGrowth() {
+    final delta = _growth;
+    _growth = 0;
+    return _active ? delta : 0;
+  }
+}
 
 class _DetailsBody extends HookWidget {
   const _DetailsBody({
@@ -47,7 +60,10 @@ class _DetailsBody extends HookWidget {
       final source = content.trim();
       // Reference links and footnotes have document scope. Keep their
       // definitions and uses in the same Markdown parser.
-      if (!MarkdownDefinitions.collect(source).isEmpty) {
+      // The stream splitter looks ahead from each blank line. Bound that
+      // work without rewriting whitespace inside code or list items.
+      if (_longBlankRun.hasMatch(source) ||
+          !MarkdownDefinitions.collect(source).isEmpty) {
         return (
           heading: null as String?,
           opening: source,
@@ -98,18 +114,35 @@ class _DetailsBody extends HookWidget {
       return null;
     }, [expanded, reduced]);
 
+    final anchor = useRef<DetailsExpansion?>(null);
     void toggle() {
       final next = !expanded;
-      if (!reduced) {
-        spring.animateWith(
-          SpringSimulation(
-            _detailsSpring,
-            spring.value,
-            next ? 1 : 0,
-            spring.velocity,
-            snapToEnd: true,
-          ),
-        );
+      anchor.value?._active = false;
+      final expansion = anchor.value = next ? DetailsExpansion() : null;
+      expansion?.dispatch(context);
+      void release() {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (expansion == null) return;
+          expansion._active = false;
+          expansion.onSettled?.call();
+          expansion.onSettled = null;
+        });
+      }
+
+      if (reduced) {
+        release();
+      } else {
+        spring
+            .animateWith(
+              SpringSimulation(
+                _detailsSpring,
+                spring.value,
+                next ? 1 : 0,
+                spring.velocity,
+                snapToEnd: true,
+              ),
+            )
+            .whenCompleteOrCancel(release);
       }
       choice.value = next;
       storage?.writeState(context, next, identifier: key);
@@ -135,11 +168,44 @@ class _DetailsBody extends HookWidget {
         ? null
         : builder(parts.peek!, last: parts.tail.isEmpty);
     final tail = parts.tail.isEmpty ? null : builder(parts.tail, last: true);
+    // Keep the same Markdown render objects when adding/removing the fade.
+    final bodyKey = useMemoized(GlobalKey.new);
     return AnimatedBuilder(
       animation: spring,
       builder: (context, _) {
         final progress = spring.value;
-        final edgeOpacity = peek != null ? progress.clamp(0.0, 1.0) : 1.0;
+        final edgeOpacity = progress.clamp(0.0, 1.0);
+        final body = KeyedSubtree(
+          key: bodyKey,
+          child: ClipRect(
+            key: const ValueKey('message-text-bubble-0'),
+            child: _DetailsHeight(
+              expansion: anchor.value,
+              progress: progress,
+              line: line,
+              gap: gap,
+              report: report,
+              source: parts.opening,
+              previewLine: peek != null,
+              children: [
+                opening,
+                if (peek != null)
+                  ExcludeFocus(
+                    excluding: !expanded,
+                    child: ExcludeSemantics(
+                      excluding: !expanded,
+                      child: IgnorePointer(ignoring: !expanded, child: peek),
+                    ),
+                  ),
+                if (tail != null && (expanded || spring.isAnimating))
+                  ExcludeFocus(
+                    excluding: !expanded,
+                    child: ExcludeSemantics(excluding: !expanded, child: tail),
+                  ),
+              ],
+            ),
+          ),
+        );
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -149,51 +215,23 @@ class _DetailsBody extends HookWidget {
                 padding: EdgeInsets.only(bottom: gap),
                 child: heading,
               ),
-            ShaderMask(
+            KeyedSubtree(
               key: const ValueKey('details-fade'),
-              blendMode: BlendMode.dstIn,
-              shaderCallback: (rect) => LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: [1 - line / math.max(line, rect.height), 1],
-                colors: [
-                  Colors.black,
-                  Colors.black.withValues(alpha: edgeOpacity),
-                ],
-              ).createShader(rect),
-              child: ClipRect(
-                key: const ValueKey('message-text-bubble-0'),
-                child: _DetailsHeight(
-                  progress: progress,
-                  line: line,
-                  gap: gap,
-                  report: report,
-                  source: parts.opening,
-                  previewLine: peek != null,
-                  children: [
-                    opening,
-                    if (peek != null)
-                      ExcludeFocus(
-                        excluding: !expanded,
-                        child: ExcludeSemantics(
-                          excluding: !expanded,
-                          child: IgnorePointer(
-                            ignoring: !expanded,
-                            child: peek,
-                          ),
-                        ),
-                      ),
-                    if (tail != null && (expanded || spring.isAnimating))
-                      ExcludeFocus(
-                        excluding: !expanded,
-                        child: ExcludeSemantics(
-                          excluding: !expanded,
-                          child: tail,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
+              child: peek != null && (!expanded || spring.isAnimating)
+                  ? ShaderMask(
+                      blendMode: BlendMode.dstIn,
+                      shaderCallback: (rect) => LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [1 - line / math.max(line, rect.height), 1],
+                        colors: [
+                          Colors.black,
+                          Colors.black.withValues(alpha: edgeOpacity),
+                        ],
+                      ).createShader(rect),
+                      child: body,
+                    )
+                  : body,
             ),
             if (more || clippedLabel.value != null)
               MergeSemantics(
@@ -242,6 +280,7 @@ class _DetailsBody extends HookWidget {
 // the spring's visible height, including overshoot in either direction.
 class _DetailsHeight extends MultiChildRenderObjectWidget {
   const _DetailsHeight({
+    required this.expansion,
     required this.progress,
     required this.line,
     required this.gap,
@@ -250,6 +289,7 @@ class _DetailsHeight extends MultiChildRenderObjectWidget {
     required this.previewLine,
     required super.children,
   });
+  final DetailsExpansion? expansion;
   final double progress;
   final double line;
   final double gap;
@@ -331,6 +371,7 @@ class _RenderDetailsHeight extends RenderFlex {
 
   @override
   void performLayout() {
+    final oldHeight = hasSize ? size.height : null;
     super.performLayout();
     final line = _configuration.line;
     final limit = line * _briefLines;
@@ -359,5 +400,9 @@ class _RenderDetailsHeight extends RenderFlex {
         : brief;
     final visible = closed + (size.height - closed) * _configuration.progress;
     size = constraints.constrain(Size(size.width, math.max(0, visible)));
+    final expansion = _configuration.expansion;
+    if (oldHeight != null && expansion != null && expansion._active) {
+      expansion._growth += size.height - oldHeight;
+    }
   }
 }

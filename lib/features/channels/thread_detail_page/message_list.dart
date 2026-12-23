@@ -1,6 +1,9 @@
 part of '../thread_detail_page.dart';
 
 class _ThreadMessageList extends HookWidget {
+  final bool inlineHead;
+  final ValueChanged<DetailsExpansion> onExpansion;
+  final VoidCallback detachFromTail;
   final ScrollPhysics tailPhysics;
   final DateHeaderScrollActivity dateScrollActivity;
   final double headHeight;
@@ -37,6 +40,9 @@ class _ThreadMessageList extends HookWidget {
   final Map<String, List<TimelineMessage>> childrenByParent;
 
   const _ThreadMessageList({
+    required this.inlineHead,
+    required this.onExpansion,
+    required this.detachFromTail,
     required this.tailPhysics,
     required this.dateScrollActivity,
     required this.headHeight,
@@ -180,14 +186,19 @@ class _ThreadMessageList extends HookWidget {
     final head = this.head;
     if (head == null || headIsDeleted || accessDenied) return null;
     final live = liveMessages.any((message) => message.id == head.id);
-    final inputs = [head.id == highlightedMessageId, live, replies.isEmpty];
+    final latest =
+        isDetailsMessage(head.tags) &&
+        replies.isEmpty &&
+        relayReplyState.hasValue &&
+        !relayReplyState.isLoading;
+    final inputs = [head.id == highlightedMessageId, live, latest];
     if (rowCache.reuse(head, inputs) case final row?) return row;
     return rowCache.keep(
       head,
       inputs,
       _ThreadMessage(
         message: head,
-        latest: replies.isEmpty,
+        latest: latest,
         startsDay: true,
         channelNames: channelNames,
         channelId: channelId,
@@ -237,11 +248,6 @@ class _ThreadMessageList extends HookWidget {
       liveMessages,
       readLiveMessages,
     );
-    // Once the initial viewport is ready, an expandable opener belongs
-    // to the same sliver as its replies. The list then measures both in
-    // one layout pass, without a post-frame spacer update on every tick.
-    final inlineHead =
-        visible && headMessage != null && isDetailsMessage(head!.tags);
     final headLink = useMemoized(LayerLink.new);
     final loadingHeadLink = useMemoized(LayerLink.new);
     final headScrollPosition = useRef<ScrollPosition?>(null);
@@ -402,7 +408,7 @@ class _ThreadMessageList extends HookWidget {
                         // takes the group's avatar from this reply.
                         final joinsTyping = showsTyping && typingJoins;
                         final inputs = [
-                          nextReply == null,
+                          nextReply == null && isDetailsMessage(reply.tags),
                           showDayDivider,
                           showAuthor,
                           showAvatar && !joinsTyping,
@@ -579,7 +585,23 @@ class _ThreadMessageList extends HookWidget {
     );
     return NotificationListener<ScrollNotification>(
       onNotification: dateScrollActivity.onNotification,
-      child: content,
+      child: NotificationListener<DetailsExpansion>(
+        onNotification: (event) {
+          onExpansion(event);
+          return true;
+        },
+        child: Listener(
+          onPointerSignal: inlineHead
+              ? (event) {
+                  if (event is PointerScrollEvent &&
+                      event.scrollDelta.dy != 0) {
+                    detachFromTail();
+                  }
+                }
+              : null,
+          child: content,
+        ),
+      ),
     );
   }
 }

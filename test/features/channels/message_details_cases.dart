@@ -29,6 +29,19 @@ void messageDetailsTests() {
     disableAnimations: reduced,
   );
 
+  testWidgets('details keeps captioned photos out of the clipped preview', (
+    tester,
+  ) async {
+    const url = 'https://example.com/photo.png';
+    for (final gap in ['\n', '\n\n']) {
+      await tester.pumpWidget(message('Caption$gap![photo]($url)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Show more'), findsNothing);
+      expect(_imagePreview(url), findsOneWidget);
+      expect(tester.getSize(_imagePreview(url)).height, greaterThan(80));
+    }
+  });
+
   testWidgets('details resolves qualified mentions across the whole message', (
     tester,
   ) async {

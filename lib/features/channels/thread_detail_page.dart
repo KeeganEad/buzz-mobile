@@ -274,6 +274,15 @@ class _ThreadDetailView extends HookConsumerWidget {
         !(relayRepliesAvailable || previewCanSettle) ||
         initialViewportReady.value;
 
+    // The inline opener is measured by the sliver itself. Only the
+    // floating opener needs a separate spacer measurement before a jump.
+    final inlineHead =
+        threadViewportVisible &&
+        liveHead != null &&
+        !accessDenied &&
+        !liveDeletionHidesHead &&
+        isDetailsMessage(liveHead.tags);
+    final waitingForHead = !inlineHead && headHeight.value == null;
     // Item 0 is the thread head; reply `i` lives at `i + 1`.
     const headIndex = 0;
     int indexForReply(int chronologicalIndex) => chronologicalIndex + 1;
@@ -492,7 +501,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         final messageId = initialMessageId;
         if (messageId == null ||
             !canUseMessagesForInitialTarget ||
-            headHeight.value == null) {
+            waitingForHead) {
           return null;
         }
         final chronologicalIndex = replies.indexWhere(
@@ -534,6 +543,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       },
       [
         initialMessageId,
+        waitingForHead,
         headHeight.value,
         canUseMessagesForInitialTarget,
         allMsgs,
@@ -592,9 +602,7 @@ class _ThreadDetailView extends HookConsumerWidget {
     }
     useEffect(
       () {
-        if (!canSettleInitialTail ||
-            viewportHeight() <= 0 ||
-            headHeight.value == null) {
+        if (!canSettleInitialTail || viewportHeight() <= 0 || waitingForHead) {
           return null;
         }
         // A targeted entry starts at its target, not the tail. Absorb the
@@ -706,6 +714,7 @@ class _ThreadDetailView extends HookConsumerWidget {
         relayRepliesAvailable,
         replies.length,
         settleGeometry,
+        waitingForHead,
         headHeight.value,
       ],
     );
@@ -949,7 +958,23 @@ class _ThreadDetailView extends HookConsumerWidget {
       };
     }, [appView, itemScrollController]);
 
+    void detachFromTail() {
+      hidesLatestForInitialTailSettle.value = false;
+      hidesLatestForComposerTailCorrection.value = false;
+      initialTailSettle.abandon();
+      initialViewportReady.value = true;
+      didJumpToInitialMessage.value = true;
+      tailCorrectionInProgress.value = false;
+      isNavigatingToThreadTail.value = false;
+      tailIntent.detach();
+      userOptedOutOfTailFollow.value = true;
+      userDragDetachedTailFollow.value = true;
+      followsThreadTail.value = false;
+    }
+
+    final expanding = useRef<DetailsExpansion?>(null);
     followsTailAtEnd.value = () =>
+        expanding.value == null &&
         followsThreadTail.value &&
         initialTailSettle.isComplete &&
         !tailIntent.isDragging &&
@@ -1027,6 +1052,18 @@ class _ThreadDetailView extends HookConsumerWidget {
                       return false;
                     },
                     child: _ThreadMessageList(
+                      inlineHead: inlineHead,
+                      detachFromTail: detachFromTail,
+                      onExpansion: (event) {
+                        expanding.value = event;
+                        event.onSettled = () {
+                          if (!context.mounted || expanding.value != event) {
+                            return;
+                          }
+                          expanding.value = null;
+                          if (!threadTailIsVisible()) detachFromTail();
+                        };
+                      },
                       tailPhysics: tailPhysics,
                       dateScrollActivity: dateScrollActivity,
                       headHeight: headHeight.value ?? 0,
@@ -1035,17 +1072,8 @@ class _ThreadDetailView extends HookConsumerWidget {
                       },
                       viewport: listViewport,
                       onUserScrollStart: () {
-                        hidesLatestForInitialTailSettle.value = false;
-                        hidesLatestForComposerTailCorrection.value = false;
-                        initialTailSettle.abandon();
-                        initialViewportReady.value = true;
-                        didJumpToInitialMessage.value = true;
-                        tailCorrectionInProgress.value = false;
-                        isNavigatingToThreadTail.value = false;
+                        detachFromTail();
                         tailIntent.beginDrag();
-                        userOptedOutOfTailFollow.value = true;
-                        userDragDetachedTailFollow.value = true;
-                        followsThreadTail.value = false;
                       },
                       onUserScrollEnd: () {
                         tailIntent.endDrag();

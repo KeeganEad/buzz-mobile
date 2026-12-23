@@ -276,7 +276,13 @@ class MessageContent extends HookConsumerWidget {
           ),
         );
     final id = detailsId;
-    if (id != null && bubble && isDetailsMessage(tags)) {
+    // A photo must never be clipped into the faded text line or hidden
+    // behind Show more. Let the normal attachment layout own mixed messages.
+    if (id != null &&
+        bubble &&
+        isDetailsMessage(tags) &&
+        !content.contains('![') &&
+        !tags.any((tag) => tag.firstOrNull == 'imeta')) {
       return ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth:

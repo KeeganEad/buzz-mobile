@@ -892,6 +892,7 @@ class _MessageList extends HookConsumerWidget {
       olderFetchPaused: olderFetchPaused,
     );
 
+    final expansion = useRef<DetailsExpansion?>(null);
     if (entries.isEmpty) {
       return _emptyChannelTimeline(
         context,
@@ -912,6 +913,21 @@ class _MessageList extends HookConsumerWidget {
       children: [
         NotificationListener<Notification>(
           onNotification: (notification) {
+            if (notification is DetailsExpansion) {
+              expansion.value = notification;
+              notification.onSettled = () {
+                if (!context.mounted || expansion.value != notification) return;
+                expansion.value = null;
+                if (distanceFromLatest.value > timelineViewportHeight.value) {
+                  followsLatest.value = false;
+                  hasUserScrolled.value = true;
+                  updateJumpToLatestVisibility(
+                    itemPositionsListener.itemPositions.value,
+                  );
+                }
+              };
+              return true;
+            }
             if (notification is ScrollMetricsNotification &&
                 notification.depth != 0) {
               return false;
@@ -922,6 +938,9 @@ class _MessageList extends HookConsumerWidget {
             if (notification is ScrollMetricsNotification) {
               timelineViewportHeight.value =
                   notification.metrics.viewportDimension;
+              if (expansion.value != null) {
+                distanceFromLatest.value = notification.metrics.extentBefore;
+              }
               return false;
             }
             if (notification is! ScrollNotification) return false;
@@ -939,6 +958,7 @@ class _MessageList extends HookConsumerWidget {
             );
             if (notification is UserScrollNotification &&
                 notification.direction != ScrollDirection.idle) {
+              expansion.value = null;
               navigatingOldest.value = false;
               releaseInitialMessage();
               oldestNavigationGeneration.value++;
@@ -993,6 +1013,9 @@ class _MessageList extends HookConsumerWidget {
                 itemScrollController: itemScrollController,
                 itemPositionsListener: itemPositionsListener,
                 reverse: true,
+                physics: _DetailsScrollPhysics(
+                  () => expansion.value?.consumeGrowth() ?? 0,
+                ),
                 padding: EdgeInsets.only(
                   left: messageListHorizontalGutter,
                   right: messageListHorizontalGutter,
@@ -1195,6 +1218,39 @@ class _MessageList extends HookConsumerWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+// The reversed timeline grows upward. Correct during viewport layout so even
+// the first spring frame paints the opening at the original screen position.
+class _DetailsScrollPhysics extends ScrollPhysics {
+  const _DetailsScrollPhysics(this.growth, {super.parent});
+  final double Function() growth;
+
+  @override
+  _DetailsScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _DetailsScrollPhysics(growth, parent: buildParent(ancestor));
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    final delta = growth();
+    if (!isScrolling && delta != 0) {
+      return (newPosition.pixels + delta).clamp(
+        newPosition.minScrollExtent,
+        newPosition.maxScrollExtent,
+      );
+    }
+    return super.adjustPositionForNewDimensions(
+      oldPosition: oldPosition,
+      newPosition: newPosition,
+      isScrolling: isScrolling,
+      velocity: velocity,
     );
   }
 }

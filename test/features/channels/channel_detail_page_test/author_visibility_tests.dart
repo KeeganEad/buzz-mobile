@@ -33,12 +33,18 @@ void messageAuthorVisibilityTests() {
             ],
           ),
         ];
-        final messages = formatTimeline(events);
+        final replies = Completer<List<NostrEvent>>();
+        final messages = formatTimeline(events.take(1).toList());
         await tester.pumpWidget(
           _buildTestable(
-            messages: events,
-            threadReplies: {
-              threadIdRoot: [events.last],
+            messages: [events.first],
+            pendingThreadReplies: {threadIdRoot: replies.future},
+            users: const {
+              'agent': UserProfile(
+                pubkey: 'agent',
+                displayName: 'Agent',
+                ownerPubkey: 'self',
+              ),
             },
             signingPubkey: 'self',
             home: ThreadDetailPage(
@@ -51,6 +57,16 @@ void messageAuthorVisibilityTests() {
             ),
           ),
         );
+        await tester.pumpAndSettle();
+        // An empty loading snapshot cannot establish that the opener is
+        // the latest reply. Keep a deliberate expansion across hydration.
+        expect(find.text('Show more'), findsOneWidget);
+        await tester.tap(find.text('Show more'));
+        await tester.pumpAndSettle();
+        replies.complete([events.last]);
+        await tester.pumpAndSettle();
+        expect(find.text('Show less'), findsOneWidget);
+        await tester.tap(find.text('Show less'));
         await tester.pumpAndSettle();
         final head = find.byKey(
           const ValueKey('thread-message-group-$threadIdRoot'),
@@ -99,6 +115,82 @@ void messageAuthorVisibilityTests() {
     );
   }
   for (final thread in [false, true]) {
+    for (final reduced in [false, true]) {
+      testWidgets(
+        'opening long details preserves reading position, thread=$thread reduced=$reduced',
+        (tester) async {
+          if (reduced) {
+            tester.platformDispatcher.accessibilityFeaturesTestValue =
+                const FakeAccessibilityFeatures(reduceMotion: true);
+            addTearDown(
+              tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+            );
+          }
+          final events = [
+            _textMsg(
+              id: threadIdRoot,
+              pubkey: 'self',
+              content: 'Question',
+              createdAt: 900,
+            ),
+            for (var i = 0; i < 12; i++)
+              _textMsg(
+                id: i.toRadixString(16).padLeft(64, '0'),
+                pubkey: 'agent',
+                content: i < 11
+                    ? 'Earlier reply'
+                    : "Brief $i\n\n${List.filled(100, 'Supporting material').join('  \n')}",
+                createdAt: 1000 + i,
+                extraTags: [
+                  if (thread) ['e', threadIdRoot, '', 'reply'],
+                  ['audience', 'details'],
+                ],
+              ),
+          ];
+          final messages = formatTimeline(events);
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: events,
+              threadReplies: {threadIdRoot: events.skip(1).toList()},
+              signingPubkey: 'self',
+              personalChat: !thread,
+              users: const {
+                'agent': UserProfile(
+                  pubkey: 'agent',
+                  displayName: 'Agent',
+                  ownerPubkey: 'other',
+                ),
+              },
+              home: thread
+                  ? ThreadDetailPage(
+                      threadHead: messages.firstWhere(
+                        (m) => m.id == threadIdRoot,
+                      ),
+                      allMessages: messages,
+                      channelId: _channelId,
+                      currentPubkey: 'self',
+                      isMember: true,
+                      isArchived: false,
+                    )
+                  : null,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final brief = find.text('Brief 11', findRichText: true).first;
+          final top = tester.getTopLeft(brief).dy;
+          await tester.tap(find.text('Show more'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 80));
+          expect(tester.getTopLeft(brief).dy, closeTo(top, 1));
+          await tester.pumpAndSettle();
+          expect(tester.getTopLeft(brief).dy, closeTo(top, 1));
+          await tester.drag(brief, const Offset(0, -140));
+          await tester.pumpAndSettle();
+          expect(tester.getTopLeft(brief).dy, lessThan(top - 50));
+        },
+      );
+    }
     testWidgets(
       'only the latest own agent details start open, thread=$thread',
       (tester) async {
