@@ -86,10 +86,9 @@ phone shows relay unreads, the relay row supplies that evidence.
 
 If 512 unsent actions are already saved offline, the queue drops the bottom
 read like other automatic reads and the conversation stays unread elsewhere.
-If a new message arrives in the same second as the last one and the reader
-returns to the bottom of the rewound conversation before the first read is
-saved, that message can stay unread on other devices until a newer one is
-read there.
+If a new message arrives in the same second as the previous last message,
+returning to the bottom of a conversation marked unread can leave the new
+message unread on other devices until a newer one is read there.
 
 Choose one source for all surfaces per community origin and signed-in key.
 Keep local display through carryover and until a complete post-carryover
