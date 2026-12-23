@@ -13,12 +13,13 @@ import 'observed_unread_event.dart';
 import 'read_state_provider.dart';
 import 'read_state_time.dart';
 
-/// Marks [channelId] read through the newest message known at the moment of
-/// the call, its listed last message or a newer observed unread event, so a
-/// message that arrived while a menu was open is covered and
-/// one that arrives later stays unread. With no known message time it only
-/// releases forced-unread flags.
-void markChannelReadNow(WidgetRef ref, String channelId) {
+/// Send only a known timeline anchor. The menu also clears covered
+/// messages locally, while Activity releases only its manual flags.
+int? recordChannelRead(
+  WidgetRef ref,
+  String channelId, {
+  required bool clearDisplayed,
+}) {
   final channels = ref.read(channelsProvider.notifier);
   String? anchor;
   int? anchorTime;
@@ -58,8 +59,10 @@ void markChannelReadNow(WidgetRef ref, String channelId) {
         }
       }
     }
-    ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
-    ref.read(readStateProvider.notifier).clearCovered(displayed: ids);
+    if (clearDisplayed) {
+      ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
+      ref.read(readStateProvider.notifier).clearCovered(displayed: ids);
+    }
   }
   if (BuzzV1ActivitySwitch.enabled && timestamp != null) {
     // Never clear a preview newer than the row the person acted on.
@@ -88,6 +91,17 @@ void markChannelReadNow(WidgetRef ref, String channelId) {
       ]);
     }
   }
+  return timestamp;
+}
+
+/// Marks [channelId] read through the newest message known at the moment of
+/// the call, its listed last message or a newer observed unread event, so a
+/// message that arrived while a menu was open is covered and
+/// one that arrives later stays unread. With no known message time it only
+/// releases forced-unread flags.
+void markChannelReadNow(WidgetRef ref, String channelId) {
+  final channels = ref.read(channelsProvider.notifier);
+  final timestamp = recordChannelRead(ref, channelId, clearDisplayed: true);
   // Time 0 never advances a read marker, so it only releases the flags.
   ref
       .read(readStateProvider.notifier)
