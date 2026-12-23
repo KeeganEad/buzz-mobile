@@ -42,6 +42,86 @@ void messageDetailsTests() {
     }
   });
 
+  testWidgets('details keeps visible bullets and actions accessible', (
+    tester,
+  ) async {
+    final launcher = _FakeUrlLauncher();
+    String tree() => tester
+        .binding
+        .renderViews
+        .single
+        .owner!
+        .semanticsOwner!
+        .rootSemanticsNode!
+        .toStringDeep();
+    await tester.pumpWidget(
+      message(
+        'Summary:\n- First\n- Second\n- Third\n- Fourth\n- Fifth\n- Sixth\n\nMore',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tree(),
+      stringContainsInOrder(['Summary:', 'First', 'Second', 'Third']),
+    );
+    expect(tree(), isNot(contains(RegExp('Fourth|Fifth|Sixth|\uFFFC'))));
+
+    const url = 'https://example.org/plan';
+    await tester.pumpWidget(
+      message(
+        '[Visible]($url)  \ntwo  \nthree  \nfour  \nhidden  \n[Secret](https://example.org/hidden)',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tree(), isNot(contains(RegExp('hidden|Secret'))));
+    final visible = tester.getSemantics(find.bySemanticsLabel('Visible'));
+    visible.owner!.performAction(visible.id, SemanticsAction.tap);
+    await tester.pumpAndSettle();
+    expect(launcher.launched, [url]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(launcher.launched, [url, url]);
+
+    await tester.pumpWidget(
+      message(
+        '```dart\none\ntwo\nthree\nfour\nfive\nsix\n```\n\nMore',
+        id: 'code',
+      ),
+    );
+    await tester.pumpAndSettle();
+    final copy = tester.getSemantics(find.bySemanticsLabel('Copy code'));
+    expect(copy.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    expect(tree(), isNot(contains('six')));
+
+    final key = 'a' * 64;
+    final taps = <String>[];
+    await tester.pumpWidget(
+      _testable(
+        MessageContent(
+          content: '@Scout  \ntwo  \nthree  \nfour  \nhidden  \nsix',
+          detailsId: 'mention',
+          bubble: true,
+          tags: [
+            ['audience', 'details'],
+            ['p', key],
+          ],
+          mentionNames: {key: 'Scout'},
+          onMentionTap: taps.add,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final mention = tester.getSemantics(
+      find.bySemanticsLabel(RegExp('Scout')).last,
+    );
+    mention.owner!.performAction(mention.id, SemanticsAction.tap);
+    await tester.pumpAndSettle();
+    expect(taps, [key]);
+  });
+
   testWidgets('details resolves qualified mentions across the whole message', (
     tester,
   ) async {

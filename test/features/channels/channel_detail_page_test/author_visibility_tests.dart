@@ -63,8 +63,11 @@ void messageAuthorVisibilityTests() {
         expect(find.text('Show more'), findsOneWidget);
         await tester.tap(find.text('Show more'));
         await tester.pumpAndSettle();
+        final opening = find.text('Opening', findRichText: true).first;
+        final original = tester.element(opening);
         replies.complete([events.last]);
         await tester.pumpAndSettle();
+        expect(tester.element(opening), same(original));
         expect(find.text('Show less'), findsOneWidget);
         await tester.tap(find.text('Show less'));
         await tester.pumpAndSettle();

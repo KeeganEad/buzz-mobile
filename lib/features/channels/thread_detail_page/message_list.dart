@@ -243,11 +243,17 @@ class _ThreadMessageList extends HookWidget {
       dateScrollActivity,
       headId,
     ]);
-    final headMessage = _cachedHeadMessage(
+    final headKey = useMemoized(GlobalKey.new, [headId]);
+    final cachedHead = _cachedHeadMessage(
       rowCache,
       liveMessages,
       readLiveMessages,
     );
+    // Reparent the same message when hydration switches from the inline
+    // row to the loading overlay and back, retaining its Markdown and focus.
+    final headMessage = cachedHead != null && isDetailsMessage(head!.tags)
+        ? KeyedSubtree(key: headKey, child: cachedHead)
+        : cachedHead;
     final headLink = useMemoized(LayerLink.new);
     final loadingHeadLink = useMemoized(LayerLink.new);
     final headScrollPosition = useRef<ScrollPosition?>(null);

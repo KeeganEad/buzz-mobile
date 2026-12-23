@@ -132,23 +132,26 @@ class _MessageCodeBlock extends HookWidget {
                 data: TooltipTheme.of(
                   context,
                 ).copyWith(triggerMode: TooltipTriggerMode.manual),
-                child: IconButton(
-                  onPressed: handleCopy,
-                  tooltip: isCopied.value ? 'Copied' : 'Copy code',
-                  padding: EdgeInsets.zero,
-                  visualDensity: VisualDensity.compact,
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    backgroundColor: surface,
-                  ),
-                  icon: Icon(
-                    isCopied.value ? BuzzIcons.check : BuzzIcons.copy,
-                    size: 14,
-                    color:
-                        ink ??
-                        (isCopied.value
-                            ? context.colors.primary
-                            : context.colors.onSurfaceVariant),
+                child: MetaData(
+                  metaData: _CodeCopy(handleCopy),
+                  child: IconButton(
+                    onPressed: handleCopy,
+                    tooltip: isCopied.value ? 'Copied' : 'Copy code',
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    style: IconButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      backgroundColor: surface,
+                    ),
+                    icon: Icon(
+                      isCopied.value ? BuzzIcons.check : BuzzIcons.copy,
+                      size: 14,
+                      color:
+                          ink ??
+                          (isCopied.value
+                              ? context.colors.primary
+                              : context.colors.onSurfaceVariant),
+                    ),
                   ),
                 ),
               ),

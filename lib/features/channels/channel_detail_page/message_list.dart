@@ -91,13 +91,9 @@ class _MessageList extends HookConsumerWidget {
       [entries],
     );
     final typingRow = _useTypingRow(this, displayEntries, displayedTyping);
-    final slotIndexById = useMemoized(
-      () => <String, int>{
-        for (var i = 0; i < displayEntries.length; i++)
-          displayEntries[i].first.message.id: i,
-      },
-      [displayEntries],
-    );
+    final rowKeys = useMemoized(() => _TimelineRowKeys(displayEntries), [
+      displayEntries,
+    ]);
     final readAllMessages = useLatestMessagesReader(allMessages);
     final itemScrollController = useMemoized(ItemScrollController.new);
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
@@ -179,12 +175,7 @@ class _MessageList extends HookConsumerWidget {
     }
 
     Widget withTimelineInset(Widget Function(double bottom) builder) =>
-        HookBuilder(
-          builder: (_) {
-            useListenable(composerDockHeight);
-            return builder(timelineBottomInset());
-          },
-        );
+        _withTimelineInset(composerDockHeight, timelineBottomInset, builder);
     // A landscape keyboard can hide the header, leaving only the status bar.
     final headerYielded = FrostedScaffold.headerYieldedOf(context);
     var currentDayTimestamp =
@@ -988,28 +979,11 @@ class _MessageList extends HookConsumerWidget {
             child: withTimelineInset(
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),
-                // Rows are keyed by message id; no id can equal the loader's key.
-                itemKeyBuilder: (index) {
-                  final chron = displayEntries.length - 1 - index;
-                  return chron < 0
-                      ? const ValueKey<int>(0)
-                      : ValueKey<String>(
-                          displayEntries[chron].first.message.id,
-                        );
-                },
-                findItemIndex: (key) {
-                  if (key == const ValueKey<int>(0)) {
-                    return isLoadingOlder.value || showLoadEarlier.value
-                        ? displayEntries.length
-                        : null;
-                  }
-                  final chron = key is ValueKey<String>
-                      ? slotIndexById[key.value]
-                      : null;
-                  return chron == null
-                      ? null
-                      : displayEntries.length - 1 - chron;
-                },
+                itemKeyBuilder: rowKeys.keyAt,
+                findItemIndex: (key) => rowKeys.indexOf(
+                  key,
+                  isLoadingOlder.value || showLoadEarlier.value,
+                ),
                 itemScrollController: itemScrollController,
                 itemPositionsListener: itemPositionsListener,
                 reverse: true,
@@ -1218,39 +1192,6 @@ class _MessageList extends HookConsumerWidget {
             ),
           ),
       ],
-    );
-  }
-}
-
-// The reversed timeline grows upward. Correct during viewport layout so even
-// the first spring frame paints the opening at the original screen position.
-class _DetailsScrollPhysics extends ScrollPhysics {
-  const _DetailsScrollPhysics(this.growth, {super.parent});
-  final double Function() growth;
-
-  @override
-  _DetailsScrollPhysics applyTo(ScrollPhysics? ancestor) =>
-      _DetailsScrollPhysics(growth, parent: buildParent(ancestor));
-
-  @override
-  double adjustPositionForNewDimensions({
-    required ScrollMetrics oldPosition,
-    required ScrollMetrics newPosition,
-    required bool isScrolling,
-    required double velocity,
-  }) {
-    final delta = growth();
-    if (!isScrolling && delta != 0) {
-      return (newPosition.pixels + delta).clamp(
-        newPosition.minScrollExtent,
-        newPosition.maxScrollExtent,
-      );
-    }
-    return super.adjustPositionForNewDimensions(
-      oldPosition: oldPosition,
-      newPosition: newPosition,
-      isScrolling: isScrolling,
-      velocity: velocity,
     );
   }
 }

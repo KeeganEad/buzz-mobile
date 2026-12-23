@@ -53,7 +53,7 @@ class _DetailsBody extends HookWidget {
     final opened = useRef(initiallyOpen);
     opened.value |= initiallyOpen;
     final expanded = choice.value ?? opened.value;
-    final clippedLabel = useState<String?>(null);
+    final clippedBrief = useState<_Brief?>(null);
     // Use Markdown's block boundaries so blank lines inside code, lists and
     // math stay in the same block. A heading sits above the four-line limit.
     final parts = useMemoized(() {
@@ -94,9 +94,9 @@ class _DetailsBody extends HookWidget {
     final line = painter.preferredLineHeight;
     final gap = blockGap(context, GptMarkdownConfig(style: style));
     painter.dispose();
-    void report(String? value) {
-      if (context.mounted && clippedLabel.value != value) {
-        clippedLabel.value = value;
+    void report(_Brief? value) {
+      if (context.mounted && clippedBrief.value != value) {
+        clippedBrief.value = value;
       }
     }
 
@@ -153,16 +153,26 @@ class _DetailsBody extends HookWidget {
     final heading = parts.heading == null
         ? null
         : builder(parts.heading!, last: false);
-    final clipped = !expanded && clippedLabel.value != null;
-    final opening = ExcludeFocus(
-      excluding: clipped,
-      child: Semantics(
-        label: clipped ? clippedLabel.value : null,
-        child: ExcludeSemantics(
-          excluding: clipped,
-          child: builder(parts.opening, last: !more),
+    final brief = expanded ? null : clippedBrief.value;
+    final opening = Stack(
+      alignment: Alignment.topLeft,
+      children: [
+        ExcludeFocus(
+          excluding: brief != null,
+          child: ExcludeSemantics(
+            excluding: brief != null,
+            child: builder(parts.opening, last: !more),
+          ),
         ),
-      ),
+        if (brief != null) ...[
+          Positioned.fill(child: Semantics(container: true, label: brief.text)),
+          for (final action in brief.actions)
+            Positioned.fromRect(
+              rect: action.rect,
+              child: _BriefActionTarget(action),
+            ),
+        ],
+      ],
     );
     final peek = parts.peek == null
         ? null
@@ -233,7 +243,7 @@ class _DetailsBody extends HookWidget {
                     )
                   : body,
             ),
-            if (more || clippedLabel.value != null)
+            if (more || clippedBrief.value != null)
               MergeSemantics(
                 child: Semantics(
                   expanded: expanded,
@@ -293,7 +303,7 @@ class _DetailsHeight extends MultiChildRenderObjectWidget {
   final double progress;
   final double line;
   final double gap;
-  final ValueChanged<String?> report;
+  final ValueChanged<_Brief?> report;
   final String source;
   final bool previewLine;
 
@@ -341,32 +351,112 @@ class _RenderDetailsHeight extends RenderFlex {
 
   // A clipped paragraph normally contributes its entire semantics label.
   // Read the actual line boundaries, including wrapping at the current scale.
-  String _visibleLabel(double limit) {
+  _Brief _visibleBrief(double limit) {
     final labels = <String>[];
-    void visit(RenderObject node) {
-      if (node is RenderParagraph) {
-        final top = node.localToGlobal(Offset.zero, ancestor: this).dy;
-        if (top >= limit) return;
-        final text = node.text.toPlainText(includeSemanticsLabels: false);
-        if (top + node.size.height <= limit + 1) {
-          labels.add(text);
+    final actions = <_BriefAction>[];
+    final clip = Offset.zero & Size(size.width, limit);
+
+    void visit(RenderObject node, [VoidCallback? tap]) {
+      if (node is RenderBox && !node.hasSize) return;
+      if (node is RenderExcludeSemantics && node.excluding) {
+        return;
+      }
+      if (node is RenderSemanticsAnnotations && node.properties.label != null) {
+        final rect =
+            (node.localToGlobal(Offset.zero, ancestor: this) & node.size)
+                .intersect(clip);
+        if (rect.isEmpty) return;
+        final label = node.properties.label!;
+        final activate = node.properties.onTap ?? tap;
+        if (activate == null) {
+          labels.add(label);
         } else {
-          final y = limit - top - 1;
-          final end = math.max(
-            node.getPositionForOffset(Offset(0, y)).offset,
-            node.getPositionForOffset(Offset(node.size.width, y)).offset,
-          );
-          if (end > 0) {
-            labels.add(text.substring(0, math.min(end, text.length)));
-          }
+          actions.add((rect: rect, label: label, tap: activate, link: true));
         }
         return;
       }
-      node.visitChildren(visit);
+      if (node is RenderMetaData && node.metaData is _CodeCopy) {
+        final rect =
+            (node.localToGlobal(Offset.zero, ancestor: this) & node.size)
+                .intersect(clip);
+        if (!rect.isEmpty) {
+          actions.add((
+            rect: rect,
+            label: 'Copy code',
+            tap: (node.metaData as _CodeCopy).copy,
+            link: false,
+          ));
+        }
+        return;
+      }
+      if (node is RenderSemanticsGestureHandler) tap = node.onTap ?? tap;
+      if (node is! RenderParagraph) {
+        node.visitChildren((child) => visit(child, tap));
+        return;
+      }
+      final origin = node.localToGlobal(Offset.zero, ancestor: this);
+      if (origin.dy >= limit) return;
+      final text = node.text.toPlainText(includeSemanticsLabels: false);
+      final y = limit - origin.dy - 1;
+      final end = node.size.height <= y + 2
+          ? text.length
+          : math
+                .max(
+                  node.getPositionForOffset(Offset(0, y)).offset,
+                  node.getPositionForOffset(Offset(node.size.width, y)).offset,
+                )
+                .clamp(0, text.length);
+      final widgets = <RenderObject>[];
+      node.visitChildren(widgets.add);
+      var widgetIndex = 0;
+      var offset = 0;
+      node.text.visitChildren((span) {
+        if (offset >= end) return false;
+        if (span is PlaceholderSpan) {
+          if (widgetIndex < widgets.length) visit(widgets[widgetIndex++], tap);
+          offset++;
+          return true;
+        }
+        if (span is! TextSpan || span.text == null) return true;
+        final start = offset;
+        offset = math.min(end, start + span.text!.length);
+        final label = text.substring(start, offset);
+        final recognizer = span.recognizer;
+        final activate = recognizer is TapGestureRecognizer
+            ? recognizer.onTap
+            : tap;
+        if (activate == null) {
+          labels.add(label);
+        } else {
+          final boxes = node.getBoxesForSelection(
+            TextSelection(baseOffset: start, extentOffset: offset),
+          );
+          if (boxes.isNotEmpty) {
+            final rect = boxes
+                .map((box) => box.toRect())
+                .reduce((a, b) => a.expandToInclude(b))
+                .shift(origin)
+                .intersect(clip);
+            if (!rect.isEmpty) {
+              actions.add((
+                rect: rect,
+                label: label,
+                tap: activate,
+                link: true,
+              ));
+            }
+          }
+        }
+        return true;
+      });
     }
 
-    visit(firstChild!);
-    return labels.join('\n').trimRight();
+    // Inspect the original Markdown only, never the accessible targets
+    // layered above it. Ignore the outer exclusion used while folded.
+    final original =
+        (firstChild! as RenderStack).firstChild! as RenderExcludeSemantics;
+    visit(original.child!);
+    return (text: labels.join('\n').trim(), actions: actions);
   }
 
   @override
@@ -387,7 +477,7 @@ class _RenderDetailsHeight extends RenderFlex {
       _lastSource = _configuration.source;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (attached && firstChild != null) {
-          _configuration.report(exceeds ? _visibleLabel(limit) : null);
+          _configuration.report(exceeds ? _visibleBrief(limit) : null);
         }
       });
     }
@@ -404,5 +494,51 @@ class _RenderDetailsHeight extends RenderFlex {
     if (oldHeight != null && expansion != null && expansion._active) {
       expansion._growth += size.height - oldHeight;
     }
+  }
+}
+
+typedef _Brief = ({String text, List<_BriefAction> actions});
+typedef _BriefAction = ({String label, Rect rect, VoidCallback tap, bool link});
+
+class _CodeCopy {
+  const _CodeCopy(this.copy);
+  final VoidCallback copy;
+}
+
+// Only keyboard and assistive input use this target. Pointer gestures keep
+// going to the original Markdown underneath, including long presses.
+class _BriefActionTarget extends HookWidget {
+  const _BriefActionTarget(this.action);
+  final _BriefAction action;
+  @override
+  Widget build(BuildContext context) {
+    final highlight = useState(false);
+    return Semantics(
+      container: true,
+      label: action.label,
+      link: action.link,
+      button: !action.link,
+      onTap: action.tap,
+      child: FocusableActionDetector(
+        onShowFocusHighlight: (value) => highlight.value = value,
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              action.tap();
+              return null;
+            },
+          ),
+        },
+        child: IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: highlight.value
+                  ? Border.all(color: context.colors.primary)
+                  : null,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

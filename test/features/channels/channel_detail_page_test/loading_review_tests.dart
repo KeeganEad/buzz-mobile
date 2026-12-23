@@ -408,9 +408,13 @@ void _loadingReviewTests() {
     );
   }
 
-  for (final useSemantics in [false, true]) {
+  for (final (useSemantics, details) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
     testWidgets(
-      'head non-drag scroll detaches hydration tail follow semantics=$useSemantics',
+      'head non-drag scroll detaches hydration tail follow semantics=$useSemantics details=$details',
       (tester) async {
         tester.view.physicalSize = const Size(400, 800);
         tester.view.devicePixelRatio = 1;
@@ -418,6 +422,9 @@ void _loadingReviewTests() {
         final root = _textMsg(
           id: threadIdThreadDashRoot,
           pubkey: 'alice',
+          extraTags: [
+            if (details) ['audience', 'details'],
+          ],
           content: 'Original message',
           createdAt: 1000,
         );

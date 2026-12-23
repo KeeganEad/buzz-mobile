@@ -146,6 +146,7 @@ import 'timeline_message.dart';
 import 'edit_authority.dart';
 
 part 'channel_detail_page/message_list.dart';
+part 'channel_detail_page/message_list_layout.dart';
 part 'channel_detail_page/initial_thread_route.dart';
 part 'channel_detail_page/jump_to_oldest_unread_button.dart';
 part 'channel_detail_page/row_cache.dart';
