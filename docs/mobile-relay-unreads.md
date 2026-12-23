@@ -77,8 +77,9 @@ If the queue's saved cutoff is unreadable, the phone keeps the queued
 edits and uses the separately saved carryover plan. Without that plan,
 it takes a fresh snapshot. An unread that was visible at the original
 cutoff but is missing from the new snapshot may not transfer. The phone
-doesn't show a notice. If the SQLite file itself is corrupt, the phone
-leaves it in place and read sync can stay blocked.
+doesn't show a notice. If the SQLite file itself is corrupt, that phone
+still stops sending reads, Mark Unread actions and mute changes.
+Restarting the app does not repair the file.
 
 Legacy per-message flags live only in memory. There is no durable message
 history to import from those flags. The first writer release must capture
