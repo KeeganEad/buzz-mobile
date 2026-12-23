@@ -1,5 +1,8 @@
 import '../../shared/relay/buzz_v1/recorded_marks.dart';
-import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
+    show ActivityRow, ActivityRowKind, ActivityPreview, ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_store.dart'
+    show ActivityState, ActivityStatus;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show buzzV1ActivityProvider, BuzzV1ActivitySwitch;
 import 'package:buzz/shared/widgets/app_route_observer.dart';
@@ -4842,6 +4845,83 @@ void main() {
       expect(readState.state.isForcedUnread('msg:shown'), isFalse);
       expect(readState.state.isForcedUnread('msg:old'), isFalse);
       expect(readState.markedContexts, {_channelId: 1200});
+    });
+
+    testWidgets('a bottom visit reconciles only the matching relay unread', (
+      tester,
+    ) async {
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      final id = 'a' * 64;
+      for (final (enabled, status, preview, unread, sends) in [
+        (true, ActivityStatus.ready, null, true, false),
+        (true, ActivityStatus.stale, id, true, false),
+        (true, ActivityStatus.ready, 'b' * 64, true, false),
+        (true, ActivityStatus.ready, id, false, false),
+        (false, ActivityStatus.ready, id, true, false),
+        (true, ActivityStatus.ready, id, true, true),
+      ]) {
+        BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
+        final row = ActivityRow(
+          kind: ActivityRowKind.channel,
+          id: _channelId,
+          channelId: _channelId,
+          at: 1200,
+          unread: unread,
+          muted: false,
+          preview: preview == null
+              ? null
+              : ActivityPreview(id: preview, pubkey: 'alice', createdAt: 1200),
+        );
+        final sink = RecordedMarks(
+          initial: ActivityState(
+            status: status,
+            rows: {if (preview != null) row.key: row},
+            totals: null,
+          ),
+        );
+        final local = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {_channelId: 1200},
+            version: 0,
+          ),
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: id,
+                pubkey: 'alice',
+                content: 'Already read',
+                createdAt: 1200,
+              ),
+            ],
+            readStateNotifier: local,
+            extraOverrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
+          ),
+        );
+        await tester.pump();
+        expect(sink.marks, isEmpty);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        // Resize while the relay still shows the same unread. The new item
+        // positions start a second dwell without leaving the bottom.
+        if (sends) {
+          addTearDown(tester.view.resetPhysicalSize);
+          tester.view.physicalSize += const Offset(0, 120);
+          await tester.pumpAndSettle();
+        }
+        await tester.pump(const Duration(seconds: 1));
+        expect(
+          sink.marks.map((m) => m.toWire()),
+          [if (sends) ReadIntent.markThrough(_channelId, id).toWire()],
+          reason:
+              'enabled=$enabled status=$status preview=$preview unread=$unread',
+        );
+        expect(local.markedContexts, isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
     });
 
     testWidgets('opening a DM reads the whole DM', (tester) async {

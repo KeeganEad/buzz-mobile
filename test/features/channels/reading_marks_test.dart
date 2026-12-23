@@ -136,6 +136,20 @@ void main() {
         dwell(thread: root.id).first,
         ReadIntent.markThrough(_channel, reply.id, rootId: root.id).toWire(),
       );
+
+      final unanchored = <ReadIntent>[];
+      readingMarks(
+        readState: _state({_channel: 14}),
+        channelId: _channel,
+        isDm: false,
+        currentPubkey: _self,
+        loaded: [system],
+        visible: [system],
+        bottom: system,
+        relayUnreadPreview: root.id,
+        onRelayRead: unanchored.addAll,
+      );
+      expect(unanchored, isEmpty);
     },
   );
   test('hidden endings never advance catch-up past the visible row', () {

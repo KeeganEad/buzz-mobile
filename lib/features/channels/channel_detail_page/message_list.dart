@@ -668,6 +668,9 @@ class _MessageList extends HookConsumerWidget {
           readingActive ||
           (readStateReady && appInUse && isMessageActionsSheetOpen(route)),
     );
+    // Layout changes can restart the dwell before a read is acknowledged.
+    final sentThrough = useRef<String?>(null);
+    if (!readingActive) sentThrough.value = null;
     void readVisibleRows() {
       final readState = ref.read(readStateProvider);
       final viewportHeight = timelineViewportHeight.value;
@@ -711,7 +714,8 @@ class _MessageList extends HookConsumerWidget {
                 position.index == 0 && position.itemLeadingEdge >= bottomEdge,
           ) &&
           (relayHistoryReady || _showsAllUnread(ref, readState, visible));
-      _readReached(ref, visible, atBottom, clearCovered);
+      if (!atBottom) sentThrough.value = null;
+      _readReached(ref, visible, atBottom, clearCovered, sentThrough);
     }
 
     final dwellInputs = useMemoized(

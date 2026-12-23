@@ -1,5 +1,6 @@
 import '../../shared/relay/thread_reference.dart' show isBroadcastReply;
-import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
+    show ReadIntent, ReadIntentType;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'package:buzz/shared/theme/expressive.dart';

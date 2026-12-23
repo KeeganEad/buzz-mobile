@@ -1,4 +1,7 @@
-import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
+    show ActivityRowKind, ReadIntent, activityRowKey;
+import 'package:buzz/shared/relay/buzz_v1/activity_store.dart'
+    show ActivityStatus;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import 'huddle_timeline.dart';
@@ -61,6 +64,7 @@ Map<String, int> readingMarks({
   bool flat = false,
   int? now,
   void Function(String scope)? onCatchUp,
+  String? relayUnreadPreview,
   void Function(List<ReadIntent>)? onRelayRead,
 }) {
   final marks = <String, int>{};
@@ -126,7 +130,9 @@ Map<String, int> readingMarks({
       now: now ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
       onCatchUp: onCatchUp,
       direct: direct,
-      forced: threadRootId == null && readState.isForcedUnread(channelId),
+      locallyForced:
+          threadRootId == null && readState.isForcedUnread(channelId),
+      relayUnreadPreview: threadRootId == null ? relayUnreadPreview : null,
     );
     if (catchUp != null) marks[catchUp.key] = catchUp.value;
   }
@@ -137,6 +143,13 @@ Map<String, int> readingMarks({
   visible.forEach(markMessage);
   if (direct != null && direct.isNotEmpty) onRelayRead!(direct);
   return marks;
+}
+
+String? unreadChannelPreview(WidgetRef ref, String channelId) {
+  final activity = ref.read(buzzV1ActivityProvider);
+  if (activity == null || activity.status != ActivityStatus.ready) return null;
+  final row = activity.rows[activityRowKey(ActivityRowKind.channel, channelId)];
+  return row?.unread == true ? row?.preview?.id : null;
 }
 
 void Function(List<ReadIntent>)? relayReadRecorder(WidgetRef ref) =>
@@ -241,7 +254,8 @@ MapEntry<String, int>? _catchUpMark({
   required int? Function(String contextId) markerOf,
   required int now,
   required List<ReadIntent>? direct,
-  required bool forced,
+  required bool locallyForced,
+  required String? relayUnreadPreview,
   void Function(String scope)? onCatchUp,
 }) {
   // The channel frontier covers top-level messages only (NIP-RS Write
@@ -266,6 +280,7 @@ MapEntry<String, int>? _catchUpMark({
   onCatchUp?.call(key);
   final covered = markerOf(key);
   final advances = covered == null || covered < cut;
+  final forced = locallyForced || relayUnreadPreview != null;
   if (direct != null && (advances || forced)) {
     final target = anchor.isSystem
         ? latestReadAnchor(
@@ -279,7 +294,10 @@ MapEntry<String, int>? _catchUpMark({
                     : _threadRootOf(m) == threadRootId),
           )
         : anchor;
-    if (target != null) {
+    // Even an older anchor clears a manual unread. Only reconcile a
+    // relay-only unread when the post reached is the relay's preview.
+    if (target != null &&
+        (advances || locallyForced || target.id == relayUnreadPreview)) {
       direct.add(
         ReadIntent.markThrough(channelId, target.id, rootId: threadRootId),
       );
