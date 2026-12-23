@@ -193,6 +193,9 @@ class TimelineMessage {
   final String content;
   final List<List<String>> tags;
   final bool isSystem;
+  final bool isDiff;
+
+  bool get canAnchorRead => !isSystem && !isDiff;
   final bool edited;
   final SystemEvent? systemEvent;
 
@@ -216,6 +219,7 @@ class TimelineMessage {
     required this.content,
     this.tags = const [],
     this.isSystem = false,
+    this.isDiff = false,
     this.edited = false,
     this.systemEvent,
     this.mentionPubkeys = const [],
@@ -585,6 +589,7 @@ List<TimelineMessage> _formatTimeline(
         pubkey: event.pubkey,
         createdAt: event.createdAt,
         createdAtMs: channelEventMilliseconds(event),
+        isDiff: event.kind == EventKind.streamMessageDiff,
         content: edit?.content ?? event.content,
         tags: effectiveTags,
         edited: edit != null,

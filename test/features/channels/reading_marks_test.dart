@@ -1,3 +1,4 @@
+import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/features/channels/reading_marks.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
@@ -106,21 +107,36 @@ void main() {
           ephemeralChannelId: 'room',
         ),
       );
-      final saved = <ReadIntent>[];
-      readingMarks(
-        readState: _state(),
-        channelId: _channel,
-        isDm: false,
-        currentPubkey: _self,
-        loaded: [root, reply, system],
-        visible: [system],
-        bottom: system,
-        onRelayRead: saved.addAll,
-      );
-      expect(
-        saved.single.toWire(),
-        ReadIntent.markThrough(_channel, root.id).toWire(),
-      );
+      final diff = formatTimeline(const [
+        NostrEvent(
+          id: 'diff',
+          pubkey: 'alice',
+          createdAt: 13,
+          kind: EventKind.streamMessageDiff,
+          tags: [
+            ['p', _self],
+          ],
+          content: 'change',
+          sig: '',
+        ),
+      ]).single;
+      for (final last in [diff, system]) {
+        final saved = <ReadIntent>[];
+        readingMarks(
+          readState: _state(),
+          channelId: _channel,
+          isDm: false,
+          currentPubkey: _self,
+          loaded: [root, reply, diff, if (last == system) system],
+          visible: [last],
+          bottom: last,
+          onRelayRead: saved.addAll,
+        );
+        expect(
+          saved.single.toWire(),
+          ReadIntent.markThrough(_channel, root.id).toWire(),
+        );
+      }
       final mention = ReadIntent.markRead(
         _channel,
         reply.id,

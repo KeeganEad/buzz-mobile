@@ -91,6 +91,7 @@ Map<String, int> readingMarks({
     if (needsMark(message)) {
       marks[msgContextKey(message.id)] = message.createdAt;
       if (direct != null &&
+          message.canAnchorRead &&
           self != null &&
           isHighPriorityEvent(message.tags, self)) {
         direct.add(
@@ -267,13 +268,13 @@ MapEntry<String, int>? _catchUpMark({
   final covered = markerOf(key);
   final advances = covered == null || covered < cut;
   if (direct != null && (advances || forced)) {
-    final target = anchor.isSystem
+    final target = !anchor.canAnchorRead
         ? latestReadAnchor(
             loaded,
             reached,
             time: (m) => m.createdAt,
             eligible: (m) =>
-                !m.isSystem &&
+                m.canAnchorRead &&
                 (threadRootId == null
                     ? !_isThreadReply(m)
                     : _threadRootOf(m) == threadRootId),
