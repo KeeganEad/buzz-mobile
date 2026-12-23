@@ -237,9 +237,10 @@ void mentionChipTests() {
     }),
   );
 
-  testWidgets('chips keep the field at the plain line height', (tester) async {
+  testWidgets('chips grow only for wrapped names', (tester) async {
     final controller = await mount(
       tester,
+      textScaler: const TextScaler.linear(1.33),
       onSend: (_, _, {mediaTags = const []}) async {},
     );
     final field = find.byType(TextField);
@@ -262,6 +263,27 @@ void mentionChipTests() {
       find.descendant(of: field, matching: find.byType(Scrollable)),
     );
     expect(scroll.position.maxScrollExtent, 0);
+
+    await tester.enterText(field, '@car');
+    await tester.pumpAndSettle();
+    await tester.tap(row(longName));
+    await tester.pumpAndSettle();
+    final start = controller.text.length;
+    await tester.enterText(field, '${controller.text}Next');
+    await tester.pumpAndSettle();
+
+    final editable = tester
+        .state<EditableTextState>(find.byType(EditableText))
+        .renderEditable;
+    final selection = TextSelection(
+      baseOffset: start,
+      extentOffset: controller.text.length,
+    );
+    final next = editable.getBoxesForSelection(selection).first;
+    expect(
+      editable.localToGlobal(next.toRect().topLeft).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(personChip).dy),
+    );
   });
 
   testWidgets(

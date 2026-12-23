@@ -523,6 +523,8 @@ class _ComposeBarLayout extends HookWidget {
 
   Widget _buildEditableField(BuildContext context) {
     return TextField(
+      // Let a wrapped mention push the next line below the entire chip.
+      strutStyle: const StrutStyle(forceStrutHeight: false),
       textAlignVertical: TextAlignVertical.center,
       onTap: onTextTap,
       controller: controller,
