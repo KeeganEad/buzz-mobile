@@ -72,7 +72,7 @@ final buzzV1DiscoveryProvider = Provider<BuzzV1Discovery>(
         followRedirects: false,
       )).document;
       return (
-        activity: buzzV1Advertised(info),
+        activity: discoverBuzzV1(info),
         carryState: carryStateAdvertised(info),
         followSync: followSyncAdvertised(info),
         signalAuthor: buzzV1SignalAuthor(info),

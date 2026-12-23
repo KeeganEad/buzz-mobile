@@ -17,6 +17,12 @@ const activityPageLimit = 500;
 /// The most intents one `POST /me/read-state` carries.
 const activityMaxIntents = 100;
 
+/// Only a document can confirm absence and retire pending edits.
+bool discoverBuzzV1(Object? info) {
+  if (info is! Map) throw const FormatException('Expected a NIP-11 object');
+  return buzzV1Advertised(info);
+}
+
 /// Whether a NIP-11 document advertises this contract: `buzz_v1` with
 /// version 2 at `/buzz/v1`. Anything else, absent included, means the relay
 /// keeps no read state this client can use.

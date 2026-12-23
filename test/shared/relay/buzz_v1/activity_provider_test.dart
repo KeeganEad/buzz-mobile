@@ -1735,6 +1735,7 @@ void main() {
 
   test('discovery reads NIP-11 through the hosted relay client, which checks '
       'canSend as the request goes out', () async {
+    String? body;
     final seen = <http.BaseRequest>[];
     bool Function()? given;
     final container = ProviderContainer(
@@ -1752,15 +1753,16 @@ void main() {
           return MockClient((request) async {
             seen.add(request);
             return http.Response(
-              jsonEncode({
-                'buzz_v1': {'version': 2, 'base_path': '/buzz/v1'},
-                'supported_extensions': [
-                  'buzz-v1-carry-state',
-                  'buzz-v1-follow-sync',
-                  'buzz-v1-read-state-signal',
-                ],
-                'self': hex('2'),
-              }),
+              body ??
+                  jsonEncode({
+                    'buzz_v1': {'version': 2, 'base_path': '/buzz/v1'},
+                    'supported_extensions': [
+                      'buzz-v1-carry-state',
+                      'buzz-v1-follow-sync',
+                      'buzz-v1-read-state-signal',
+                    ],
+                    'self': hex('2'),
+                  }),
               200,
             );
           });
@@ -1783,6 +1785,18 @@ void main() {
     expect(given, same(sending));
     expect(seen.single.url, Uri.parse('https://relay.example.org/'));
     expect(seen.single.headers['Accept'], 'application/nostr+json');
+
+    final origin = Uri.parse('https://relay.example.org');
+    for (final invalid in ['null', '[]', 'false', '42', '"relay"']) {
+      body = invalid;
+      await expectLater(
+        discover(origin),
+        throwsFormatException,
+        reason: invalid,
+      );
+    }
+    body = '{}';
+    expect((await discover(origin)).activity, isFalse);
   });
 
   test('a relay that lacked buzz_v1 is asked again after it reconnects', () {
