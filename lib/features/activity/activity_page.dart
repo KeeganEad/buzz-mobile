@@ -89,7 +89,6 @@ import '../channels/unread_badge/observed_unread_event.dart';
 import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';
-part 'activity_page/held_agent_owners.dart';
 part 'activity_page/sections.dart';
 part 'activity_page/retained_rows.dart';
 part 'activity_page/inbox_row.dart';
@@ -199,6 +198,7 @@ class ActivityPage extends HookConsumerWidget {
     final display = useListenable(sortOrder)?.value ?? ActivitySort.unreadFirst;
     final sender = useListenable(senderFilter ?? localSender);
     final agents = ref.watch(knownAgentPubkeysProvider);
+    final profiles = ref.watch(userCacheProvider);
     final scrollController = useScrollController();
     useScrollToTopOn(tabReselection, scrollController);
     final filterHeight = topLevelFilterRowHeight(context);
@@ -216,7 +216,6 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
-    final owned = _useOwnedAuthors(ref, allItems);
     // Retain opened rows only while the list stays beside the conversation.
     // A compact chat uses the same controller but covers the list.
     final beside = DuoToolbarScope.besideConversationOf(context);
@@ -275,14 +274,13 @@ class ActivityPage extends HookConsumerWidget {
           held.add(channelId);
           return ref.watch(agentMentionPubkeysProvider(channelId));
         });
-    // [read] false uses only rosters already read, so it reads none; [owner]
-    // false ignores a saved owner, which a newer profile may have dropped.
-    bool isAgent(FeedItem e, {bool read = true, bool owner = true}) {
+    // [read] false uses only rosters already read, so it reads none.
+    bool isAgent(FeedItem e, {bool read = true}) {
       final pk = e.pubkey.toLowerCase();
       final channelId = e.channelId;
-      // The directory or a verified owner already names these agents, so no
+      // The directory or a cached owner already names these agents, so no
       // roster is opened for one; one its shown row already reads is kept.
-      if (agents.contains(pk) || (owner && owned(pk))) {
+      if (agents.contains(pk) || profiles[pk]?.ownerPubkey != null) {
         if (channelId != null && read) {
           ref.exists(agentMentionPubkeysProvider(channelId))
               ? roster(channelId)
@@ -456,28 +454,24 @@ class ActivityPage extends HookConsumerWidget {
     );
 
     // Preload sender profiles for visible rows, and for every author while a
-    // sender filter needs their agent ownership. Under People, agents a
-    // directory or roster names need no profile, and ones only a cached owner
-    // names are rechecked in the background, so no shown avatar waits on them.
+    // sender filter needs their agent ownership. A known agent no row shows,
+    // or an author the type filter hides, is looked up in the background, so
+    // no shown avatar waits on it, and its owner is cached before the
+    // directory can stop listing it.
     final authors = [
       if (sender.value != 'Anyone')
         for (final item in allItems) ...item.groupItems,
     ];
-    final recheckPubkeys = {
-      for (final e in authors)
-        if (sender.value == 'People' &&
-            isAgent(e, read: false) &&
-            !isAgent(e, read: false, owner: false))
-          e.pubkey.toLowerCase(),
-    }.toList()..sort();
     final preloadPubkeys = {
       for (final e in authors)
-        if (sender.value == 'Agents' || !isAgent(e, read: false))
-          e.pubkey.toLowerCase(),
+        if (typeMatches(e) && !isAgent(e, read: false)) e.pubkey.toLowerCase(),
       for (final item in visibleItems) item.item.pubkey.toLowerCase(),
       for (final item in visibleItems)
         ...mentionedPubkeysFromTags(item.item.tags),
     }.toList()..sort();
+    final recheckPubkeys = {
+      for (final e in authors) e.pubkey.toLowerCase(),
+    }.difference(preloadPubkeys.toSet()).toList()..sort();
     useEffect(() {
       final cache = ref.read(userCacheProvider.notifier);
       cache.preload(preloadPubkeys);
