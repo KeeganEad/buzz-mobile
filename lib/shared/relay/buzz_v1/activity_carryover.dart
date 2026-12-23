@@ -226,6 +226,7 @@ class ActivityCarryover {
 
   bool allowDispatch() {
     if (_store.carried) return true;
+    if (!_importing && (!_deferred || _unreadsSaved)) return _ready;
     // A pending import can coexist with unread and explicit writes.
     // Only the import needs the extension on this connection.
     if (_importing && !carryStateAdvertised) return false;
@@ -264,6 +265,11 @@ class ActivityCarryover {
       ? _store.muteEdits?.cutoff?.toSet()
       : Set<String>.from(_journal['plan']);
   late bool _deferred = _journal['deferred'] == true;
+  // A cutoff restored from SQLite is not a completed journal checkpoint.
+  late bool _unreadsSaved = switch (_journal['plan']) {
+    [] => true,
+    _ => false,
+  };
   bool _dirty = false;
   Future<bool> _checkpoint() async {
     _dirty = true;
@@ -277,6 +283,7 @@ class ActivityCarryover {
         if (_plan != null) 'plan': _plan!.toList(),
       }),
     );
+    if (saved) _unreadsSaved = _plan?.isEmpty == true;
     _dirty = !saved;
     return saved;
   }
@@ -362,15 +369,17 @@ class ActivityCarryover {
     if (_store.carried) return _drainEdits();
     final edits = _store.muteEdits;
     if (edits != null && !await edits.flush()) return _Stop.unknown;
-    if (_plan != null &&
-        (!_deferred ||
-            _plan!.isNotEmpty ||
-            _store.migrationJournal['plan'] == null)) {
+    if (_plan != null && (!_deferred || !_unreadsSaved)) {
       return _ready ? _finishPlan() : _Stop.waiting;
     }
     while (true) {
       final current = _readyMutes;
-      if (current == null) return _Stop.waiting;
+      if (current == null) {
+        // A possibly sent import still has priority while advertised.
+        if (carryStateAdvertised && _pending.isNotEmpty) return _Stop.waiting;
+        if (_ready && _deferred && _unreadsSaved) return _drainEdits();
+        return _Stop.waiting;
+      }
       final muted = Set.of(current);
       // Replay unresolved writes before reversing them. An already-muted
       // relay row alone never gives this installation ownership.
@@ -493,7 +502,7 @@ class ActivityCarryover {
     _store.muteEdits?.cutoff = null;
     final remaining = _plan!;
     while (remaining.isNotEmpty) {
-      if (_readyMutes == null) return _Stop.waiting;
+      if (_deferred ? _readyMutes == null : !_ready) return _Stop.waiting;
       final writes = [
         for (final id in remaining.take(activityMaxIntents)) _restoreCarry(id),
       ];
@@ -509,7 +518,7 @@ class ActivityCarryover {
         return _Stop.unknown;
       }
     }
-    if (_readyMutes == null) return _Stop.waiting;
+    if (!_ready) return _Stop.waiting;
     if (_deferred) {
       // An empty saved plan completes unread transfer across restarts.
       // A later protected import cannot override an explicit edit.
@@ -534,7 +543,7 @@ class ActivityCarryover {
       if (!_ready) return _Stop.waiting;
       final access = _store.access;
       // A mark closes unread carryover for the entire account.
-      if (!_store.carried && _plan?.isEmpty != true) return _Stop.waiting;
+      if (!_store.carried && !_unreadsSaved) return _Stop.waiting;
       final answer = await send(batch);
       if (_closed || access != _store.access) return _Stop.waiting;
       if (!await edits.checkpointBatch(batch, answer) ||

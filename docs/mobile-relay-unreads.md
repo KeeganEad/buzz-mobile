@@ -129,7 +129,8 @@ An explicit choice on another device wins if the relay saved its timestamp.
 When the relay advertises protected imports, settle mutes before taking
 the unread snapshot. If a request hangs or repeatedly fails, unreads wait.
 An unmute during that import can therefore reveal an old unread in time
-for the snapshot.
+for the snapshot. Once mutes have settled and the phone has saved its
+unread plan, losing access to the mute list cannot hold up that plan.
 
 If Activity is available without protected imports, send visible unreads
 once as soon as the evidence is ready. Save unread completion separately
@@ -163,7 +164,10 @@ retries automatically when ready. The delay itself loses no edits.
   that offers sync without protected imports, you might unmute a channel
   on another device before the delayed import. If the relay saved that
   Unmute without a timestamp and the signed mute list still says muted,
-  the delayed import can mute the channel again.
+  the delayed import can mute the channel again. On a relay that offers
+  sync without protected imports, once the phone saves unread completion,
+  taps made while the mute list is unreadable go out before the delayed
+  import. The same risk applies to those Unmute taps.
 - **An unreadable signed mute record can leave an old list in use.**
   After a restart or relay rollback, an older or empty answer can look
   current. A later tap can republish the old list as new. A channel can

@@ -582,7 +582,39 @@ void main() {
     );
   }
 
-  for (final mode in ['import', 'replacement', 'expired', 'unread']) {
+  test('a saved edit outlives mute list loss during credentials', () {
+    fakeAsync((clock) {
+      final auth = _DelayedAuth();
+      addTearDown(() {
+        auth.dispose();
+        auth.account.dispose();
+      });
+      relay.put(channelRow('quiet', at: 1));
+      carry.mutes = {'quiet'};
+      final container = start(auth: auth);
+      settled.set(true);
+      clock.elapse(const Duration(seconds: 1));
+      final notifier = container.read(buzzV1ActivityProvider.notifier);
+      final held = auth.hold = Completer<void>();
+      final mark = ReadIntent.markUnread('general');
+      notifier.recordMarks([mark]);
+      clock.flushMicrotasks();
+      expect(auth.waiting, isTrue);
+      carry.mutes = null;
+      auth.hold = null;
+      held.complete();
+      clock.flushMicrotasks();
+      expect(relay.intents, [mark.toWire()]);
+    });
+  });
+
+  for (final mode in [
+    'import',
+    'replacement',
+    'expired',
+    'unread',
+    'deferred',
+  ]) {
     test('mute trust checked after credentials ($mode)', () {
       fakeAsync((clock) {
         final auth = _DelayedAuth();
@@ -596,12 +628,17 @@ void main() {
           overridden: {},
           channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
         );
-        start(auth: auth, carryState: true);
+        relay.put(channelRow('quiet', at: 1));
+        start(auth: auth, carryState: mode != 'deferred');
         settled.set(true);
         clock.elapse(const Duration(milliseconds: 50));
         expect(relay.requests, isNotEmpty);
         final held = auth.hold = Completer<void>();
-        carry.mutes = mode == 'unread' ? {} : {'general'};
+        carry.mutes = switch (mode) {
+          'unread' => <String>{},
+          'deferred' => {'quiet'},
+          _ => {'general'},
+        };
         settled.set(false);
         clock.elapse(const Duration(milliseconds: 50));
         settled.set(true);
@@ -617,7 +654,12 @@ void main() {
           relay.intents.where((i) => (i as Map)['type'] == 'carry_state'),
           isEmpty,
         );
-        if (mode != 'replacement') {
+        if (mode == 'unread') {
+          // The protected mute step finished before the plan was saved.
+          expect(relay.intents, [
+            const ReadIntent.carryUnread('general').toWire(),
+          ]);
+        } else if (mode != 'replacement') {
           clock.elapse(const Duration(seconds: 30));
           expect(relay.intents, isEmpty);
         }
