@@ -20,6 +20,7 @@ import '../../shared/deeplink/deep_link.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
 import 'message_unread_visit.dart';
+import '../../shared/relay/thread_reference.dart' show isDirectBroadcastReply;
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/custom_emoji/custom_emoji_render.dart';
@@ -87,6 +88,7 @@ Future<void> showMessageActions({
   required TimelineMessage message,
   required String channelId,
   required bool canManageMessage,
+  bool fromChannelTimeline = false,
   bool canEdit = true,
   List<TimelineMessage>? allMessages,
   VoidCallback? onReply,
@@ -162,6 +164,8 @@ Future<void> showMessageActions({
                   SizedBox(height: message.isSystem ? Grid.xxs : Grid.xs),
                   if (!message.isSystem) ...[
                     _MessageQuickActionsRow(
+                      launchingRoute: launchingRoute,
+                      fromChannelTimeline: fromChannelTimeline,
                       message: message,
                       channelId: channelId,
                       allMessages: allMessages,
@@ -657,7 +661,9 @@ class _MarkReadUnreadTile extends ConsumerWidget {
   final String channelId;
 
   final ModalRoute<dynamic>? pageRoute;
+  final bool fromChannelTimeline;
   const _MarkReadUnreadTile({
+    required this.fromChannelTimeline,
     required this.message,
     required this.channelId,
     required this.pageRoute,
@@ -691,7 +697,10 @@ class _MarkReadUnreadTile extends ConsumerWidget {
               ReadIntent.markUnread(
                 channelId,
                 messageId: message.id,
-                rootId: root,
+                rootId:
+                    fromChannelTimeline && isDirectBroadcastReply(message.tags)
+                    ? null
+                    : root,
               ),
             ]);
           } else if (viewer != null &&
@@ -797,7 +806,11 @@ class _MessageQuickActionsRow extends ConsumerWidget {
   /// for the thread push and the copy-link snackbar.
   final BuildContext pageContext;
 
+  final ModalRoute<dynamic>? launchingRoute;
+  final bool fromChannelTimeline;
   const _MessageQuickActionsRow({
+    required this.launchingRoute,
+    required this.fromChannelTimeline,
     required this.message,
     required this.channelId,
     required this.allMessages,
@@ -821,7 +834,8 @@ class _MessageQuickActionsRow extends ConsumerWidget {
         _MarkReadUnreadTile(
           message: message,
           channelId: channelId,
-          pageRoute: pageContext.mounted ? ModalRoute.of(pageContext) : null,
+          pageRoute: launchingRoute,
+          fromChannelTimeline: fromChannelTimeline,
         ),
       if (messages != null && startsThreads)
         _MessageQuickActionTile(

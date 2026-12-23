@@ -106,13 +106,22 @@ void main() {
           ephemeralChannelId: 'room',
         ),
       );
+      final nestedBroadcast = _msg(
+        'nested',
+        13,
+        parentId: reply.id,
+        rootId: root.id,
+        tags: const [
+          ['broadcast', '1'],
+        ],
+      );
       final saved = <ReadIntent>[];
       readingMarks(
         readState: _state(),
         channelId: _channel,
         isDm: false,
         currentPubkey: _self,
-        loaded: [root, reply, system],
+        loaded: [root, reply, nestedBroadcast, system],
         visible: [system],
         bottom: system,
         onRelayRead: saved.addAll,

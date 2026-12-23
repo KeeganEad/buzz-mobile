@@ -718,6 +718,8 @@ class ActivityPage extends HookConsumerWidget {
       if (BuzzV1ActivitySwitch.enabled) {
         // Only visible events have anchors. A DM row can span several roots,
         // and the relay orders arrivals independently of author timestamps.
+        final channelRow =
+            item.threadRootId == null && !item.conversationId.startsWith('dm:');
         final shown = {
           for (final event in [item.item, ...item.groupItems]) event.id: event,
         };
@@ -727,7 +729,9 @@ class ActivityPage extends HookConsumerWidget {
               ReadIntent.markUnread(
                 channel,
                 messageId: event.id,
-                rootId: threadReferenceOf(event.tags).rootId,
+                rootId: channelRow && isDirectBroadcastReply(event.tags)
+                    ? null
+                    : threadReferenceOf(event.tags).rootId,
               ),
         ]);
       }

@@ -124,6 +124,7 @@ class _MessageBubble extends HookConsumerWidget {
 
     void openMessageActions(MessageLongPressDetails details) {
       showMessageActions(
+        fromChannelTimeline: true,
         context: context,
         ref: ref,
         message: message,

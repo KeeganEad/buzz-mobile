@@ -1,4 +1,4 @@
-import '../../shared/relay/thread_reference.dart' show isBroadcastReply;
+import '../../shared/relay/thread_reference.dart' show isDirectBroadcastReply;
 import 'package:buzz/shared/relay/buzz_v1/activity_rewinds.dart'
     show ReadToBottom;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
@@ -667,7 +667,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         time: (e) => e.createdAt,
         eligible: (e) =>
             EventKind.channelMessageEventKinds.contains(e.kind) &&
-            (e.threadReference.parentId == null || isBroadcastReply(e.tags)),
+            (e.threadReference.parentId == null ||
+                isDirectBroadcastReply(e.tags)),
       )?.id;
     }
 

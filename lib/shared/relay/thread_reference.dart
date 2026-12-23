@@ -63,6 +63,13 @@ bool _isEventId(String id) {
   return true;
 }
 
+/// Only a direct reply also sent to the channel can anchor a channel read.
+bool isDirectBroadcastReply(List<List<String>> tags) {
+  if (!isBroadcastReply(tags)) return false;
+  final thread = parseThreadReference(tags);
+  return thread.parentId != null && thread.parentId == thread.rootId;
+}
+
 /// Broadcast replies surface at the channel top level — desktop's
 /// `isBroadcastReply`.
 bool isBroadcastReply(List<List<String>> tags) {

@@ -4583,7 +4583,7 @@ void main() {
     });
 
     testWidgets(
-      'Mark unread from the message sheet holds after it closes',
+      'Mark unread from the message sheet holds for each broadcast surface',
       (tester) async {
         final sink = RecordedMarks();
         BuzzV1ActivitySwitch.debugEnabledOverride = true;
@@ -4615,6 +4615,7 @@ void main() {
                 createdAt: 1100,
                 extraTags: const [
                   ['e', threadIdRoot, '', 'reply'],
+                  ['broadcast', '1'],
                 ],
               ),
             ],
@@ -4640,13 +4641,13 @@ void main() {
           await tester.pump(const Duration(milliseconds: 300));
         }
 
-        await markUnread(find.byType(ChannelDetailPage), 'Root');
-        expect(readState.state.isForcedUnread('msg:$threadIdRoot'), isTrue);
+        await markUnread(find.byType(ChannelDetailPage), 'Answer');
+        expect(readState.state.isForcedUnread('msg:$threadIdR1'), isTrue);
         expect(
           sink.marks.single.toWire(),
           const ReadIntent.markUnread(
             _channelId,
-            messageId: threadIdRoot,
+            messageId: threadIdR1,
           ).toWire(),
         );
 
@@ -4666,10 +4667,10 @@ void main() {
         }
 
         await revisit();
-        expect(readState.state.isForcedUnread('msg:$threadIdRoot'), isFalse);
+        expect(readState.state.isForcedUnread('msg:$threadIdR1'), isFalse);
         expect(
           sink.marks.last.toWire(),
-          const ReadIntent.markThrough(_channelId, threadIdRoot).toWire(),
+          const ReadIntent.markThrough(_channelId, threadIdR1).toWire(),
         );
 
         await tester.tap(

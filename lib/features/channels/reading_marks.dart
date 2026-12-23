@@ -284,7 +284,11 @@ MapEntry<String, int>? _catchUpMark({
   final advances = covered == null || covered < cut;
   final checkRewind = firstVisit && !readsOnOpen;
   if (direct != null && (advances || forced || checkRewind)) {
-    final target = anchor.isSystem
+    bool channelAnchor(TimelineMessage m) =>
+        m.parentId == null ||
+        (m.parentId == _threadRootOf(m) && _isBroadcast(m));
+    final target =
+        anchor.isSystem || (threadRootId == null && !channelAnchor(anchor))
         ? latestReadAnchor(
             loaded,
             reached,
@@ -292,7 +296,7 @@ MapEntry<String, int>? _catchUpMark({
             eligible: (m) =>
                 !m.isSystem &&
                 (threadRootId == null
-                    ? !_isThreadReply(m)
+                    ? channelAnchor(m)
                     : _threadRootOf(m) == threadRootId),
           )
         : anchor;
