@@ -43,6 +43,28 @@ bool tagsAddress(Iterable<List<String>> tags, String pubkey) {
   return ownerAttribution && !workflow;
 }
 
+/// The lowercase keys [tags] address, as [tagsAddress] decides for each key,
+/// in one pass over the tags. A `p` key in any case counts, as notifications
+/// match it.
+Set<String> addressedKeys(Iterable<List<String>> tags) {
+  final plain = <String>{};
+  final owner = <String>{};
+  var workflow = false;
+  for (final tag in tags) {
+    if (tag.length < 2) continue;
+    if (tag[0] == 'p') {
+      final key = tag[1].toLowerCase();
+      if (!isMentionKey(key)) continue;
+      (tag.length < 4 || tag[3] != 'owner' ? plain : owner).add(key);
+    } else if (tag[0] == 'buzz:workflow' &&
+        tag.length == 2 &&
+        tag[1] == 'true') {
+      workflow = true;
+    }
+  }
+  return workflow ? plain : {...plain, ...owner};
+}
+
 /// Why a writer refused a message's mention tags.
 enum MentionTagError { notMember, invalid, tooMany }
 

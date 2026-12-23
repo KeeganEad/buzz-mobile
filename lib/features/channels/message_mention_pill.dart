@@ -447,20 +447,18 @@ class _IdentityLinkPill extends HookConsumerWidget {
   Map<String, String> mentionNames,
 ) {
   final read = readMentionTags(tags);
-  // Matched in any case, as [tagsAddress] and notifications match them, so a
-  // name an uppercase `p` key notified doesn't draw as not notified. A
-  // workflow's owner attribution names no one in the text.
-  final addressed = {
-    for (final tag in tags)
-      if (tag.length >= 2 && tag[0] == 'p')
-        if (tag[1].toLowerCase() case final pubkey
-            when isMentionKey(pubkey) && tagsAddress(tags, pubkey))
-          pubkey,
-  };
+  // Every key the message notified, in any case, for the not-notified cue
+  // only: profiles and names still come from the tags' own lowercase keys.
+  final addressed = addressedKeys(tags);
+  // A workflow's owner attribution names no one in the text.
+  final linked = [
+    for (final pubkey in read.mentions)
+      if (addressed.contains(pubkey)) pubkey,
+  ];
   bool unnamed(String pubkey) =>
       mentionIdentityLinkName(pubkey, mentionNames[pubkey]) == null;
   requestLinkedProfiles(ref, [
-    for (final pubkey in addressed)
+    for (final pubkey in linked)
       if (unnamed(pubkey)) pubkey,
     for (final pubkey in read.references)
       if (unnamed(pubkey)) pubkey,
@@ -469,7 +467,7 @@ class _IdentityLinkPill extends HookConsumerWidget {
   // verified name.
   final cache = ref.read(userCacheProvider.notifier);
   final seen = [
-    for (final pubkey in {...addressed, ...read.references})
+    for (final pubkey in {...linked, ...read.references})
       if (!unnamed(pubkey) && cache.needsSeenTracking(pubkey)) pubkey,
   ];
   if (seen.isNotEmpty) {
@@ -479,8 +477,5 @@ class _IdentityLinkPill extends HookConsumerWidget {
       }
     });
   }
-  return (
-    named: {...read.mentions, ...addressed, ...read.references},
-    addressed: addressed,
-  );
+  return (named: {...read.mentions, ...read.references}, addressed: addressed);
 }

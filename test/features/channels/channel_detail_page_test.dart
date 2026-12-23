@@ -20609,6 +20609,17 @@ void main() {
                   ['p', owner, '', 'owner'],
                 ],
               ),
+              // An uppercase key marks whom the message notified, but loads
+              // no profile the lowercase tags don't name.
+              _textMsg(
+                id: 'uppercase',
+                pubkey: 'alice',
+                content: 'Ship it',
+                createdAt: 999,
+                extraTags: [
+                  ['p', 'C' * 64],
+                ],
+              ),
               for (var i = 0; i < 4; i++)
                 _textMsg(
                   id: 'plain$i',
