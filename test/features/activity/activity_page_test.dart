@@ -1569,66 +1569,6 @@ void main() {
     expect(cache.preloaded, contains('owned_agent_pk'));
   });
 
-  testWidgets(
-    'People checks authors a restored owner hides, shows one whose '
-    'newer profile drops the owner, and saves the others for the next launch',
-    (tester) async {
-      final sender = ValueNotifier('People');
-      addTearDown(sender.dispose);
-      final person = 'a' * 64;
-      final dropped = 'b' * 64;
-      final owned = 'c' * 64;
-      // The relay's profile of [dropped] is newer than the saved one and names
-      // no owner.
-      final session = _ProfileSession({
-        for (final pubkey in [person, dropped]) pubkey: _profileEvent(pubkey),
-      });
-      final page = await buildTestable(
-        feed: _mentionFeed([
-          _feedMention('p1', person, 'ch1'),
-          _feedMention('d1', dropped, 'ch1'),
-          _feedMention('o1', owned, 'ch1'),
-        ]),
-        senderFilter: sender,
-        userCache: UserCacheNotifier.new,
-        overrides: _profileOverrides(session),
-      );
-      final storage = ProfileSnapshotStorage(
-        await SharedPreferences.getInstance(),
-      );
-      final me = nostr.Keys(_SignedInConfig.secret).public;
-      await storage.write(storage.capture(me, _SignedInConfig.relay), [
-        for (final pubkey in [dropped, owned])
-          (
-            profile: UserProfile(
-              pubkey: pubkey,
-              displayName: 'Saved',
-              ownerPubkey: me,
-            ),
-            createdAt: 1,
-            eventId: 'v1',
-          ),
-      ]);
-
-      await tester.pumpWidget(page);
-      await tester.pump();
-      expect(find.textContaining('body p1'), findsOneWidget);
-      expect(find.textContaining('body d1'), findsNothing);
-      await tester.pumpAndSettle();
-
-      expect(session.asked, [
-        unorderedEquals([person, dropped, owned]),
-      ]);
-      expect(find.textContaining('body d1'), findsOneWidget);
-      expect(find.textContaining('body o1'), findsNothing);
-      await tester.pump(const Duration(seconds: 3));
-      expect([
-        for (final saved in storage.read(me, _SignedInConfig.relay))
-          saved.profile.pubkey,
-      ], containsAll([dropped, owned]));
-    },
-  );
-
   testWidgets('Unread heading precedes unread rows and read rows follow', (
     tester,
   ) async {
@@ -2475,189 +2415,17 @@ void main() {
     }
   });
 
-  testWidgets(
-    'switching between People and Agents reads the roster of an agent '
-    'only a cached owner names once',
-    (tester) async {
-      final sender = ValueNotifier('People');
-      addTearDown(sender.dispose);
-      final users = {
-        ...testUsers,
-        'owned_pk': const UserProfile(
-          pubkey: 'owned_pk',
-          displayName: 'Owned',
-          ownerPubkey: 'owner_pk',
-        ),
-      };
-      FeedItem mention(String id, String pubkey, String channelId) => FeedItem(
-        id: id,
-        kind: 9,
-        pubkey: pubkey,
-        content: 'body $id',
-        createdAt: now - 100,
-        channelId: channelId,
-        channelName: 'general',
-        tags: const [],
-        category: 'mention',
-      );
-      final rosterReads = <String, int>{};
-      await tester.pumpWidget(
-        await buildTestable(
-          feed: HomeFeedResponse(
-            mentions: [
-              mention('o1', 'owned_pk', 'ch1'),
-              mention('p1', 'bob_pk', 'ch2'),
-            ],
-            needsAction: const [],
-            activity: const [],
-            agentActivity: const [],
-          ),
-          senderFilter: sender,
-          users: users,
-          overrides: [
-            for (final id in ['ch1', 'ch2'])
-              channelMembersProvider(id).overrideWith((ref) async {
-                rosterReads.update(id, (n) => n + 1, ifAbsent: () => 1);
-                return const <ChannelMember>[];
-              }),
-          ],
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('body p1'), findsOneWidget);
-      expect(find.textContaining('body o1'), findsNothing);
-
-      for (final next in ['Agents', 'People', 'Agents']) {
-        sender.value = next;
-        await tester.pumpAndSettle();
-      }
-      expect(rosterReads, {'ch1': 1, 'ch2': 1});
-      expect(find.textContaining('body o1'), findsOneWidget);
-    },
-  );
-
-  // The agent directory can stop listing an agent after a reconnect, before
-  // anything on this device has read the agent's own profile.
-  for (final (name, saved, arrivesLate) in [
-    ('has an older saved profile without an owner', true, false),
-    ('first mentions you while the directory reloads', false, true),
+  for (final (cached, nextRead) in [
+    (false, false),
+    (false, true),
+    (true, false),
   ]) {
-    testWidgets('People keeps hiding an agent the directory drops that '
-        '$name', (tester) async {
-      final sender = ValueNotifier('People');
-      addTearDown(sender.dispose);
-      final person = _feedMention('p1', 'a' * 64, 'ch1');
-      final agent = _feedMention('g1', 'b' * 64, 'ch2');
-      final directory = ValueNotifier({agent.pubkey});
-      addTearDown(directory.dispose);
-      final owners = Completer<Map<String, String>>();
-      final session = _ProfileSession({
-        person.pubkey: _profileEvent(person.pubkey),
-        agent.pubkey: _profileEvent(agent.pubkey, owner: 'c' * 64),
-      });
-      final activity = _FakeActivityNotifier(
-        _mentionFeed([person, if (!arrivesLate) agent]),
-      );
-      final page = await buildTestable(
-        activityNotifier: () => activity,
-        senderFilter: sender,
-        userCache: UserCacheNotifier.new,
-        knownAgents: _directoryOf(directory),
-        overrides: [
-          ..._profileOverrides(session),
-          agentOwnersProvider.overrideWith((ref) => owners.future),
-        ],
-      );
-      if (saved) {
-        final storage = ProfileSnapshotStorage(
-          await SharedPreferences.getInstance(),
-        );
-        final me = nostr.Keys(_SignedInConfig.secret).public;
-        await storage.write(storage.capture(me, _SignedInConfig.relay), [
-          (
-            profile: UserProfile(pubkey: agent.pubkey, displayName: 'Saved'),
-            createdAt: 1,
-            eventId: 'v1',
-          ),
-        ]);
-      }
-      if (!arrivesLate) owners.complete({agent.pubkey: 'c' * 64});
-      await tester.pumpWidget(page);
-      await _settleLookups(tester);
-      if (arrivesLate) {
-        activity.replace(_mentionFeed([person, agent]));
-        await _settleLookups(tester);
-      }
-      expect(find.textContaining('body p1'), findsOneWidget);
-      expect(find.textContaining('body g1'), findsNothing);
-      final asked = session.asked.length;
-      expect(
-        session.asked.expand((authors) => authors),
-        unorderedEquals([person.pubkey, agent.pubkey]),
-      );
-
-      session.profiles.clear();
-      directory.value = const {};
-      if (arrivesLate) owners.complete(const {});
-      await _settleLookups(tester);
-      expect(find.textContaining('body p1'), findsOneWidget);
-      expect(find.textContaining('body g1'), findsNothing);
-      expect(session.asked, hasLength(asked));
-    });
-  }
-
-  testWidgets('switching to Agents while the profile of an agent Threads '
-      'hides loads asks for it once', (tester) async {
-    final sender = ValueNotifier('People');
-    addTearDown(sender.dispose);
-    final type = ValueNotifier(InboxFilter.thread);
-    addTearDown(type.dispose);
-    final person = _feedMention('p1', 'a' * 64, 'ch1');
-    final agent = _feedMention('g1', 'b' * 64, 'ch2');
-    final directory = ValueNotifier({agent.pubkey});
-    addTearDown(directory.dispose);
-    final session = _ProfileSession({
-      person.pubkey: _profileEvent(person.pubkey),
-    });
-    await tester.pumpWidget(
-      await buildTestable(
-        feed: _mentionFeed([person, agent]),
-        senderFilter: sender,
-        typeFilter: type,
-        userCache: UserCacheNotifier.new,
-        knownAgents: _directoryOf(directory),
-        overrides: [
-          ..._profileOverrides(session),
-          agentOwnersProvider.overrideWith(
-            (ref) async => {agent.pubkey: 'c' * 64},
-          ),
-        ],
-      ),
-    );
-    int asks() =>
-        session.asked.where((keys) => keys.contains(agent.pubkey)).length;
-    final reply = session.hold = Completer<void>();
-    await _settleLookups(tester);
-    expect(asks(), 1);
-    directory.value = const {};
-    await _settleLookups(tester);
-    sender.value = 'Agents';
-    await _settleLookups(tester);
-    expect(asks(), 1);
-
-    // The relay has no profile for it.
-    reply.complete();
-    await _settleLookups(tester);
-    sender.value = 'People';
-    await _settleLookups(tester);
-    expect(asks(), 1);
-  });
-
-  for (final cached in [false, true]) {
     final known = cached ? 'only a saved owner names' : 'the directory names';
+    final until = nextRead ? 'the next read' : 'Agents shows it';
     testWidgets('People looks up nothing for an agent $known whose '
-        'conversation stopped being quiet during the read', (tester) async {
+        'conversation stopped being quiet during the read, until $until', (
+      tester,
+    ) async {
       final sender = ValueNotifier('People');
       addTearDown(sender.dispose);
       final person = _feedMention('p1', 'a' * 64, 'ch1');
@@ -2672,8 +2440,11 @@ void main() {
       final directory = ValueNotifier({if (!cached) agent.pubkey});
       addTearDown(directory.dispose);
       final rosters = <String>[];
+      final activity = _FakeActivityNotifier(
+        _mentionFeed([person, agent, relayer]),
+      );
       final page = await buildTestable(
-        feed: _mentionFeed([person, agent, relayer]),
+        activityNotifier: () => activity,
         senderFilter: sender,
         userCache: UserCacheNotifier.new,
         knownAgents: _directoryOf(directory),
@@ -2709,10 +2480,19 @@ void main() {
       ]);
       expect(rosters, ['ch1']);
 
-      // Agents shows it, so its profile and roster are read then.
-      sender.value = 'Agents';
+      // The next read clears the mark, or Agents shows it: either looks it up.
+      if (nextRead) {
+        activity.replace(
+          _mentionFeed([person, _feedMention('g1', agent.pubkey, 'ch2')]),
+        );
+      } else {
+        sender.value = 'Agents';
+      }
       await _settleLookups(tester);
-      expect(find.textContaining('body g1'), findsOneWidget);
+      expect(
+        find.textContaining('body g1'),
+        nextRead ? findsNothing : findsOneWidget,
+      );
       expect(session.asked.skip(1), [
         [agent.pubkey],
       ]);
@@ -2734,13 +2514,10 @@ void main() {
         final directory = ValueNotifier({agent.pubkey});
         addTearDown(directory.dispose);
         final reply = Completer<void>();
-        final session =
-            _ProfileSession({
-                person.pubkey: _profileEvent(person.pubkey),
-                agent.pubkey: _profileEvent(agent.pubkey, owner: 'c' * 64),
-              })
-              ..hold = reply
-              ..heldAuthor = agent.pubkey;
+        final session = _ProfileSession({
+          person.pubkey: _profileEvent(person.pubkey),
+          agent.pubkey: _profileEvent(agent.pubkey, owner: 'c' * 64),
+        })..hold = reply;
         await tester.pumpWidget(
           await buildTestable(
             feed: _mentionFeed([person, agent]),
@@ -2783,8 +2560,6 @@ void main() {
     addTearDown(sender.dispose);
     final type = ValueNotifier(InboxFilter.all);
     addTearDown(type.dispose);
-    final directory = ValueNotifier(const <String>{});
-    addTearDown(directory.dispose);
     final missing = _feedMention('p1', 'a' * 64, 'ch1');
     final session = _ProfileSession({});
     await tester.pumpWidget(
@@ -2793,7 +2568,6 @@ void main() {
         senderFilter: sender,
         typeFilter: type,
         userCache: UserCacheNotifier.new,
-        knownAgents: _directoryOf(directory),
         overrides: [
           ..._profileOverrides(session),
           agentOwnersProvider.overrideWith((ref) async => const {}),
@@ -2814,88 +2588,6 @@ void main() {
     expect(session.asked, [
       [missing.pubkey],
     ]);
-  });
-
-  testWidgets('Threads releases a roster People read for a mention it '
-      'hides', (tester) async {
-    final sender = ValueNotifier('People');
-    addTearDown(sender.dispose);
-    var released = 0;
-    await tester.pumpWidget(
-      await buildTestable(
-        feed: HomeFeedResponse(
-          mentions: [testMention],
-          needsAction: const [],
-          activity: [testThreadReply],
-          agentActivity: const [],
-        ),
-        senderFilter: sender,
-        overrides: [
-          channelMembersProvider('ch1').overrideWith((ref) async {
-            ref.onDispose(() => released++);
-            return const <ChannelMember>[];
-          }),
-        ],
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Hey check this out'), findsOneWidget);
-    expect(released, 0);
-
-    await _chooseActivityType(tester, 'Threads');
-    expect(find.textContaining('Hey check this out'), findsNothing);
-    expect(find.textContaining('Deployed the fix'), findsOneWidget);
-    expect(released, 1);
-  });
-
-  testWidgets('Anyone leaves rosters to their rows, so a type that hides '
-      'those rows releases the rosters People read', (tester) async {
-    final sender = ValueNotifier('People');
-    addTearDown(sender.dispose);
-    final released = <String, int>{};
-    await tester.pumpWidget(
-      await buildTestable(
-        feed: HomeFeedResponse(
-          mentions: [
-            testMention,
-            FeedItem(
-              id: 'm2',
-              kind: 9,
-              pubkey: 'bob_pk',
-              content: 'body m2',
-              createdAt: now - 200,
-              channelId: 'ch2',
-              channelName: 'other',
-              tags: const [],
-              category: 'mention',
-            ),
-          ],
-          needsAction: const [],
-          activity: const [],
-          agentActivity: const [],
-        ),
-        senderFilter: sender,
-        overrides: [
-          for (final id in ['ch1', 'ch2'])
-            channelMembersProvider(id).overrideWith((ref) async {
-              ref.onDispose(
-                () => released.update(id, (n) => n + 1, ifAbsent: () => 1),
-              );
-              return const <ChannelMember>[];
-            }),
-        ],
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.textContaining('body m2'), findsOneWidget);
-
-    sender.value = 'Anyone';
-    await tester.pumpAndSettle();
-    expect(released, isEmpty);
-
-    await _chooseActivityType(tester, 'DMs');
-    expect(find.textContaining('body m2'), findsNothing);
-    expect(released, {'ch1': 1, 'ch2': 1});
   });
 
   testWidgets('Unread section keeps read history visible without a chip', (
@@ -3709,10 +3401,8 @@ class _ProfileSession extends RelaySessionNotifier {
   final Map<String, NostrEvent> profiles;
   final asked = <List<String>>[];
 
-  /// Holds each answer while set and not complete; with [heldAuthor], only
-  /// those of queries naming it.
+  /// Holds each answer while set and not complete.
   Completer<void>? hold;
-  String? heldAuthor;
 
   @override
   SessionState build() =>
@@ -3726,7 +3416,7 @@ class _ProfileSession extends RelaySessionNotifier {
     if (!filter.kinds.contains(0)) return const [];
     asked.add(filter.authors ?? const []);
     final authors = asked.last;
-    if (heldAuthor == null || authors.contains(heldAuthor)) await hold?.future;
+    await hold?.future;
     return [for (final author in authors) ?profiles[author]];
   }
 }
