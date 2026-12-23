@@ -72,6 +72,8 @@ import '../channels/open_conversation.dart';
 import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
+import '../../shared/me/me_sync.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'rolling_count.dart';
 import '../channels/date_formatters.dart';
 import '../../shared/widgets/message_author_meta.dart';

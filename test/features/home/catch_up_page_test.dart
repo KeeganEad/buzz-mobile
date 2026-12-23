@@ -1086,6 +1086,12 @@ void main() {
         direct.marks.single.toWire(),
         ReadIntent.markThrough('DM', 'DM').toWire(),
       );
+      await tester.drag(thread, const Offset(-420, 0));
+      await tester.pumpAndSettle();
+      expect(
+        direct.marks.last.toWire(),
+        ReadIntent.markThrough('DM', 'dm-reply', rootId: root).toWire(),
+      );
     },
   );
 

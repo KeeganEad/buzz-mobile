@@ -167,6 +167,62 @@ class _FeedCard extends HookConsumerWidget {
               .hasCompleteUnreadWindow(item.channel.id) &&
           ref.read(catchUpCountReadyProvider);
       if (BuzzV1ActivitySwitch.enabled) {
+        // A thread card has no local channel frontier. Check its own scope
+        // again at release, including replies that arrived during the swipe.
+        final root = item.replyRootId;
+        final id = item.channel.id;
+        bool coversThread() {
+          if (source ||
+              item.threadId == null ||
+              hasMore ||
+              hiddenMentions.isNotEmpty ||
+              allMessages.isEmpty ||
+              item.channel.isSoloChat(
+                ref.read(meGroupsProvider).asData?.value.channels ?? [],
+              ) ||
+              !ref.read(catchUpCountReadyProvider) ||
+              !ref
+                  .read(channelsProvider.notifier)
+                  .hasCompleteUnreadWindow(id) ||
+              !allMessages.every(
+                (event) =>
+                    EventKind.channelMessageEventKinds.contains(event.kind) &&
+                    event.threadReference.rootId == root &&
+                    marks.containsKey(event.id),
+              ) ||
+              !marks.keys.every((key) => allMessages.any((e) => e.id == key)) ||
+              ref
+                  .read(readStateProvider.notifier)
+                  .coversUndisplayedMark(id, threadContextKey(root), marks)) {
+            return false;
+          }
+          if (current.any(
+            (entry) =>
+                entry.channel.id == id &&
+                entry.replyRootId == root &&
+                entry.marks.keys.any((key) => !marks.containsKey(key)),
+          )) {
+            return false;
+          }
+          final observed = ref
+              .read(channelsProvider.notifier)
+              .observedUnreadEventsByChannel[id];
+          final reads = ref.read(readStateProvider);
+          return observed == null ||
+              !observed.values.any(
+                (event) =>
+                    event.rootId == root &&
+                    !marks.containsKey(event.id) &&
+                    event.createdAt >
+                        (observedUnreadEventReadAt(
+                              event,
+                              id,
+                              reads.effectiveTimestamp,
+                            ) ??
+                            0),
+              );
+        }
+
         // Solo swipes sync only the displayed mentions, even when
         // the local recap covers every ordinary post.
         if (complete && item.section != 'Solo') {
@@ -178,6 +234,10 @@ class _FeedCard extends HookConsumerWidget {
                   ? null
                   : parseThreadReference(item.tags).rootId,
             ),
+          ]);
+        } else if (coversThread()) {
+          ref.read(buzzV1ActivityProvider.notifier).recordMarks([
+            ReadIntent.markThrough(id, allMessages.last.id, rootId: root),
           ]);
         } else {
           ref.read(buzzV1ActivityProvider.notifier).recordMarks([
