@@ -659,7 +659,7 @@ final class MethodChannelHuddleMedia implements HuddleMedia {
         _fail(
           _platformFailure(
             PlatformException(
-              code: code is String ? code : 'native_error',
+              code: code is String && code.isNotEmpty ? code : 'native_error',
               message: message is String && message.isNotEmpty
                   ? message
                   : 'Native Huddle audio failed.',

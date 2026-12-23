@@ -483,7 +483,8 @@ final class HuddleMediaPlugin {
     audioSessionPrepared = false
     audioInterrupted = false
     speakerEnabled = false
-    emitNativeFailure(
+    // The reset observer is already on main. Send before queued calls see no engine.
+    sendNativeFailure(
       code: "media_services_reset",
       message: "iOS audio services restarted. Rejoin the Huddle to continue."
     )
@@ -536,14 +537,16 @@ final class HuddleMediaPlugin {
 
   private func emitNativeFailure(code: String, message: String) {
     DispatchQueue.main.async { [weak self] in
-      guard self?.audioEngine != nil || code == "media_services_reset" else {
-        return
-      }
-      self?.channel.invokeMethod(
-        "nativeError",
-        arguments: ["code": code, "message": message]
-      )
+      guard let self, audioEngine != nil else { return }
+      sendNativeFailure(code: code, message: message)
     }
+  }
+
+  private func sendNativeFailure(code: String, message: String) {
+    channel.invokeMethod(
+      "nativeError",
+      arguments: ["code": code, "message": message]
+    )
   }
 
   private func emitCaptureDiagnostics(

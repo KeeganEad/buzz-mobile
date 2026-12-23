@@ -144,32 +144,38 @@ void main() {
     );
   });
 
-  test('preserves the native error code and message from the event', () async {
-    final media = MethodChannelHuddleMedia(channel: channel);
-    addTearDown(media.dispose);
-    await messenger.handlePlatformMessage(
-      channel.name,
-      const StandardMethodCodec().encodeMethodCall(
-        const MethodCall('nativeError', {
-          'code': 'audio_route_failed',
-          'message': 'The microphone format is unavailable.',
-        }),
-      ),
-      null,
-    );
+  for (final (nativeCode, expectedCode) in [
+    ('audio_route_failed', 'audio_route_failed'),
+    ('', 'native_error'),
+    (null, 'native_error'),
+  ]) {
+    test('normalizes native error code ${nativeCode ?? '(missing)'}', () async {
+      final media = MethodChannelHuddleMedia(channel: channel);
+      addTearDown(media.dispose);
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('nativeError', {
+            'code': ?nativeCode,
+            'message': 'The microphone format is unavailable.',
+          }),
+        ),
+        null,
+      );
 
-    final error = media.state.error;
-    expect(media.state.phase, HuddleMediaPhase.failed);
-    expect(error?.message, 'The microphone format is unavailable.');
-    expect(
-      error?.cause,
-      isA<PlatformException>().having(
-        (failure) => failure.code,
-        'code',
-        'audio_route_failed',
-      ),
-    );
-  });
+      final error = media.state.error;
+      expect(media.state.phase, HuddleMediaPhase.failed);
+      expect(error?.message, 'The microphone format is unavailable.');
+      expect(
+        error?.cause,
+        isA<PlatformException>().having(
+          (failure) => failure.code,
+          'code',
+          expectedCode,
+        ),
+      );
+    });
+  }
 
   test('parses aggregate capture diagnostics without audio content', () {
     final diagnostics = HuddleCaptureDiagnostics.fromMap({
