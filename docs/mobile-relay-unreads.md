@@ -245,6 +245,11 @@ This also protects mentions the phone had never loaded.
   a build with `BUZZ_V1_ACTIVITY` off or a relay that confirms it no longer
   supports Activity can leave new reads, unreads and mute changes local to
   the existing phone experience. They do not enter the Activity queue.
+  If the relay confirms it lacks Activity support, a read or Mark Unread
+  made while the phone was checking stays local, so when sync returns an
+  older unsent Mark Unread can make a chat you read offline look unread
+  on another device, or an older unsent read can clear a chat you marked
+  unread offline.
   Dated follows keep their separate storage and reconciliation rules.
   When sync returns, finish any interrupted plan before replaying saved
   actions. A queued read can clear a later local unread on desktop, or an
