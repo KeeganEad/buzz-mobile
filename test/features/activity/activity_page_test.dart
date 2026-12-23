@@ -2108,6 +2108,9 @@ void main() {
   testWidgets(
     'manually marked rows share a sticky Unread heading with the feed',
     (tester) async {
+      BuzzV1ActivitySwitch.debugEnabledOverride = true;
+      addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
+      final sink = RecordedMarks();
       var marked = testChannels;
       final manual = Provider<List<Channel>>((_) => marked);
       await tester.pumpWidget(
@@ -2115,6 +2118,8 @@ void main() {
           tab: true,
           stickyDates: true,
           manualChannels: manual,
+          forced: const {'ch2': 'ch2'},
+          overrides: [buzzV1ActivityProvider.overrideWith(() => sink)],
           segments: const SizedBox(height: 60, child: Text('Segments')),
         ),
       );
@@ -2150,6 +2155,40 @@ void main() {
         await tester.pump();
         expect(tester.getTopLeft(unread).dy, closeTo(y, 1));
       }
+      final channels =
+          scope.read(channelsProvider.notifier) as _FakeChannelsNotifier;
+      channels.observed = const {
+        'ch2': {
+          'post': ObservedUnreadEvent(
+            id: 'post',
+            createdAt: 10,
+            rootId: null,
+            highPriority: false,
+            countsTowardBadge: true,
+          ),
+          'reply': ObservedUnreadEvent(
+            id: 'reply',
+            createdAt: 11,
+            rootId: 'other',
+            highPriority: true,
+            countsTowardBadge: true,
+          ),
+        },
+      };
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.ancestor(of: labels, matching: find.byType(ListTile)),
+          matching: find.byTooltip('Mark read'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(sink.marks.single.toWire(), {
+        'type': 'mark_through',
+        'target': {'channel_id': 'ch2'},
+        'message_id': 'post',
+      });
     },
   );
 

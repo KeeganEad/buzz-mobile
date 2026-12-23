@@ -63,6 +63,7 @@ import '../../shared/widgets/bottom_up_page_route.dart';
 import '../../shared/widgets/use_clock.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../channels/channel.dart';
+import '../../shared/read_state/channel_read.dart' show recordChannelRead;
 import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_management_provider.dart';
@@ -892,7 +893,12 @@ class ActivityPage extends HookConsumerWidget {
     void clearManual(Channel channel) {
       final notifier = ref.read(readStateProvider.notifier);
       for (final mark in readState.forcedUnreadContexts.entries) {
-        if (mark.value == channel.id) notifier.clearForcedUnread(mark.key);
+        if (mark.value != channel.id) continue;
+        if (notifier.clearForcedUnread(mark.key) &&
+            mark.key == channel.id &&
+            BuzzV1ActivitySwitch.enabled) {
+          recordChannelRead(ref, channel.id, clearDisplayed: false);
+        }
       }
     }
 
