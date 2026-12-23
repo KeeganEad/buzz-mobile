@@ -14,6 +14,7 @@ import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_storage.dart';
 import 'package:buzz/shared/theme/community_theme_preference.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_switch.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/relay/read_state_snapshot.dart';
 
@@ -41,7 +42,10 @@ class _SyncFixture {
     clock = 1800000000;
   }
 
-  Future<ReadStateManager> device(String name) async {
+  Future<ReadStateManager> device(
+    String name, {
+    bool Function()? isConnected,
+  }) async {
     final manager = ReadStateManager(
       pubkey: keys.public,
       relayUrl: 'https://$name.example',
@@ -50,6 +54,7 @@ class _SyncFixture {
       relaySession: relay,
       signedEventRelay: SignedEventRelay(session: relay, nsec: keys.nsec),
       remoteEnabled: true,
+      isConnected: isConnected,
       onChanged: () {},
       now: () => clock,
     );

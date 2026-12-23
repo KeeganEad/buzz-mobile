@@ -88,7 +88,7 @@ import '../../shared/activity/thread_participation.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';
-import '../channels/unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 import 'reminders_provider.dart' hide ReminderTarget;
 
 part 'activity_page/header_actions.dart';

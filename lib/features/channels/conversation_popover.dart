@@ -93,7 +93,7 @@ Future<bool?> showConversationPopover({
         children: [
           item(isUnread ? 'Mark read' : 'Mark unread', BuzzIcons.mail, () {
             if (isUnread) {
-              _markChannelReadNow(ref, channel.id);
+              markChannelReadNow(ref, channel.id);
               Navigator.of(context).pop();
             } else if (_markChannelUnread(ref, channel.id)) {
               Navigator.of(context).pop(true);

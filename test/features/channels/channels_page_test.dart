@@ -91,7 +91,7 @@ import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/channels/mentions/mention_ranking.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
-import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart';
 import 'package:buzz/features/pairing/pairing_page.dart';
 import 'package:buzz/features/pairing/pairing_qr_scanner.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
@@ -6947,6 +6947,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);

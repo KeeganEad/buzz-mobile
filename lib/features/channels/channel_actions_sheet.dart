@@ -1,5 +1,4 @@
-import 'package:buzz/shared/relay/buzz_v1/activity_api.dart'
-    show ReadIntent, ActivityRowKind, activityRowKey;
+import 'package:buzz/shared/relay/buzz_v1/activity_api.dart' show ReadIntent;
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
     show BuzzV1ActivitySwitch, buzzV1ActivityProvider;
 import '../../shared/widgets/tabler_star_icon.dart';
@@ -23,7 +22,6 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import '../../shared/diagnostics/diagnostic_navigation_observer.dart';
 import '../../shared/clipboard_utils.dart';
 import '../../shared/relay/relay.dart';
-import '../../shared/relay/thread_reference.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import 'dm_channel_labels.dart';
@@ -58,15 +56,12 @@ import 'channel_mutes/channel_mutes_provider.dart';
 import 'channel_sections/channel_sections_provider.dart';
 import 'channel_stars/channel_stars_provider.dart';
 import 'channels_provider.dart';
-import 'channels_page/messages_activity.dart';
 import 'manage_channel_sheet.dart';
 import 'members_sheet.dart';
 import 'membership_authority_store.dart';
-import 'unread_badge/observed_unread_event.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/read_state/read_state_provider.dart';
-import '../activity/inbox_local_state_provider.dart';
-import '../../shared/read_state/read_state_time.dart';
+import '../../shared/read_state/channel_read.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/relay/relay_author_provider.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
@@ -212,7 +207,7 @@ void toggleChannelReadState(
   required bool isUnread,
 }) {
   if (isUnread) {
-    _markChannelReadNow(ref, channelId);
+    markChannelReadNow(ref, channelId);
     return;
   }
   final marked = _markChannelUnread(ref, channelId);
@@ -236,96 +231,6 @@ bool _markChannelUnread(WidgetRef ref, String channelId) {
     ]);
   }
   return marked;
-}
-
-/// Marks [channelId] read through the newest message known at the moment of
-/// the call, its listed last message or a newer observed unread event, so a
-/// message that arrived while a menu was open is covered and
-/// one that arrives later stays unread. With no known message time it only
-/// releases forced-unread flags.
-void _markChannelReadNow(WidgetRef ref, String channelId) {
-  final channels = ref.read(channelsProvider.notifier);
-  String? anchor;
-  int? anchorTime;
-  void consider(String id, int time) {
-    if (anchorTime == null || time > anchorTime!) {
-      anchor = id;
-      anchorTime = time;
-    }
-  }
-
-  var timestamp = dateTimeToUnixSeconds(
-    channels.channelById(channelId)?.lastMessageAt,
-  );
-  for (final event
-      in channels.unreadForDisplayAndMarkRead[channelId]?.values ??
-          const <ObservedUnreadEvent>[]) {
-    if (event.rootId == null) consider(event.id, event.createdAt);
-    if (timestamp == null || event.createdAt > timestamp) {
-      timestamp = event.createdAt;
-    }
-  }
-  if (ref.exists(messagesActivityItemsProvider)) {
-    final ids = <String>{};
-    for (final row in ref.read(messagesActivityItemsProvider)) {
-      for (final event in row.groupItems) {
-        if (event.channelId != channelId ||
-            (event.kind != EventKind.streamMessage &&
-                event.kind != EventKind.streamMessageV2)) {
-          continue;
-        }
-        ids.add(event.id);
-        if (parseThreadReference(event.tags).parentId == null) {
-          consider(event.id, event.createdAt);
-        }
-        if (timestamp == null || event.createdAt > timestamp) {
-          timestamp = event.createdAt;
-        }
-      }
-    }
-    ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
-    ref.read(readStateProvider.notifier).clearCovered(displayed: ids);
-  }
-  if (BuzzV1ActivitySwitch.enabled && timestamp != null) {
-    // Never clear a preview newer than the row the person acted on.
-    final rows = ref.read(buzzV1ActivityProvider)?.rows;
-    if (rows != null) {
-      for (final kind in const [
-        ActivityRowKind.channel,
-        ActivityRowKind.dm,
-        ActivityRowKind.solo,
-      ]) {
-        final row = rows[activityRowKey(kind, channelId)];
-        if (row == null) continue;
-        final preview = row.preview;
-        if (row.channelId == channelId &&
-            row.rootId == null &&
-            preview != null &&
-            preview.createdAt <= timestamp) {
-          consider(preview.id, preview.createdAt);
-          break;
-        }
-      }
-    }
-    if (anchor != null) {
-      ref.read(buzzV1ActivityProvider.notifier).recordMarks([
-        ReadIntent.markThrough(channelId, anchor!),
-      ]);
-    }
-  }
-  // Time 0 never advances a read marker, so it only releases the flags.
-  ref
-      .read(readStateProvider.notifier)
-      .markContextRead(
-        channelId,
-        timestamp ?? 0,
-        clearForcedMessages: true,
-        explicit: true,
-      );
-  if (timestamp != null) {
-    ref.read(inboxLocalStateProvider.notifier).clearScope(channelId);
-    channels.clearObservedUnreadCoveredByRead(channelId, timestamp);
-  }
 }
 
 /// Mobile action sheet for channel-level read, organization, and lifecycle

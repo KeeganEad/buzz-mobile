@@ -1,4 +1,4 @@
-import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
+import 'package:buzz/shared/read_state/observed_unread_event.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 ObservedUnreadEvent _event(String id) => makeObservedUnreadEvent(

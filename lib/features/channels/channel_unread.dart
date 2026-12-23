@@ -1,7 +1,7 @@
 import '../../shared/read_state/read_state_provider.dart';
 import 'channel.dart';
 import 'channels_provider.dart';
-import 'unread_badge/observed_unread_event.dart';
+import '../../shared/read_state/observed_unread_event.dart';
 
 /// Shared channel highlights, including reply and individual-message read marks.
 /// Every unread event highlights the channel, as Solo chats need.

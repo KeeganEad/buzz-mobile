@@ -414,7 +414,10 @@ class ActivityCarryover {
         ))
           _carryKey(intent),
       };
-      _store.muteEdits?.cutoff = _plan!.toList();
+      if (edits != null && !await edits.freeze(_plan!.toList())) {
+        return _Stop.unknown;
+      }
+      if (!_ready) return _Stop.waiting;
       return _finishPlan();
     }
   }

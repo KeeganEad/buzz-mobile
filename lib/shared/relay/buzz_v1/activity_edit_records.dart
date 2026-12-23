@@ -22,6 +22,7 @@ Future<EditWindow> updateEditRecords({
   required List<String>? cutoff,
   required int? automaticLimit,
   required bool restoring,
+  int submittedThrough = 0,
   bool pendingMute = false,
   bool? support,
 }) => runBuzzV1OffIsolate(() {
@@ -97,8 +98,24 @@ Future<EditWindow> updateEditRecords({
       for (final id in remove) {
         db.execute('DELETE FROM edits WHERE id=?', [id]);
       }
+      int? last;
       var room = append.length;
       if (automaticLimit != null) {
+        // Admission already collapsed repeats inside this batch. Only its
+        // first read can duplicate the last automatic edit saved on disk.
+        final tail = db
+            .select(
+              'SELECT id, action FROM edits WHERE id = (SELECT max(id) FROM edits) '
+              "AND id = (SELECT value FROM metadata WHERE key='automaticTail')",
+            )
+            .firstOrNull;
+        if (tail != null &&
+            (tail['id'] as int) > submittedThrough &&
+            append.isNotEmpty &&
+            append.first.type != ReadIntentType.markUnread &&
+            tail['action'] == jsonEncode(append.first.toWire())) {
+          append = append.sublist(1);
+        }
         // Bound the index scan even with a much larger manual backlog.
         final count =
             db
@@ -120,8 +137,23 @@ Future<EditWindow> updateEditRecords({
             db.lastInsertRowId,
           ]);
         }
+        last = db.lastInsertRowId;
       }
-      if (append.isNotEmpty && cutoff != null) {
+      if (last != null) {
+        if (automaticLimit != null) {
+          db.execute(
+            "INSERT OR REPLACE INTO metadata VALUES ('automaticTail', ?)",
+            [last.toString()],
+          );
+        } else {
+          // Removing a manual edit later must not expose an older read.
+          db.execute("DELETE FROM metadata WHERE key='automaticTail'");
+        }
+      }
+      if (cutoff != null) {
+        // Commit the boundary and retire only reads already superseded by
+        // this snapshot. A later read can legitimately clear the carried flag.
+        _retireEarlierReads(db, cutoff.toSet());
         db.execute("INSERT OR IGNORE INTO metadata VALUES ('cutoff', ?)", [
           jsonEncode(cutoff),
         ]);
@@ -129,21 +161,32 @@ Future<EditWindow> updateEditRecords({
     } finally {
       insert.close();
     }
-    final head = [
-      for (final row in db.select(
+    final head = <EditRecord>[];
+    var after = 0;
+    while (head.length < activityMaxIntents) {
+      final room = activityMaxIntents - head.length;
+      final page = db.select(
         'SELECT edits.id,action,pending_mutes.id AS pending FROM edits '
-        'LEFT JOIN pending_mutes USING(id) ORDER BY edits.id LIMIT ?',
-        [activityMaxIntents],
-      ))
-        (
-          pending: row['pending'] != null,
-          id: row['id'] as int,
-          action: _decode(row['action'] as String),
-        ),
-    ];
+        'LEFT JOIN pending_mutes USING(id) WHERE edits.id > ? ORDER BY edits.id LIMIT ?',
+        [after, room],
+      );
+
+      for (final row in page) {
+        after = row['id'] as int;
+        final action = _readEdit(db, after, row['action']);
+        if (action != null) {
+          head.add((
+            pending: row['pending'] != null,
+            id: after,
+            action: action,
+          ));
+        }
+      }
+      if (page.length < room) break;
+    }
     // A valid frozen plan can be the only readable legacy record.
     // Keep it through restore until the writer drains its edits.
-    if (head.isEmpty && !restoring && support == null) {
+    if (head.isEmpty && remove.isNotEmpty) {
       db.execute("DELETE FROM metadata WHERE key='cutoff'");
     }
     final frozen = restoring
@@ -161,6 +204,51 @@ Future<EditWindow> updateEditRecords({
     db.close();
   }
 });
+
+// Retain unreadable bytes outside the active queue. Leaving an unknown
+// action active would let an upgrade replay it after newer choices.
+ReadIntent? _readEdit(Database db, int id, Object? raw) {
+  try {
+    return _decode(raw as String);
+  } on Object catch (error) {
+    if (error is! FormatException && error is! TypeError) rethrow;
+    db.execute(
+      'CREATE TABLE IF NOT EXISTS quarantined_edits (id INTEGER PRIMARY KEY, action BLOB NOT NULL, pending INTEGER NOT NULL)',
+    );
+    db.execute(
+      'INSERT INTO quarantined_edits SELECT id,action,id IN (SELECT id FROM pending_mutes) FROM edits WHERE id=?',
+      [id],
+    );
+    db.execute('DELETE FROM pending_mutes WHERE id=?', [id]);
+    db.execute('DELETE FROM edits WHERE id=?', [id]);
+    debugPrint('Quarantined unreadable Activity edit: ${error.runtimeType}');
+    return null;
+  }
+}
+
+void _retireEarlierReads(Database db, Set<String> scopes) {
+  if (scopes.isEmpty) return;
+  var after = 0;
+  while (true) {
+    final page = db.select(
+      'SELECT id,action FROM edits WHERE id > ? ORDER BY id LIMIT ?',
+      [after, activityMaxIntents],
+    );
+    for (final row in page) {
+      after = row['id'] as int;
+      final edit = _readEdit(db, after, row['action']);
+      if (edit == null) continue;
+      if (edit.type != ReadIntentType.markThrough) continue;
+      final key = edit.rootId == null
+          ? edit.channelId
+          : '${edit.channelId}:${edit.rootId}';
+      if (scopes.contains(key)) {
+        db.execute('DELETE FROM edits WHERE id=?', [after]);
+      }
+    }
+    if (page.length < activityMaxIntents) return;
+  }
+}
 
 ReadIntent _decode(String raw) {
   final value = jsonDecode(raw) as Map;

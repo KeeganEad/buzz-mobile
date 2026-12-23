@@ -632,22 +632,27 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
             s.host.startReturn = { [weak s] in
               guard let s, let coordinator = s.host.transitionCoordinator,
                     let window = s.host.view.window, window.bounds.size == initialSize,
-                    let scene = window.windowScene,
                     !UIAccessibility.isReduceMotionEnabled,
                     abs(s.host.scroll.contentOffset.y) < 1 else { return }
               let returning = UIImageView(image: image)
               returning.frame = s.host.view.convert(destination, to: window)
-              let overlay = s.host.showAvatar(returning, over: window, scene: scene)
+              // The sheet is already onscreen. Share its window so the portrait
+              // and its mask reach the compositor in the same transaction.
+              returning.isUserInteractionEnabled = false
+              window.addSubview(returning)
               patch.frame = destination
               patch.isUserInteractionEnabled = false
-              s.host.view.addSubview(patch)
-              if let cover { s.backdrop.addSubview(cover) }
               func cleanup() {
-                s.host.releaseAvatar(overlay)
+                returning.removeFromSuperview()
                 cover?.removeFromSuperview()
                 patch.removeFromSuperview()
               }
               if !coordinator.animate(alongsideTransition: { _ in
+                UIView.performWithoutAnimation {
+                  window.bringSubviewToFront(returning)
+                  s.host.view.addSubview(patch)
+                  if let cover { s.backdrop.addSubview(cover) }
+                }
                 returning.frame = origin
               }, completion: { _ in cleanup() }) { cleanup() }
             }

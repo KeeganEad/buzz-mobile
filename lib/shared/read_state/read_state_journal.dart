@@ -60,6 +60,12 @@ extension ReadStateJournal on ReadStateManager {
             ...contexts(journal['overrides']),
           }),
         );
+        if (BuzzV1ActivitySwitch.enabled) {
+          for (final row in (journal['readingClears'] as List?) ?? const []) {
+            final [String id, int s, int c, int b] = row as List;
+            _refusedReadingClears[id] = (s: s, c: c, b: b);
+          }
+        }
         for (final held
             in (journal['deferredOverrides'] as List?) ?? const []) {
           final [String id, int s, int c, int b, int local] = held as List;
@@ -262,6 +268,12 @@ extension ReadStateJournal on ReadStateManager {
         'unreadSlot': _unreadSlot,
         'unreadPublished': _unreadPublished,
         'expiryWatermark': watermark,
+        if (BuzzV1ActivitySwitch.enabled && _refusedReadingClears.isNotEmpty)
+          'readingClears': [
+            for (final MapEntry(key: id, value: r)
+                in _refusedReadingClears.entries)
+              [id, r.s, r.c, r.b],
+          ],
         'deferredOverrides': [
           for (final (:channelId, register: r, :local) in _deferredOverrides)
             [channelId, r.s, r.c, r.b, if (local) 1 else 0],

@@ -27,7 +27,7 @@ extension _ReadingDwell on _MessageList {
     final notifier = ref.read(readStateProvider.notifier);
     // Reading to the bottom ends a manual "mark unread" on the channel.
     if (atBottom && readState.isForcedUnread(channelId)) {
-      notifier.clearForcedUnread(channelId);
+      notifier.clearForcedUnread(channelId, automatic: true);
     }
     for (final mark in marks.entries) {
       notifier.markContextRead(mark.key, mark.value, fromReadingDwell: true);

@@ -219,10 +219,11 @@ class _Channels extends ChannelsNotifier {
     this.extraChannel = false,
     this.forum = false,
     this.includeDm = false,
-    this.groupDm = false,
+    this.dmPeers = 1,
     this.completeWindow = true,
   });
-  final bool includeDm, groupDm, completeWindow;
+  final bool includeDm, completeWindow;
+  final int dmPeers;
   final bool extraChannel;
   final bool forum;
   ObservedUnreadEvent? incoming;
@@ -244,20 +245,33 @@ class _Channels extends ChannelsNotifier {
     for (final name in names)
       Channel(
         id: name,
-        name: name,
+        name: name == 'DM' && dmPeers > 1 && dmPeers < 5 ? 'Willow' : name,
         channelType: name == 'DM'
             ? 'dm'
             : forum && name == 'mobile'
             ? 'forum'
             : 'stream',
+        participants: name == 'DM' && dmPeers == 5
+            ? [
+                'Viewer',
+                'Honey',
+                'Juniper',
+                for (var i = 2; i < dmPeers; i++) 'Visitor $i',
+              ]
+            : [],
         participantPubkeys: name == 'DM'
-            ? [root, author, if (groupDm) 'other']
+            ? [
+                root,
+                author,
+                if (dmPeers > 1) 'other',
+                for (var i = 2; i < dmPeers; i++) 'guest-$i',
+              ]
             : [],
         visibility: 'private',
         description: '',
         createdBy: author,
         createdAt: DateTime(2026),
-        memberCount: 2,
+        memberCount: name == 'DM' ? dmPeers + 1 : 2,
         isMember: true,
         labels: name == 'Walkthrough prep' ? ['buzz.solo'] : [],
       ),
@@ -322,7 +336,7 @@ class _Channels extends ChannelsNotifier {
             channelCatchUp: name != 'DM',
             recapEvent: NostrEvent(
               id: 'earlier',
-              pubkey: name == 'DM' && !groupDm ? author : 'other',
+              pubkey: name == 'DM' && dmPeers == 1 ? author : 'other',
               createdAt: 90,
               kind: 9,
               tags: [
@@ -386,6 +400,7 @@ class _Reads extends ReadStateNotifier {
     bool clearForcedMessages = false,
     bool explicit = false,
     bool fromReadingDwell = false,
+    bool fromOpen = false,
   }) {
     state = state.copyWithContext(contextId, unixTimestamp);
   }

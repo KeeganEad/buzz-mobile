@@ -23,6 +23,7 @@ final activityMuteEditsProvider = Provider.family<ActivityMuteEdits, String>((
 typedef _Change = ({
   List<ReadIntent> append,
   List<int> remove,
+  int submittedThrough,
   bool automatic,
   bool pendingMute,
   bool? support,
@@ -51,6 +52,22 @@ class ActivityMuteEdits extends ChangeNotifier {
   }
 
   List<String>? cutoff;
+
+  // Serialize the snapshot between edits, before yielding to later actions.
+  Future<bool> freeze(List<String> scopes) {
+    cutoff = scopes;
+    _pending.add((
+      append: const <ReadIntent>[],
+      remove: const <int>[],
+      submittedThrough: 0,
+      pendingMute: false,
+      support: null,
+      automatic: false,
+      cutoff: scopes,
+    ));
+    return flush();
+  }
+
   List<EditRecord>? _head;
   final _pending = Queue<_Change>();
   Future<bool>? _writing;
@@ -90,9 +107,33 @@ class ActivityMuteEdits extends ChangeNotifier {
     if (automatic) {
       if (_reportedFull) return;
       final room = automaticLimit - _unsaved;
-      if (marks.length > room) _reportFull();
-      if (room <= 0) return;
-      marks = marks.take(room).toList();
+      // Collapse before admission too, while the writer is blocked on disk.
+      final tail = _pending.lastOrNull;
+      var previous = tail != null && tail.automatic ? tail.append.last : null;
+      final kept = <ReadIntent>[];
+      for (final mark in marks) {
+        if (previous != null &&
+            mark.type != ReadIntentType.markUnread &&
+            mark.runtimeType == previous.runtimeType &&
+            mark.type == previous.type &&
+            mark.channelId == previous.channelId &&
+            mark.rootId == previous.rootId &&
+            mark.messageId == previous.messageId) {
+          continue;
+        }
+        if (kept.length >= room) {
+          _reportFull();
+          break;
+        }
+        kept.add(mark);
+        previous = mark;
+      }
+      if (kept.isEmpty) {
+        // A duplicate can be the first visit since a failed disk write.
+        if (_writing == null && _pending.isNotEmpty) unawaited(flush());
+        return;
+      }
+      marks = kept;
     }
     _enqueue(
       append: List.of(marks),
@@ -110,11 +151,16 @@ class ActivityMuteEdits extends ChangeNotifier {
     _unsaved += append.length;
     _pending.add((
       append: append,
+      // Capture before a delayed acknowledgement can clear _submitted.
+      // The relay may already have applied every read through this row.
+      submittedThrough: _submitted?.isNotEmpty == true
+          ? _head![_submitted!.length - 1].id
+          : 0,
       remove: const <int>[],
       automatic: automatic,
       pendingMute: pendingMute,
       support: support,
-      cutoff: cutoff,
+      cutoff: null,
     ));
     unawaited(flush());
     notifyListeners();
@@ -176,7 +222,8 @@ class ActivityMuteEdits extends ChangeNotifier {
           legacy: const [],
           append: change.append,
           remove: change.remove,
-          cutoff: change.cutoff ?? cutoff,
+          submittedThrough: change.submittedThrough,
+          cutoff: change.cutoff,
           automaticLimit: change.automatic ? automaticLimit : null,
           pendingMute: change.pendingMute,
           support: change.support,
@@ -184,7 +231,9 @@ class ActivityMuteEdits extends ChangeNotifier {
         );
         _head = result.head;
         if (result.full) _reportFull();
-        if (change.remove.isNotEmpty || change.support == false) {
+        if (change.remove.isNotEmpty ||
+            change.support == false ||
+            change.cutoff != null) {
           _reportedFull = false;
         }
         _unsaved -= change.append.length;
@@ -244,6 +293,7 @@ class ActivityMuteEdits extends ChangeNotifier {
       _pending.add((
         append: const <ReadIntent>[],
         remove: ids,
+        submittedThrough: 0,
         pendingMute: false,
         support: null,
         automatic: false,

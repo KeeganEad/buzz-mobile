@@ -48,6 +48,23 @@ String resolveDmChannelDisplayLabel(
     return channel.name;
   }
 
+  final labels = dmParticipantDisplayLabels(
+    channel,
+    currentPubkey: currentPubkey,
+    names: names,
+  );
+  return labels.isNotEmpty
+      ? formatDmParticipantDisplayName(labels.toSet().toList())
+      : channel.name;
+}
+
+/// Individual labels for width-aware previews of unnamed DMs. Keep labels
+/// intact even when a participant's display name contains a comma.
+List<String> dmParticipantDisplayLabels(
+  Channel channel, {
+  String? currentPubkey,
+  IdentityNameSources? names,
+}) {
   final normalizedCurrent = currentPubkey?.toLowerCase();
   final participantNames = names == null
       ? null
@@ -79,15 +96,12 @@ String resolveDmChannelDisplayLabel(
       )
       .toList();
   final displayParticipants = people.isNotEmpty ? people : others;
-  final labels = <String>{
+  // Two distinct people can share the same fallback display name.
+  return <String?, String>{
     for (final participant
         in displayParticipants.isNotEmpty ? displayParticipants : participants)
-      participant.label,
-  }.toList();
-
-  return labels.isNotEmpty
-      ? formatDmParticipantDisplayName(labels)
-      : channel.name;
+      participant.pubkey: participant.label,
+  }.values.toList();
 }
 
 /// Avatar initial for the DM's visible counterpart.
